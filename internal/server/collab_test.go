@@ -28,7 +28,7 @@ func TestParseChecksAndApplicable(t *testing.T) {
 	if got := applicable(cs, []string{"server/a.ts"}); len(got) != 2 {
 		t.Fatalf("hit: %+v", got)
 	}
-	for cmd, want := range map[string]bool{"git commit -m x": true, "git add -A && git -c a=b commit -q": true, "git log": false, "echo commit": false} {
+	for cmd, want := range map[string]bool{"git commit -m x": true, "git add -A && git -c a=b commit -q": true, "git log": false, "echo commit": false, "cd a && git commit -q": true, "FOO=1 git commit": true, "grep 'git commit' x": false, "echo x git commit": false} {
 		if isCommit(cmd) != want {
 			t.Fatalf("isCommit(%q)", cmd)
 		}
@@ -135,7 +135,7 @@ func TestMemoryInboxAndNotices(t *testing.T) {
 }
 
 func TestPushGateAndLateBrief(t *testing.T) {
-	for cmd, want := range map[string]bool{"git push origin HEAD:main": true, "git -c a=b push": true, "git pushx": false, "echo git": false} {
+	for cmd, want := range map[string]bool{"git push origin HEAD:main": true, "git -c a=b push": true, "git pushx": false, "echo git": false, "ps aux | grep \"git push\"": false, "git pull --rebase && git push": true} {
 		if isPush(cmd) != want {
 			t.Fatalf("isPush(%q)", cmd)
 		}

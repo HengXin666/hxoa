@@ -37,13 +37,13 @@ type CheckState struct {
 }
 
 // commitRe spots a git commit anywhere in a shell command line.
-var commitRe = regexp.MustCompile(`(^|[;&|(\s'])git\s+(-[cC]\s+\S+\s+)*commit\b`)
+var commitRe = regexp.MustCompile(`(^|[;&|(\n])\s*(\w+=\S*\s+)*git\s+(-[cC]\s+\S+\s+)*commit\b`)
 
 func isCommit(cmd string) bool { return commitRe.MatchString(cmd) }
 
 // pushRe spots a git push: what goes to the mainline is checked again after
 // the agent merged the latest base into its branch.
-var pushRe = regexp.MustCompile(`(^|[;&|(\s'])git\s+(-[cC]\s+\S+\s+)*push\b`)
+var pushRe = regexp.MustCompile(`(^|[;&|(\n])\s*(\w+=\S*\s+)*git\s+(-[cC]\s+\S+\s+)*push\b`)
 
 func isPush(cmd string) bool { return pushRe.MatchString(cmd) }
 

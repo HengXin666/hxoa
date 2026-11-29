@@ -884,9 +884,9 @@ func waitJob(c *config, r *proto.ExecReply) error {
 }
 
 // commitRe matches the server's: a git commit anywhere in the command line.
-var pushRe = regexp.MustCompile(`(^|[;&|(\s'])git\s+(-[cC]\s+\S+\s+)*push\b`)
+var pushRe = regexp.MustCompile(`(^|[;&|(\n])\s*(\w+=\S*\s+)*git\s+(-[cC]\s+\S+\s+)*push\b`)
 
-var commitRe = regexp.MustCompile(`(^|[;&|(\s'])git\s+(-[cC]\s+\S+\s+)*commit\b`)
+var commitRe = regexp.MustCompile(`(^|[;&|(\n])\s*(\w+=\S*\s+)*git\s+(-[cC]\s+\S+\s+)*commit\b`)
 
 func cmdJob(c *config, args []string) error {
 	f := parse(args, "wait", "w")
