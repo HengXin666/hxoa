@@ -38,15 +38,6 @@ export interface WorkerStatus {
   ahead?: string;
   behind?: string;
   dirty?: string[];
-  refs?: number[];
-}
-
-export interface Task {
-  issues?: number[];
-  note?: string;
-  by?: "agent" | "user";
-  at: string;
-  paths?: string[];
 }
 
 export interface CheckState {
@@ -54,21 +45,6 @@ export interface CheckState {
   ok: boolean;
   skipped?: boolean;
   failed?: string[];
-}
-
-export interface MemoryInfo {
-  dir: string;
-  projects: string[];
-  root: string;
-  remote?: string;
-  brief_lines?: number;
-  brief_max?: number;
-  checks?: string[];
-  inbox?: string[];
-  threads?: string[];
-  lessons?: number;
-  lessons_max?: number;
-  edits?: { sha: string; subject: string; at: string }[];
 }
 
 export interface TokenView {
@@ -81,7 +57,6 @@ export interface TokenView {
   last_ip?: string;
   ops: number;
   worker?: WorkerStatus;
-  task?: Task;
   check?: CheckState;
 }
 
@@ -93,7 +68,6 @@ export interface WorkspaceView {
   exec: boolean;
   git: boolean;
   branch?: string;
-  repo?: string;
   online: number;
   tokens: TokenView[];
 }

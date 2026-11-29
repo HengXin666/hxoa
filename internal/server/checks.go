@@ -2,13 +2,25 @@ package server
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Check is one entry of a project's checks.yml:
+// readChecks reads <workspace>/.hxoa/checks.yml. It lives in the user's own
+// directory under .hxoa, which agents cannot write, so only the user sets it.
+func readChecks(ws *Workspace) string {
+	raw, err := os.ReadFile(filepath.Join(ws.Path, ".hxoa", "checks.yml"))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// Check is one entry of a workspace's .hxoa/checks.yml:
 //
 //	checks:
 //	  - name: typecheck
@@ -192,4 +204,13 @@ func failedOf(stderr string) []string {
 		rest = rest[:j]
 	}
 	return strings.Fields(rest)
+}
+func unquote(v string) string {
+	if i := strings.Index(v, " #"); i >= 0 && !strings.HasPrefix(v, `"`) && !strings.HasPrefix(v, "'") {
+		v = strings.TrimSpace(v[:i])
+	}
+	if len(v) >= 2 && (v[0] == '"' && v[len(v)-1] == '"' || v[0] == '\'' && v[len(v)-1] == '\'') {
+		return v[1 : len(v)-1]
+	}
+	return v
 }

@@ -281,7 +281,7 @@ func run(args []string) error {
 			return cmdLogin(f.str("login"), f.str("base"))
 		}
 		if f.has("h", "help") {
-			fmt.Print(guideText())
+			fmt.Print(guide)
 			return nil
 		}
 		return usage("未知参数 " + args[0])
@@ -289,7 +289,7 @@ func run(args []string) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "help", "guide":
-		fmt.Print(guideText())
+		fmt.Print(guide)
 		return nil
 	case "version":
 		fmt.Println("hxoa 2 (proto", proto.Version, ")")
@@ -351,38 +351,10 @@ func run(args []string) error {
 		return cmdJob(c, rest)
 	case "pull":
 		return cmdPull(c, rest)
-	case "task":
-		return cmdTask(c, rest)
-	case "brief":
-		return cmdBrief(c)
-	case "say":
-		return cmdSay(c, rest)
-	case "learn":
-		return cmdLearn(c, rest)
-	case "recall":
-		return cmdRecall(c, rest)
 	case "merge":
 		return cmdMerge(c)
 	}
 	return usage("未知命令 " + cmd + ", 运行 hxoa guide 查看用法")
-}
-
-// guideText drops the background section (the why and the parallel setup)
-// unless this connection is in worker mode, where it matters; elsewhere it
-// only costs prompt space.
-func guideText() string {
-	i := strings.Index(guide, "\n背景")
-	if i < 0 {
-		return guide
-	}
-	if c, err := loadCfg(); err == nil {
-		os.Setenv("HXOA_HTTP_TIMEOUT", "10")
-		var h proto.Hello
-		if call(c, "GET", "/v1/hello", nil, nil, &h) == nil && h.Mode == "worker" {
-			return guide
-		}
-	}
-	return guide[:i+1]
 }
 
 func cmdLogin(token, base string) error {
@@ -413,11 +385,7 @@ func printHello(h *proto.Hello) {
 		fmt.Print(", 命令执行已关闭")
 	}
 	fmt.Printf("\n根目录 %s\n", h.Root)
-	if h.Task != nil {
-		printTask(h.Task)
-	}
 	fmt.Println("首次使用先跑 hxoa guide 看规则 (写入前必须先读, 冲突重读再改)")
-	fmt.Println("开工先 hxoa task <号> --paths <要改的目录>: 登记认领并打印本项目的 brief")
 	if h.Proto != proto.Version {
 		fmt.Printf("注意: 服务端协议 %d, 客户端 %d, 请更新\n", h.Proto, proto.Version)
 	}

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AlertTriangle, BookOpen, ClipboardList, GitBranch, GitMerge, History, MessageSquareText, Plus, Settings2, Trash2, Users } from "lucide-react";
+import { AlertTriangle, GitBranch, GitMerge, History, MessageSquareText, Plus, Settings2, Trash2, Users } from "lucide-react";
 import { api, type Op, type TokenView, type WorkspaceView as WS } from "@/lib/api";
 import { ago, cn } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
@@ -12,8 +12,6 @@ import { Mono } from "@/components/ui/mono";
 import { Tip } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import OpsTable from "@/components/OpsCard";
-import { IssueBoard, TaskDialog, TokenIssues } from "@/components/IssueWork";
-import MemoryView from "@/components/MemoryView";
 
 export default function WorkspaceView({
   ws,
@@ -66,14 +64,6 @@ export default function WorkspaceView({
             <Users />
             连接
           </TabsTrigger>
-          <TabsTrigger value="issues">
-            <ClipboardList />
-            分工
-          </TabsTrigger>
-          <TabsTrigger value="memory">
-            <BookOpen />
-            协作记忆
-          </TabsTrigger>
           <TabsTrigger value="settings">
             <Settings2 />
             设置
@@ -85,12 +75,6 @@ export default function WorkspaceView({
         </TabsList>
         <TabsContent value="tokens">
           <Tokens ws={ws} run={run} onPrompt={onPrompt} />
-        </TabsContent>
-        <TabsContent value="issues">
-          <IssueBoard ws={ws} />
-        </TabsContent>
-        <TabsContent value="memory">
-          <MemoryView ws={ws} run={run} />
         </TabsContent>
         <TabsContent value="settings">
           <SettingsPane ws={ws} run={run} />
@@ -105,7 +89,6 @@ export default function WorkspaceView({
 
 function Tokens({ ws, run, onPrompt }: { ws: WS; run: Run; onPrompt: (label: string, text: string) => void }) {
   const [label, setLabel] = React.useState("");
-  const [editing, setEditing] = React.useState<TokenView | null>(null);
   async function addToken() {
     const l = label.trim();
     if (!l) return;
@@ -121,7 +104,7 @@ function Tokens({ ws, run, onPrompt }: { ws: WS; run: Run; onPrompt: (label: str
       <div className="bg-card divide-y rounded-xl border">
         {ws.tokens.length === 0 && <p className="text-muted-foreground px-4 py-6 text-center text-sm">还没有连接。在下面给 AI 起个名字, 新建一个。</p>}
         {ws.tokens.map((t) => (
-          <TokenRow key={t.id} t={t} repo={ws.repo} run={run} onPrompt={onPrompt} onEdit={() => setEditing(t)} />
+          <TokenRow key={t.id} t={t} run={run} onPrompt={onPrompt} />
         ))}
         <form
           className="flex gap-2 px-4 py-3"
@@ -137,23 +120,18 @@ function Tokens({ ws, run, onPrompt }: { ws: WS; run: Run; onPrompt: (label: str
           </Button>
         </form>
       </div>
-      <TaskDialog t={editing} run={run} onClose={() => setEditing(null)} />
     </div>
   );
 }
 
 function TokenRow({
   t,
-  repo,
   run,
   onPrompt,
-  onEdit,
 }: {
   t: TokenView;
-  repo?: string;
   run: Run;
   onPrompt: (label: string, text: string) => void;
-  onEdit: () => void;
 }) {
   const confirm = useConfirm();
   const k = t.worker;
@@ -184,7 +162,13 @@ function TokenRow({
             )}
           </div>
         )}
-        <TokenIssues t={t} repo={repo} onEdit={onEdit} />
+        {t.check && (
+          <div className="mt-1 pl-4">
+            <Badge variant={t.check.ok && !t.check.skipped ? "success" : "destructive"} title={`最近一次 commit 检查, ${ago(t.check.at)}`}>
+              {t.check.skipped ? "跳过了 checks" : t.check.ok ? "checks 通过" : `checks 没过: ${(t.check.failed ?? []).join(" ")}`}
+            </Badge>
+          </div>
+        )}
       </div>
       <div className="flex gap-1">
         <Button
@@ -261,7 +245,7 @@ function SettingsPane({ ws, run }: { ws: WS; run: Run }) {
           title="并行编辑 (workers)"
           desc={
             ws.git
-              ? "每个连接在自己的 git 工作树和分支里改, 互不撞车, 做完由它自己处理冲突并合入主线 (也可以在「连接」里一键合并)。只让一个 AI 改时关掉, 改动直接出现在你的目录。"
+              ? "每个连接在自己的 git 工作树和分支里改, 互不撞车; 有提交进了你的当前分支时, 读过那些文件的连接会收到提示。可以在「连接」里一键合并。只让一个 AI 改时关掉, 改动直接出现在你的目录。"
               : "需要这个目录是 git 仓库。"
           }
         >

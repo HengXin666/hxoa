@@ -13,13 +13,12 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.6.10"
+const ServerVersion = "hxoad/2.7.0"
 
 type Server struct {
 	Store  *Store
 	Tunnel *TunnelManager
-	Auth   *Auth   // panel login
-	Memory *Memory // collaboration memory; nil when it could not be opened
+	Auth   *Auth // panel login
 	ops    opLog
 	remote remoteLimiter
 	collab collab
@@ -129,8 +128,13 @@ func (s *Server) AgentHandler() http.Handler {
 			}
 			c.root, c.branch, c.base = root, branch, base
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
-			setNotices(w, s.notices(c, op, peekPaths(r)))
+			s.watch(ws)
+			paths := peekPaths(r)
+			setNotices(w, s.collab.drain(tok.ID))
 			target, err := fn(w, r, c)
+			if err == nil {
+				s.track(c, op, paths)
+			}
 			e := opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: target, OK: err == nil}
 			if err != nil {
 				e.Note = err.Error()
@@ -154,31 +158,8 @@ func (s *Server) AgentHandler() http.Handler {
 			mode = "worker"
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
-			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Task: c.tok.Task.wire()})
+			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec})
 		return "", nil
-	})
-	h("/v1/task", "task", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
-		if r.Method == http.MethodGet {
-			writeJSON(w, 200, map[string]any{"ok": true, "task": c.tok.Task.wire()})
-			return "", nil
-		}
-		var req proto.TaskReq
-		if err := decode(r, &req); err != nil {
-			return "", err
-		}
-		t, err := cleanTask(req.Issues, req.Note, req.Paths, "agent")
-		if err != nil {
-			return "", errf(proto.CodeBadRequest, err.Error())
-		}
-		s.Store.SetTask(c.tok.ID, t)
-		c.tok.Task = t
-		reply := map[string]any{"ok": true, "task": t.wire()}
-		if t != nil {
-			reply["brief"] = s.Brief(c.ws, c.tok, c.root, c.base)
-			s.collab.briefed(c.tok.ID)
-		}
-		writeJSON(w, 200, reply)
-		return taskText(t), nil
 	})
 	// Agent 自己把 worker 分支合进用户当前分支: 与面板的合并相同, 有冲突或用户目录有未提交修改就撤销并报错
 	h("/v1/merge", "merge", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
@@ -194,55 +175,6 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "base": c.ws.Branch(), "output": out})
 		return c.ws.Branch(), nil
-	})
-	h("/v1/brief", "brief", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
-		s.collab.briefed(c.tok.ID)
-		writeJSON(w, 200, proto.BriefReply{OK: true, Text: s.Brief(c.ws, c.tok, c.root, c.base)})
-		return "", nil
-	})
-	h("/v1/say", "say", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
-		var req proto.SayReq
-		if err := decode(r, &req); err != nil {
-			return "", err
-		}
-		sent, err := s.Say(c, req.Text, req.To)
-		if err != nil {
-			return req.Text, err
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "to": sent})
-		return req.Text, nil
-	})
-	h("/v1/learn", "learn", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
-		var req proto.LearnReq
-		if err := decode(r, &req); err != nil {
-			return "", err
-		}
-		if id := req.Fix + req.Drop; id != "" {
-			text, why := req.Text, req.Why
-			if req.Drop != "" {
-				text, why = "", req.Text
-			}
-			f, err := s.EditEntry(c, id, text, why)
-			if err != nil {
-				return id, err
-			}
-			writeJSON(w, 200, map[string]any{"ok": true, "file": f})
-			return id + " " + f, nil
-		}
-		if err := s.Learn(c, req.Text); err != nil {
-			return req.Text, err
-		}
-		writeJSON(w, 200, map[string]any{"ok": true})
-		return req.Text, nil
-	})
-	h("/v1/recall", "recall", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
-		q := strings.TrimSpace(r.URL.Query().Get("q"))
-		project := s.Memory.Route(c.ws.ID)
-		if project == "" || q == "" {
-			return q, errf(proto.CodeBadRequest, "用法: hxoa recall <关键词...> (工作区要先接协作记忆)")
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "hits": s.Memory.Recall(project, strings.Fields(q))})
-		return q, nil
 	})
 	h("/v1/bye", "bye", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 		s.Store.Bye(c.secret)
@@ -393,7 +325,7 @@ func (s *Server) AgentHandler() http.Handler {
 	return mux
 }
 
-// gate wraps a git commit in the project's checks.yml: the checks that cover
+// gate wraps a git commit in the workspace's .hxoa/checks.yml: the checks that cover
 // the changed files run first and the commit only happens when all pass.
 // The returned hook records the outcome on the connection for the panel.
 func (s *Server) gate(c *reqCtx, req *proto.ExecReq) func(*job) {
@@ -401,11 +333,7 @@ func (s *Server) gate(c *reqCtx, req *proto.ExecReq) func(*job) {
 	if !commit && !push {
 		return nil
 	}
-	project := s.Memory.Route(c.ws.ID)
-	if project == "" {
-		return nil
-	}
-	checks := parseChecks(s.Memory.read(project, checksFile))
+	checks := parseChecks(readChecks(c.ws))
 	if len(checks) == 0 {
 		return nil
 	}

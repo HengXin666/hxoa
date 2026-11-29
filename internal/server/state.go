@@ -35,8 +35,7 @@ type Token struct {
 	LastSeen  time.Time   `json:"last_seen,omitempty"`
 	LastIP    string      `json:"last_ip,omitempty"`
 	Ops       int64       `json:"ops"`
-	Bye       bool        `json:"bye,omitempty"` // client logged out; next request revives it
-	Task      *Task       `json:"task,omitempty"`
+	Bye       bool        `json:"bye,omitempty"`   // client logged out; next request revives it
 	Check     *CheckState `json:"check,omitempty"` // last commit gate
 }
 

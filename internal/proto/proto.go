@@ -57,26 +57,6 @@ type Hello struct {
 	Branch    string `json:"branch,omitempty"`
 	Base      string `json:"base_branch,omitempty"`
 	Exec      bool   `json:"exec"`
-	Task      *Task  `json:"task,omitempty"`
-}
-
-// Task is what a connection is working on (issue numbers and a note), shown
-// on the panel so the user can see who is doing what.
-type Task struct {
-	Issues []int  `json:"issues,omitempty"`
-	Note   string `json:"note,omitempty"`
-	By     string `json:"by,omitempty"` // "agent" or "user"
-	At     string `json:"at,omitempty"`
-	// Paths are the directories this connection claims; writes by others
-	// into them get a reminder to tell this connection with hxoa say.
-	Paths []string `json:"paths,omitempty"`
-}
-
-// TaskReq sets the task; empty issues and note clear it.
-type TaskReq struct {
-	Issues []int    `json:"issues"`
-	Note   string   `json:"note"`
-	Paths  []string `json:"paths,omitempty"`
 }
 
 type Entry struct {
@@ -208,36 +188,10 @@ func (r *PatchReq) Target() string { return r.Path }
 func (r *RmReq) Target() string    { return r.Path }
 func (r *MvReq) Target() string    { return r.From }
 
-// NoticeHeader carries piggybacked notices (messages from other workers,
-// directory notes, overlap warnings) on any agent response: base64 of a JSON
+// NoticeHeader carries piggybacked notices (files you read that another
+// connection changed, background jobs that ended) on any agent response: base64 of a JSON
 // array of strings. The client prints each to stderr as "# ...".
 const NoticeHeader = "X-Hxoa-Notice"
-
-// SayReq sends a short message to other workers of the same workspace; To
-// is a label, empty means everyone else.
-type SayReq struct {
-	Text string `json:"text"`
-	To   string `json:"to,omitempty"`
-}
-
-// LearnReq files a one-line lesson into the workspace memory's inbox; the
-// user adopts or drops it from the panel.
-type LearnReq struct {
-	Text string `json:"text"`
-	// Fix or Drop names a memory entry (its id, shown as [m3f9a2c]) the
-	// agent found wrong: Fix replaces it with Text, Drop removes it with
-	// Text as the reason. Both take effect at once; the user can revert.
-	Fix  string `json:"fix,omitempty"`
-	Drop string `json:"drop,omitempty"`
-	Why  string `json:"why,omitempty"`
-}
-
-// BriefReply is the start-of-work pack: project brief, adopted lessons,
-// who claims what, and the three things to remember.
-type BriefReply struct {
-	OK   bool   `json:"ok"`
-	Text string `json:"text"`
-}
 
 // CheckResult is one entry of the workspace's checks.yml run before a commit.
 type CheckResult struct {

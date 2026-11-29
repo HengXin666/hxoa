@@ -29,18 +29,16 @@
 | POST `/v1/mv` | `{from, to, if_match}` |
 | POST `/v1/mkdir` | `{path}` 建目录 (含缺的上级) → `{created}`; 已有同名目录 created 为 false, 同名文件为 exists |
 | POST `/v1/grep` | `{pattern, path, glob, fixed, icase, max}` → `{text}` |
-| POST `/v1/exec` | `{cmd, dir, timeout, bg, stdin}` → `{code, stdout, stderr, ms, timed_out}` 或 `{job}`; `gated: true` = 这条 git commit/push 会先跑项目的 checks.yml (客户端只在这时提示) |
-| GET `/v1/job?id=&wait=&kill=1` | 后台任务状态和输出 |
+| POST `/v1/exec` | `{cmd, dir, timeout, bg, stdin}` → `{code, stdout, stderr, ms, timed_out}` 或 `{job}`; 前台命令 60 秒还没结束就返回 `{running: true, job, stdout, stderr}`, 命令继续在后台跑; `gated: true` = 这条 git commit/push 会先跑 .hxoa/checks.yml |
+| GET `/v1/job?id=&wait=&kill=1` | 后台任务状态和输出; wait 单次最多 50 秒 |
 | GET `/v1/tar?path=&all=1` | 目录的 tar.gz |
-| GET/POST `/v1/task` | 看 / 登记这个连接在做的事 `{issues:[104], note, paths:["client/web"]}` (paths 为认领的目录); 全空即清空 → `{task, brief}` (登记时带 brief 全文)。hello 也带 `task` |
-| GET `/v1/brief` | 开工包: 项目 brief, 采纳过的经验, 其他 worker 认领了什么, 3 个动作 → `{text}` |
-| POST `/v1/say` | `{text, to?}` 给同工作区的其他连接 (或叫 to 的那个) 带一句话, 记进记忆的 `threads/` → `{to:[...]}` |
-| POST `/v1/learn` | `{text}` 一句经验进记忆的 `inbox.md` (带认领目录), 主人在面板采纳或丢弃; `{fix:<编号>, text, why?}` 改一条记忆, `{drop:<编号>, text:原因}` 删一条, 立即生效, 面板可撤回 |
-| GET `/v1/recall?q=` | 按关键词 (全部命中) 搜记忆条目与协作消息, 最多 30 条 → `{hits}` |
 | POST `/v1/merge` | worker 模式: 把自己的分支合进用户当前分支 (同面板合并) |
 
-任何响应都可能带 `X-Hxoa-Notice`: base64 的 JSON 字符串数组 (别人的 say, 第一次碰某目录的注意事项, 写到别人认领目录的提醒), 客户端逐行以 `# ` 打到 stderr。
-`/v1/exec` 的命令里有 `git commit` 或 `git push` 且工作区关联的记忆里有 `checks.yml` 时, 先跑覆盖到改动文件 (push 时为相对 origin/主线的改动) 的检查, 全过才执行原命令, 否则退出码 97; `skip_check: true` 跳过并在面板标红。
+任何响应都可能带 `X-Hxoa-Notice`: base64 的 JSON 字符串数组, 客户端逐行以 `# ` 打到 stderr。内容只有服务端观察到的事实:
+- 你读过或改过的文件被同工作区的别的连接改了 (direct 模式: 对方写入时; worker 模式: 有提交进了用户当前分支或 `origin/<同名分支>`, 每 10 秒看一次; 自己分支已包含该提交的连接不提示), 带文件、新版行号、提交号。
+- 前台 exec 超过 60 秒转后台的 job 结束了。
+连接之间没有文字通道。
+`/v1/exec` 的命令里有 `git commit` 或 `git push` 且用户目录里有 `.hxoa/checks.yml` 时, 先跑覆盖到改动文件 (push 时为相对 origin/主线的改动) 的检查, 全过才执行原命令, 否则退出码 97; `skip_check: true` 跳过并在面板标红。
 
 ### patch
 
@@ -62,9 +60,7 @@
 `GET /api/state`, `GET /api/ops`, `POST/PATCH/DELETE /api/workspaces[/{id}]`,
 `POST /api/workspaces/{id}/tokens`, `GET /api/tokens/{id}/prompt`,
 `DELETE /api/tokens/{id}`, `POST /api/tokens/{id}/merge`, `GET /api/browse?path=`,
-`POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹), `PUT /api/tokens/{id}/task` (用户给连接派活, 格式同 `/v1/task`), `GET/PUT /api/workspaces/{id}/memory` (协作记忆: 关联的目录 `{dir}`, brief 行数, checks, 收件箱, 最近消息), `POST /api/workspaces/{id}/inbox/{i}/adopt|drop` (`{to?: "lessons.md" | "areas/<名字>.md"}`)。
-
-分工: `GET /api/state` 的工作区带 `repo` (origin 在 GitHub 时的页面地址), 连接带 `task` (`{issues, note, by: agent|user, at}`), worker 带 `refs` (只在这个分支上的提交说明里出现的 `#号`: 不在你当前分支, 也没推到任何远端)。`GET /api/workspaces/{id}/issues` → `{issues:{"104":{title,state}}}`, 用本机 `gh` 登录读, 缓存 5 分钟; 没装 gh 时为空, 面板改从浏览器问 GitHub。
+`POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹),。
 
 在线 = 3 分钟内有请求且没有登出。删除令牌立即生效。
 
@@ -77,7 +73,7 @@
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
   `GET state`, `GET ops`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `PUT tokens/{id}/task`, `GET workspaces/{id}/issues`。
+  `GET tokens/{id}/prompt`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号 (403)。
 - 令牌错误按 IP 计数, 连续 5 次起锁定 (每多一次加 1 分钟, 429)。写操作和失败都记进操作记录, 身份为 `管理:<名字>`。
 

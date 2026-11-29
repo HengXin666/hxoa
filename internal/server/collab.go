@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,38 +16,25 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// Collaboration between connections of one workspace rides on the calls
-// agents already make: messages, directory notes and overlap warnings are
-// queued per connection and delivered in the NoticeHeader of its next
-// response, so nobody polls and nothing is missed.
+// Change awareness between connections of one workspace.
+//
+// The server already sees every file a connection reads or writes, so it
+// keeps that as the connection's read set. When someone else changes one of
+// those files (directly in direct mode, or by landing commits on the user's
+// branch in worker mode), the connection gets a one-line notice on its next
+// call, in the NoticeHeader. Notices carry only facts the server observed:
+// paths, line ranges, commit ids, who wrote. No free text passes from one
+// connection to another, so nothing in a notice can read as an instruction.
 
 const (
-	maxSay        = 500
-	maxLearn      = 300
-	maxClaims     = 20
-	overlapRepeat = 30 * time.Minute
-	threadTail    = 40
+	maxQueue   = 50
+	maxReadSet = 2000
 )
 
 type collab struct {
-	mu     sync.Mutex
-	queue  map[string][]string        // token id -> pending notices
-	areas  map[string]map[string]bool // token id -> area keys already shown
-	warned map[string]time.Time       // token|other|claim -> last warning
-	brief  map[string]bool            // token id -> has seen the brief
-}
-
-// briefed marks a connection as having seen the brief; reports whether it
-// already had.
-func (c *collab) briefed(tokID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.brief == nil {
-		c.brief = map[string]bool{}
-	}
-	had := c.brief[tokID]
-	c.brief[tokID] = true
-	return had
+	mu    sync.Mutex
+	queue map[string][]string             // token id -> pending notices
+	reads map[string]map[string]time.Time // token id -> path -> last read or write
 }
 
 func (c *collab) push(tokID, msg string) {
@@ -55,7 +43,7 @@ func (c *collab) push(tokID, msg string) {
 	if c.queue == nil {
 		c.queue = map[string][]string{}
 	}
-	if len(c.queue[tokID]) < 50 {
+	if len(c.queue[tokID]) < maxQueue {
 		c.queue[tokID] = append(c.queue[tokID], msg)
 	}
 }
@@ -68,59 +56,62 @@ func (c *collab) drain(tokID string) []string {
 	return out
 }
 
-// firstTouch reports whether this connection sees the area for the first time.
-func (c *collab) firstTouch(tokID, key string) bool {
+// saw records that a connection read or wrote a path.
+func (c *collab) saw(tokID, rel string) {
+	if rel == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.areas == nil {
-		c.areas = map[string]map[string]bool{}
+	if c.reads == nil {
+		c.reads = map[string]map[string]time.Time{}
 	}
-	if c.areas[tokID] == nil {
-		c.areas[tokID] = map[string]bool{}
+	m := c.reads[tokID]
+	if m == nil {
+		m = map[string]time.Time{}
+		c.reads[tokID] = m
 	}
-	if c.areas[tokID][key] {
-		return false
-	}
-	c.areas[tokID][key] = true
-	return true
-}
-
-func (c *collab) shouldWarn(key string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.warned == nil {
-		c.warned = map[string]time.Time{}
-	}
-	if time.Since(c.warned[key]) < overlapRepeat {
-		return false
-	}
-	c.warned[key] = time.Now()
-	return true
-}
-
-// cleanClaims normalizes claimed directories: relative, slash separated, no "..".
-func cleanClaims(paths []string) ([]string, error) {
-	seen := map[string]bool{}
-	var out []string
-	for _, a := range paths {
-		for _, p := range strings.FieldsFunc(a, func(r rune) bool { return r == ',' || r == ' ' }) {
-			p = strings.Trim(filepath.ToSlash(filepath.Clean("/"+p)), "/")
-			if p == "" || strings.HasPrefix(p, "..") {
-				return nil, fmt.Errorf("认领的目录要是工作区里的相对路径: %s", a)
-			}
-			if !seen[p] {
-				seen[p] = true
-				out = append(out, p)
+	if _, ok := m[rel]; !ok && len(m) >= maxReadSet {
+		// forget the oldest entry
+		var oldK string
+		var oldT time.Time
+		for k, t := range m {
+			if oldK == "" || t.Before(oldT) {
+				oldK, oldT = k, t
 			}
 		}
+		delete(m, oldK)
 	}
-	if len(out) > maxClaims {
-		return nil, fmt.Errorf("一次最多认领 %d 个目录", maxClaims)
-	}
-	return out, nil
+	m[rel] = time.Now()
 }
 
-func under(rel, dir string) bool { return rel == dir || strings.HasPrefix(rel, dir+"/") }
+// hasSeen reports whether a connection read or wrote the path.
+func (c *collab) hasSeen(tokID, rel string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.reads[tokID][rel]
+	return ok
+}
+
+// unsee drops a path from a connection's read set, so it is told about a
+// file once per read rather than once per foreign write.
+func (c *collab) unsee(tokID, rel string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.reads[tokID], rel)
+}
+
+// forget drops everything kept for a deleted connection.
+func (c *collab) forget(tokID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.reads, tokID)
+	delete(c.queue, tokID)
+}
+
+func cleanRel(p string) string {
+	return strings.Trim(filepath.ToSlash(filepath.Clean("/"+p)), "/")
+}
 
 // peekPaths reads the workspace paths a request names (query "path", body
 // "path" / "from" / "to") without consuming the body.
@@ -154,6 +145,9 @@ func peekPaths(r *http.Request) []string {
 
 var writeOps = map[string]bool{"write": true, "patch": true, "rm": true, "mv": true, "mkdir": true}
 
+// fileOps are the operations whose paths go into the read set.
+var fileOps = map[string]bool{"read": true, "write": true, "patch": true, "rm": true, "mv": true}
+
 // others are the other connections of the same workspace.
 func (s *Server) others(c *reqCtx) []Token {
 	_, ts := s.Store.Snapshot()
@@ -166,48 +160,29 @@ func (s *Server) others(c *reqCtx) []Token {
 	return out
 }
 
-// notices collects what this response should carry: the queue, notes of
-// directories touched for the first time, and overlap warnings for writes.
-func (s *Server) notices(c *reqCtx, op string, paths []string) []string {
-	out := s.collab.drain(c.tok.ID)
-	project := s.Memory.Route(c.ws.ID)
-	// Agents that skip `hxoa task` still get the brief once, on their first
-	// write or command, instead of being blocked.
-	if project != "" && (writeOps[op] || op == "exec") && !s.collab.briefed(c.tok.ID) {
-		out = append(out, "你还没看过本项目的 brief (开工应先 hxoa task <号> --paths <目录>), 先读完再继续:\n"+s.Brief(c.ws, c.tok, c.root, c.base))
+// track runs after a successful file operation: it adds the paths to this
+// connection's read set and, in direct mode where everyone shares one
+// directory, tells the others who had read a path that it just changed.
+func (s *Server) track(c *reqCtx, op string, paths []string) {
+	if !fileOps[op] {
+		return
 	}
 	for _, p := range paths {
-		rel := strings.Trim(filepath.ToSlash(filepath.Clean("/"+p)), "/")
-		if project != "" {
-			for _, k := range areaKeys(rel) {
-				if !s.collab.firstTouch(c.tok.ID, k) {
-					continue
-				}
-				if note := s.Memory.read(project, filepath.Join(areasDir, k+".md")); note != "" {
-					out = append(out, "注意事项 "+k+":\n"+annotate(c.root, c.base, withIDs(note)))
-				}
-			}
-			for _, it := range s.Memory.pendingFor(project, rel) {
-				if s.collab.firstTouch(c.tok.ID, "pending:"+entryID(it)) {
-					out = append(out, it+" (还没经主人确认, 当参考)")
-				}
-			}
+		rel := cleanRel(p)
+		if rel == "" {
+			continue
 		}
-		if !writeOps[op] {
+		s.collab.saw(c.tok.ID, rel)
+		if !writeOps[op] || c.ws.Workers {
 			continue
 		}
 		for _, o := range s.others(c) {
-			if o.Task == nil {
-				continue
-			}
-			for _, claim := range o.Task.Paths {
-				if under(rel, claim) && s.collab.shouldWarn(c.tok.ID+"|"+o.ID+"|"+claim) {
-					out = append(out, fmt.Sprintf("%s 认领了 %s%s, 你在改 %s; 改完用 hxoa say '做了什么, 影响谁' 告诉它", o.Label, claim, issuesText(o.Task), rel))
-				}
+			if s.collab.hasSeen(o.ID, rel) {
+				s.collab.push(o.ID, fmt.Sprintf("%s 刚被 %s 改过 (你读过它), 再改之前先重新 cat", rel, c.tok.Label))
+				s.collab.unsee(o.ID, rel)
 			}
 		}
 	}
-	return out
 }
 
 func setNotices(w http.ResponseWriter, list []string) {
@@ -218,166 +193,167 @@ func setNotices(w http.ResponseWriter, list []string) {
 	w.Header().Set(proto.NoticeHeader, base64.StdEncoding.EncodeToString(raw))
 }
 
-func issuesText(t *Task) string {
-	if t == nil || len(t.Issues) == 0 {
-		return ""
+// fileHunks is one file's changed line ranges on the new side of a diff.
+type fileHunks struct {
+	Path   string
+	Ranges [][2]int // [start, end], 1-based; start > end for pure deletions
+}
+
+// parseDiffU0 reads `git diff --unified=0` output into per-file hunks.
+func parseDiffU0(out string) []fileHunks {
+	var files []fileHunks
+	var cur *fileHunks
+	for _, l := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			files = append(files, fileHunks{})
+			cur = &files[len(files)-1]
+		case cur == nil:
+		case strings.HasPrefix(l, "--- "):
+			if p := strings.TrimPrefix(l, "--- "); p != "/dev/null" {
+				cur.Path = strings.TrimPrefix(p, "a/")
+			}
+		case strings.HasPrefix(l, "+++ "):
+			if p := strings.TrimPrefix(l, "+++ "); p != "/dev/null" {
+				cur.Path = strings.TrimPrefix(p, "b/")
+			}
+		case strings.HasPrefix(l, "@@ "):
+			// @@ -a,b +c,d @@
+			f := strings.Fields(l)
+			if len(f) < 3 {
+				continue
+			}
+			var start, n int = 0, 1
+			plus := strings.TrimPrefix(f[2], "+")
+			if i := strings.IndexByte(plus, ','); i >= 0 {
+				fmt.Sscanf(plus[:i], "%d", &start)
+				fmt.Sscanf(plus[i+1:], "%d", &n)
+			} else {
+				fmt.Sscanf(plus, "%d", &start)
+			}
+			cur.Ranges = append(cur.Ranges, [2]int{start, start + n - 1})
+		}
 	}
+	out2 := files[:0]
+	for _, f := range files {
+		if f.Path != "" {
+			out2 = append(out2, f)
+		}
+	}
+	return out2
+}
+
+func rangesText(rs [][2]int) string {
 	var parts []string
-	for _, n := range t.Issues {
-		parts = append(parts, fmt.Sprintf("#%d", n))
-	}
-	return " (" + strings.Join(parts, " ") + ")"
-}
-
-func claimText(t *Task) string {
-	if t == nil {
-		return "还没登记任务"
-	}
-	s := strings.TrimSpace(strings.TrimPrefix(issuesText(t), " "))
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "("), ")")
-	if s == "" {
-		s = "没写 issue"
-	}
-	if len(t.Paths) > 0 {
-		s += " 认领 " + strings.Join(t.Paths, ", ")
-	}
-	return s
-}
-
-// Brief is the start-of-work pack for a connection.
-func (s *Server) Brief(ws *Workspace, tok *Token, root, base string) string {
-	project := s.Memory.Route(ws.ID)
-	var b strings.Builder
-	head := ws.Name
-	if project != "" {
-		head = project
-	}
-	fmt.Fprintf(&b, "# %s · 你是 %s · %s\n", head, tok.Label, claimText(tok.Task))
-	brief := ""
-	if project != "" {
-		brief = s.Memory.read(project, briefFile)
-	}
-	if brief == "" {
-		b.WriteString("这个工作区还没有 brief (主人在面板 → 工作区 → 协作记忆里配)。先读仓库的 AGENTS.md 与 README。\n")
-	} else {
-		fmt.Fprintf(&b, "先读下面 brief (%d 行), 碰到新目录时会自动补充注意事项。\n\n%s\n", strings.Count(brief, "\n")+1, annotate(root, base, withIDs(brief)))
-	}
-	if lessons := s.Memory.readIf(project, lessonsFile); lessons != "" {
-		ls := strings.Split(lessons, "\n")
-		more := ""
-		if len(ls) > briefLessons {
-			more = fmt.Sprintf("\n(还有 %d 条较早的, 用 hxoa recall <关键词> 查)", len(ls)-briefLessons)
-			ls = ls[len(ls)-briefLessons:]
+	for _, r := range rs {
+		switch {
+		case r[1] < r[0]:
+			parts = append(parts, fmt.Sprintf("%d 行后有删除", r[0]))
+		case r[0] == r[1]:
+			parts = append(parts, fmt.Sprintf("%d", r[0]))
+		default:
+			parts = append(parts, fmt.Sprintf("%d-%d", r[0], r[1]))
 		}
-		b.WriteString("\n## 主人确认过的经验\n" + annotate(root, base, withIDs(strings.Join(ls, "\n"))) + more + "\n")
-	}
-	_, ts := s.Store.Snapshot()
-	var others []string
-	for _, t := range ts {
-		if t.Workspace == ws.ID && t.ID != tok.ID && t.Task != nil {
-			others = append(others, t.Label+" "+claimText(t.Task))
+		if len(parts) == 6 && len(rs) > 6 {
+			parts = append(parts, fmt.Sprintf("等 %d 处", len(rs)))
+			break
 		}
 	}
-	if len(others) == 0 {
-		b.WriteString("\n其他 worker: 没有登记任务的\n")
-	} else {
-		b.WriteString("\n其他 worker: " + strings.Join(others, "; ") + "\n")
-	}
-	b.WriteString("你只需要记住:\n")
-	b.WriteString("- 开工: hxoa task <号> --paths <要改的目录> (认领后别人改到会提醒他告诉你)\n")
-	b.WriteString("- 改到别人认领的目录或共用文件 (协议, 常量): hxoa say '做了什么, 影响谁'\n")
-	b.WriteString("- 踩坑或被主人打回: hxoa learn '一句话规则'\n")
-	b.WriteString("- 记忆和代码或仓库文档冲突时以后者为准, 顺手改掉: hxoa learn --fix <编号> '新说法' 或 --drop <编号> '原因', 直接生效\n")
-	b.WriteString("- 按需查更多: hxoa recall <关键词>\n")
-	if project != "" && len(parseChecks(s.Memory.read(project, checksFile))) > 0 {
-		b.WriteString("- commit 会自动跑 checks.yml, 不过就拒\n")
-	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.Join(parts, ", ")
 }
 
-func (m *Memory) readIf(project, rel string) string {
-	if m == nil || project == "" {
-		return ""
-	}
-	return m.read(project, rel)
+// watchers holds one mainline watcher per worker-mode workspace.
+var watchers sync.Map // workspace id -> *watcher
+
+type watcher struct {
+	last map[string]string // ref -> sha last seen
+	told map[string]bool   // token|sha already told
 }
 
-// Say queues a message for the other connections (or the one labelled to)
-// and logs it to the project's threads.
-func (s *Server) Say(c *reqCtx, text, to string) ([]string, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil, errf(proto.CodeBadRequest, "说点什么: hxoa say '做了什么, 影响谁'")
+const watchEvery = 10 * time.Second
+
+// watch starts (once) the loop that notices commits landing on the user's
+// branch of a worker-mode workspace, locally or on origin.
+func (s *Server) watch(ws *Workspace) {
+	if !ws.Workers {
+		return
 	}
-	if len([]rune(text)) > maxSay {
-		return nil, errf(proto.CodeBadRequest, fmt.Sprintf("一句话就好, 最多 %d 字", maxSay))
+	if _, loaded := watchers.LoadOrStore(ws.ID, &watcher{}); loaded {
+		return
 	}
-	var sent []string
-	for _, o := range s.others(c) {
-		if to != "" && o.Label != to {
+	go func() {
+		w := &watcher{last: map[string]string{}, told: map[string]bool{}}
+		for {
+			cur := s.Store.Workspace(ws.ID)
+			if cur == nil || !cur.Workers {
+				watchers.Delete(ws.ID)
+				return
+			}
+			s.scanMainline(cur, w)
+			time.Sleep(watchEvery)
+		}
+	}()
+}
+
+func (s *Server) scanMainline(ws *Workspace, w *watcher) {
+	base := ws.Branch()
+	if base == "" {
+		return
+	}
+	for _, ref := range []string{"refs/heads/" + base, "refs/remotes/origin/" + base} {
+		sha, err := git(ws.Path, "rev-parse", "--verify", "--quiet", ref)
+		if err != nil {
 			continue
 		}
-		s.collab.push(o.ID, fmt.Sprintf("%s%s 说: %s", c.tok.Label, issuesText(c.tok.Task), text))
-		sent = append(sent, o.Label)
-	}
-	if to != "" && len(sent) == 0 {
-		return nil, errf(proto.CodeNotFound, "这个工作区没有叫 "+to+" 的连接")
-	}
-	if project := s.Memory.Route(c.ws.ID); project != "" {
-		now := time.Now()
-		target := "所有人"
-		if to != "" {
-			target = to
+		old := w.last[ref]
+		w.last[ref] = sha
+		if old == "" || old == sha {
+			continue
 		}
-		line := fmt.Sprintf("- %s %s%s -> %s: %s", now.Format("15:04"), c.tok.Label, issuesText(c.tok.Task), target, oneLine(text))
-		s.Memory.appendLine(project, filepath.Join(threadsDir, now.Format("2006-01-02")+".md"), line, "hxoa say: "+c.tok.Label)
+		diff, err := git(ws.Path, "diff", "--unified=0", "--no-color", "--no-ext-diff", old, sha)
+		if err != nil {
+			continue
+		}
+		s.tellLanded(ws, strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/remotes/"), old, sha, parseDiffU0(diff), w.told)
 	}
-	return sent, nil
 }
 
-// Learn files a lesson into the project's inbox for the user to review.
-func (s *Server) Learn(c *reqCtx, text string) error {
-	text = oneLine(strings.TrimSpace(text))
-	if text == "" {
-		return errf(proto.CodeBadRequest, "写一句能判断对错的规则: hxoa learn '插件的界面只进插件空间'")
+// tellLanded tells each connection whose read set meets the changed files,
+// unless its own branch already contains the new commit (it wrote it, or
+// already merged it).
+func (s *Server) tellLanded(ws *Workspace, refName, old, sha string, files []fileHunks, told map[string]bool) {
+	if len(files) == 0 {
+		return
 	}
-	if len([]rune(text)) > maxLearn {
-		return errf(proto.CodeBadRequest, fmt.Sprintf("一句话就好, 最多 %d 字", maxLearn))
+	if len(told) > 5000 {
+		clear(told)
 	}
-	project := s.Memory.Route(c.ws.ID)
-	if project == "" {
-		return errf(proto.CodeDenied, "这个工作区还没接协作记忆, 请主人在面板里配")
+	_, ts := s.Store.Snapshot()
+	short := func(x string) string {
+		if len(x) > 7 {
+			return x[:7]
+		}
+		return x
 	}
-	claims := ""
-	if c.tok.Task != nil && len(c.tok.Task.Paths) > 0 {
-		claims = " [" + strings.Join(c.tok.Task.Paths, ", ") + "]"
+	for _, t := range ts {
+		if t.Workspace != ws.ID || told[t.ID+"|"+sha] {
+			continue
+		}
+		if _, err := git(ws.Path, "merge-base", "--is-ancestor", sha, workerBranch(&t)); err == nil {
+			continue
+		}
+		var hits []string
+		for _, f := range files {
+			if s.collab.hasSeen(t.ID, f.Path) {
+				hits = append(hits, fmt.Sprintf("%s (新版第 %s 行)", f.Path, rangesText(f.Ranges)))
+			}
+		}
+		if len(hits) == 0 {
+			continue
+		}
+		sort.Strings(hits)
+		told[t.ID+"|"+sha] = true
+		s.collab.push(t.ID, fmt.Sprintf("%s 有新提交 %s..%s, 改了你读过的 %s; 看改动: hxoa git diff %s %s -- <文件>; 要跟上就 hxoa git merge %s",
+			refName, short(old), short(sha), strings.Join(hits, "; "), short(old), short(sha), refName))
 	}
-	line := fmt.Sprintf("- %s %s%s%s: %s", time.Now().Format("2006-01-02"), c.tok.Label, issuesText(c.tok.Task), claims, text)
-	return s.Memory.appendLine(project, inboxFile, line, "hxoa learn: "+c.tok.Label)
-}
-
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
-
-// EditEntry is an agent fixing (text != "") or dropping a memory entry it
-// found wrong in practice; takes effect at once, the user reviews later.
-func (s *Server) EditEntry(c *reqCtx, id, text, why string) (string, error) {
-	project := s.Memory.Route(c.ws.ID)
-	if project == "" {
-		return "", errf(proto.CodeDenied, "这个工作区还没接协作记忆")
-	}
-	text, why = oneLine(text), oneLine(why)
-	if text == "" && why == "" {
-		return "", errf(proto.CodeBadRequest, "删掉要写原因: hxoa learn --drop <编号> '原因'")
-	}
-	if len([]rune(text)) > maxLearn {
-		return "", errf(proto.CodeBadRequest, fmt.Sprintf("一句话就好, 最多 %d 字", maxLearn))
-	}
-	if text != "" {
-		text = fmt.Sprintf("%s (%s %s 改)", text, time.Now().Format("2006-01-02"), c.tok.Label)
-	}
-	f, err := s.Memory.Edit(project, id, text, c.tok.Label, why)
-	if err != nil {
-		return "", errf(proto.CodeNotFound, err.Error())
-	}
-	return f, nil
 }
