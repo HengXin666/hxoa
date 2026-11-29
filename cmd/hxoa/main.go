@@ -3,7 +3,8 @@
 //
 // Output is kept terse on purpose (it is read by a model): metadata goes to
 // stderr as one "# ..." line, content to stdout. Exit codes: 0 ok, 1 error,
-// 2 usage, 3 conflict (re-read and retry), 4 not found.
+// 2 usage, 3 conflict (re-read and retry), 4 not found, 5 command still
+// running in the background (exec went past 60 s; poll with hxoa job).
 package main
 
 import (
@@ -280,7 +281,7 @@ func run(args []string) error {
 			return cmdLogin(f.str("login"), f.str("base"))
 		}
 		if f.has("h", "help") {
-			fmt.Print(guide)
+			fmt.Print(guideText())
 			return nil
 		}
 		return usage("未知参数 " + args[0])
@@ -288,7 +289,7 @@ func run(args []string) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "help", "guide":
-		fmt.Print(guide)
+		fmt.Print(guideText())
 		return nil
 	case "version":
 		fmt.Println("hxoa 2 (proto", proto.Version, ")")
@@ -364,6 +365,24 @@ func run(args []string) error {
 		return cmdMerge(c)
 	}
 	return usage("未知命令 " + cmd + ", 运行 hxoa guide 查看用法")
+}
+
+// guideText drops the background section (the why and the parallel setup)
+// unless this connection is in worker mode, where it matters; elsewhere it
+// only costs prompt space.
+func guideText() string {
+	i := strings.Index(guide, "\n背景")
+	if i < 0 {
+		return guide
+	}
+	if c, err := loadCfg(); err == nil {
+		os.Setenv("HXOA_HTTP_TIMEOUT", "10")
+		var h proto.Hello
+		if call(c, "GET", "/v1/hello", nil, nil, &h) == nil && h.Mode == "worker" {
+			return guide
+		}
+	}
+	return guide[:i+1]
 }
 
 func cmdLogin(token, base string) error {
@@ -778,15 +797,12 @@ func quoteAll(a []string) []string {
 }
 
 func printExec(r *proto.ExecReply) error {
-	if r.Running {
-		meta("job %s 仍在运行 (%ds), 用 hxoa job %s --wait 60 继续等", r.Job, r.Millis/1000, r.Job)
-	}
 	os.Stdout.WriteString(r.Stdout)
 	if r.Stderr != "" {
 		os.Stderr.WriteString(r.Stderr)
 	}
 	if r.Running {
-		return nil
+		return &exitErr{5, fmt.Sprintf("job %s 还在跑 (已 %ds, 以上是目前的输出), 已转后台; 结束时下一次 hxoa 调用会在 stderr 通知, 或 hxoa job %s --wait 45 等", r.Job, r.Millis/1000, r.Job)}
 	}
 	if r.TimedOut {
 		return &exitErr{124, fmt.Sprintf("超时被终止 (%dms), 用 --timeout 加长或 --bg 后台跑", r.Millis)}

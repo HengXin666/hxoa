@@ -1,6 +1,6 @@
 hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目录.
 元信息 (version 等) 以 "# ..." 打到 stderr, 内容打到 stdout.
-退出码: 0 成功, 1 错误, 2 用法错误, 3 冲突, 4 不存在, 其他=命令自身退出码.
+退出码: 0 成功, 1 错误, 2 用法错误, 3 冲突, 4 不存在, 5 exec 超过 60 秒已转后台 (stderr 有 job id), 其他=命令自身退出码.
 
 连接
   hxoa login <token> --base <url>   连接 (令牌即身份, 由用户在面板上创建)
@@ -50,7 +50,9 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa exec <command>                在根目录用 bash -lc 执行; 单个参数原样传, 管道可用
       --timeout 秒 (默认 120, 最长 1800)  --dir 子目录  --stdin (把本地 stdin 传过去)
       --bg 后台跑, 返回 job id
-  hxoa job <id> [--wait 60] [--kill]  看后台任务输出 / 等待 / 终止
+      不加 --bg 时最多等 60 秒; 还没跑完就转后台, 打印目前的输出和 job id, 退出码 5.
+      结束时下一次任意 hxoa 调用的 stderr 会通知 "后台 job ... 已结束", 也可以主动等:
+  hxoa job <id> [--wait 45] [--kill]  看后台任务输出 / 等待 (单次最多 50 秒) / 终止
   hxoa git <args...>                  等于 exec git ...
   hxoa merge                          worker 模式: 把你的分支合进用户当前分支 (有冲突会撤销并报错)
   输出超过 64K 时保留头尾.

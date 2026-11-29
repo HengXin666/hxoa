@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.6.9"
+const ServerVersion = "hxoad/2.6.10"
 
 type Server struct {
 	Store  *Store
@@ -349,7 +350,15 @@ func (s *Server) AgentHandler() http.Handler {
 			return "", err
 		}
 		done := s.gate(c, &req)
-		out, err := doExec(c.root, c.tok.ID, &req, done)
+		tokID := c.tok.ID
+		detached := func(j *job) {
+			msg := fmt.Sprintf("后台 job %s 已结束: 退出码 %d, 用时 %ds", j.id, j.code, int(j.ended.Sub(j.started).Seconds()))
+			if j.timedOut {
+				msg = fmt.Sprintf("后台 job %s 超时被终止 (%ds)", j.id, int(j.ended.Sub(j.started).Seconds()))
+			}
+			s.collab.push(tokID, msg+"; hxoa job "+j.id+" 看输出")
+		}
+		out, err := doExec(c.root, tokID, &req, done, detached)
 		if err != nil {
 			return req.Cmd, err
 		}

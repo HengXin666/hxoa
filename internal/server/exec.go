@@ -22,7 +22,15 @@ const (
 	outCap         = 64 << 10 // per stream returned to the agent
 	defaultTimeout = 120
 	maxTimeout     = 1800
+	// syncWait: a foreground exec answers within this long. A command still
+	// running then keeps running as a job and the reply carries its id, so no
+	// request outlives a proxy's limit (Cloudflare cuts at ~100 s with 524).
+	// maxJobWait caps one /v1/job long poll for the same reason.
+	maxJobWait = 50
 )
+
+// syncWait: a foreground exec answers within this long (var for tests).
+var syncWait = 60 * time.Second
 
 // capBuf keeps the head and tail of a long stream: the error that ends a
 // build is usually at the bottom, the command echo at the top.
@@ -72,6 +80,22 @@ type job struct {
 	code     int
 	timedOut bool
 	ended    time.Time
+
+	mu       sync.Mutex
+	finished bool
+	notify   func(*job) // set when a foreground exec went to the background
+}
+
+// detach registers fn to run when the job ends. It reports false when the
+// job has already ended, in which case the caller has the final result.
+func (j *job) detach(fn func(*job)) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.finished {
+		return false
+	}
+	j.notify = fn
+	return true
 }
 
 var jobs sync.Map // id -> *job
@@ -131,7 +155,14 @@ func startJob(root, owner string, req *proto.ExecReq, onDone func(*job)) (*job, 
 		if onDone != nil {
 			onDone(j)
 		}
+		j.mu.Lock()
+		j.finished = true
+		notify := j.notify
+		j.mu.Unlock()
 		close(j.done)
+		if notify != nil {
+			notify(j)
+		}
 		// forget finished jobs after a while
 		time.AfterFunc(30*time.Minute, func() { jobs.Delete(j.id) })
 	}()
@@ -156,7 +187,10 @@ func (j *job) reply() *proto.ExecReply {
 	return r
 }
 
-func doExec(root, owner string, req *proto.ExecReq, onDone func(*job)) (*proto.ExecReply, error) {
+// doExec runs a command. A foreground one waits up to syncWait; if it is
+// still running then, it becomes a job: the reply has Running and the job id,
+// and onDetach runs when it ends (to tell the agent on its next call).
+func doExec(root, owner string, req *proto.ExecReq, onDone, onDetach func(*job)) (*proto.ExecReply, error) {
 	if strings.TrimSpace(req.Cmd) == "" {
 		return nil, errf(proto.CodeBadRequest, "命令为空")
 	}
@@ -167,7 +201,14 @@ func doExec(root, owner string, req *proto.ExecReq, onDone func(*job)) (*proto.E
 	if req.Bg {
 		return &proto.ExecReply{OK: true, Job: j.id, Running: true}, nil
 	}
-	<-j.done
+	select {
+	case <-j.done:
+	case <-time.After(syncWait):
+		if j.detach(onDetach) {
+			return j.reply(), nil
+		}
+		<-j.done
+	}
 	r := j.reply()
 	r.Job = ""
 	jobs.Delete(j.id)
@@ -203,7 +244,7 @@ func jobStatus(owner, id string, wait int, kill bool) (*proto.ExecReply, error) 
 	} else if wait > 0 {
 		select {
 		case <-j.done:
-		case <-time.After(time.Duration(min(wait, 110)) * time.Second):
+		case <-time.After(time.Duration(min(wait, maxJobWait)) * time.Second):
 		}
 	}
 	return j.reply(), nil
