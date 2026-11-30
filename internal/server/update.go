@@ -86,7 +86,40 @@ type release struct {
 	tag, asset, notes string
 }
 
+// latestRelease asks the GitHub API and, when it refuses (60 calls an hour
+// per IP, often used up on shared cloud IPs), follows the releases/latest redirect.
 func latestRelease(ctx context.Context) (*release, error) {
+	r, err := latestFromAPI(ctx)
+	if err == nil {
+		return r, nil
+	}
+	if r2, err2 := latestFromRedirect(ctx); err2 == nil {
+		return r2, nil
+	}
+	return nil, err
+}
+
+func assetName() string { return "hxoad-" + runtime.GOOS + "-" + runtime.GOARCH }
+
+func latestFromRedirect(ctx context.Context) (*release, error) {
+	base := "https://github.com/" + updateRepo + "/releases/"
+	req, _ := http.NewRequestWithContext(ctx, "HEAD", base+"latest", nil)
+	c := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	i := strings.LastIndex(loc, "/tag/")
+	if i < 0 {
+		return nil, fmt.Errorf("读不到最新版本 (HTTP %d)", resp.StatusCode)
+	}
+	tag := loc[i+len("/tag/"):]
+	return &release{tag: tag, asset: base + "download/" + tag + "/" + assetName(), notes: loc}, nil
+}
+
+func latestFromAPI(ctx context.Context) (*release, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "hxoad")
@@ -109,7 +142,7 @@ func latestRelease(ctx context.Context) (*release, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
 		return nil, err
 	}
-	want := "hxoad-" + runtime.GOOS + "-" + runtime.GOARCH
+	want := assetName()
 	for _, a := range r.Assets {
 		if a.Name == want {
 			return &release{tag: r.Tag, asset: a.URL, notes: r.URL}, nil
