@@ -13,12 +13,13 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.7.0"
+const ServerVersion = "hxoad/2.8.0"
 
 type Server struct {
 	Store  *Store
 	Tunnel *TunnelManager
 	Auth   *Auth // panel login
+	Update *Updater
 	ops    opLog
 	remote remoteLimiter
 	collab collab

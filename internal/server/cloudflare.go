@@ -141,6 +141,9 @@ func (m *TunnelManager) logLine(s string) {
 	}
 }
 
+// Halt stops the managed cloudflared, e.g. before the process execs a new version.
+func (m *TunnelManager) Halt() { m.halt() }
+
 func (m *TunnelManager) halt() {
 	m.mu.Lock()
 	m.gen++

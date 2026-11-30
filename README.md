@@ -42,6 +42,10 @@ docker compose up -d --build
 ./scripts/run-native.sh       # 需要 Go 1.22+ 和 cloudflared
 ```
 
+### 升级
+
+面板右上角出现 "升级到 vX" 时点一下即可: hxoad 从 GitHub Releases 下载本机架构的新版到数据目录 (`<数据目录>/bin/hxoad`), 先跑 `-version` 校验, 再原地 exec 成新版 (PID 不变, systemd / Docker / 手动运行都一样)。以后重启时, 装的旧二进制发现数据目录里有更新的版本会自动交给它。想回退就删掉 `<数据目录>/bin/hxoad`。2.8.0 之前的版本没有这个按钮, 需要手动换一次二进制。
+
 ## 两种模式
 
 **direct (workers 关)**: AI 直接改你的目录, 改动马上能看到。适合只有一个 AI 在改, 或者你不熟悉 git。

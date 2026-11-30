@@ -38,6 +38,7 @@ func main() {
 		fmt.Println(server.ServerVersion)
 		return
 	}
+	server.ExecStaged(*data)
 
 	store, err := server.OpenStore(*data)
 	if err != nil {
@@ -60,7 +61,8 @@ func main() {
 	} else if *metrics == "" {
 		tun.Start()
 	}
-	srv := &server.Server{Store: store, Tunnel: tun, Auth: auth}
+	upd := &server.Updater{DataDir: *data, Before: func() { tun.Halt(); time.Sleep(500 * time.Millisecond) }}
+	srv := &server.Server{Store: store, Tunnel: tun, Auth: auth, Update: upd}
 
 	go func() {
 		log.Printf("agent API on %s", *agentAddr)

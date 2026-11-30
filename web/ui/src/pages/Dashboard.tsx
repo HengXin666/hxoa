@@ -21,6 +21,7 @@ import OpsTable from "@/components/OpsCard";
 import AccountDialog from "@/components/AccountDialog";
 import PromptDialog from "@/components/PromptDialog";
 import RemoteAdminView from "@/components/RemoteAdminView";
+import UpdateButton from "@/components/UpdateButton";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
 
@@ -109,6 +110,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         {state && <span className="text-muted-foreground hidden text-xs sm:inline">{state.server}</span>}
         <div className="ml-auto flex items-center gap-2">
           {down && <Badge variant="destructive">后端不可用</Badge>}
+          {state && <UpdateButton server={state.server} />}
           {auth.mode === "none" ? (
             <Badge variant="outline" className="gap-1">
               <ShieldCheck />

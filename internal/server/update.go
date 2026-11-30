@@ -1,0 +1,233 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Self-update from the panel. The new release is downloaded into the data
+// dir (always writable, whatever the install: systemd with a root-owned
+// binary, docker with a volume, a plain user binary) and the process execs
+// into it, keeping its PID so any supervisor sees no restart. On later starts
+// the installed binary hands over to the staged one while it is newer.
+
+const updateRepo = "HengXin666/hxoa"
+
+// UpdateInfo is what the panel shows.
+type UpdateInfo struct {
+	Current   string `json:"current"`
+	Latest    string `json:"latest,omitempty"`
+	Available bool   `json:"available"`
+	Notes     string `json:"notes,omitempty"`
+	Running   string `json:"running"`
+	Error     string `json:"error,omitempty"`
+}
+
+// Updater checks GitHub releases and installs the newest hxoad.
+type Updater struct {
+	DataDir string
+	Before  func() // stop children (the tunnel) before exec
+	mu      sync.Mutex
+}
+
+func stagedPath(dataDir string) string { return filepath.Join(dataDir, "bin", "hxoad") }
+
+func plainVersion(v string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(v), "hxoad/"), "v")
+}
+
+// newerVersion reports whether a > b for dotted numeric versions.
+func newerVersion(a, b string) bool {
+	pa, pb := strings.Split(plainVersion(a), "."), strings.Split(plainVersion(b), ".")
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return x > y
+		}
+	}
+	return false
+}
+
+func binaryVersion(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "-version").Output()
+	if err != nil {
+		return "", fmt.Errorf("新版本无法运行: %w", err)
+	}
+	v := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(v, "hxoad/") {
+		return "", errors.New("下载的不是 hxoad: " + v)
+	}
+	return v, nil
+}
+
+type release struct {
+	tag, asset, notes string
+}
+
+func latestRelease(ctx context.Context) (*release, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "hxoad")
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("GitHub 返回 HTTP %d", resp.StatusCode)
+	}
+	var r struct {
+		Tag    string `json:"tag_name"`
+		URL    string `json:"html_url"`
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return nil, err
+	}
+	want := "hxoad-" + runtime.GOOS + "-" + runtime.GOARCH
+	for _, a := range r.Assets {
+		if a.Name == want {
+			return &release{tag: r.Tag, asset: a.URL, notes: r.URL}, nil
+		}
+	}
+	return nil, fmt.Errorf("%s 没有 %s 的安装包", r.Tag, want)
+}
+
+// Check compares the running version with the latest release.
+func (u *Updater) Check(ctx context.Context) UpdateInfo {
+	self, _ := os.Executable()
+	info := UpdateInfo{Current: ServerVersion, Running: self}
+	r, err := latestRelease(ctx)
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	info.Latest, info.Notes = r.tag, r.notes
+	info.Available = newerVersion(r.tag, ServerVersion)
+	return info
+}
+
+// Apply downloads and verifies the latest release into the data dir and
+// returns its version. Call Restart afterwards to switch to it.
+func (u *Updater) Apply(ctx context.Context) (string, error) {
+	if !u.mu.TryLock() {
+		return "", errors.New("正在升级")
+	}
+	defer u.mu.Unlock()
+	r, err := latestRelease(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !newerVersion(r.tag, ServerVersion) {
+		return "", errors.New("已经是最新版本 " + ServerVersion)
+	}
+	dst := stagedPath(u.DataDir)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", err
+	}
+	tmp := dst + ".part"
+	if err := download(ctx, r.asset, tmp); err != nil {
+		return "", err
+	}
+	v, err := binaryVersion(tmp)
+	if err == nil && plainVersion(v) != plainVersion(r.tag) {
+		err = fmt.Errorf("版本对不上: 包里是 %s, 发布是 %s", v, r.tag)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return "", err
+	}
+	log.Printf("已下载 %s 到 %s", v, dst)
+	return v, nil
+}
+
+func download(ctx context.Context, url, dst string) error {
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("下载失败 HTTP %d", resp.StatusCode)
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, io.LimitReader(resp.Body, 200<<20))
+	f.Close()
+	if err == nil && n < 1<<20 {
+		err = fmt.Errorf("下载不完整 (%d 字节)", n)
+	}
+	if err != nil {
+		os.Remove(dst)
+	}
+	return err
+}
+
+// Restart replaces this process with the staged binary.
+func (u *Updater) Restart() error {
+	if u.Before != nil {
+		u.Before()
+	}
+	p := stagedPath(u.DataDir)
+	return syscall.Exec(p, append([]string{p}, os.Args[1:]...), os.Environ())
+}
+
+// ExecStaged hands over to a newer hxoad installed from the panel. It returns
+// when there is none, or when this process already is that binary.
+func ExecStaged(dataDir string) {
+	p := stagedPath(dataDir)
+	if _, err := os.Stat(p); err != nil {
+		return
+	}
+	self, _ := os.Executable()
+	if a, err := filepath.EvalSymlinks(self); err == nil {
+		if b, err := filepath.EvalSymlinks(p); err == nil && a == b {
+			return
+		}
+	}
+	v, err := binaryVersion(p)
+	if err != nil {
+		log.Printf("忽略面板安装的版本: %v", err)
+		return
+	}
+	if !newerVersion(v, ServerVersion) {
+		log.Printf("面板安装的 %s 不比当前 %s 新, 删除", v, ServerVersion)
+		os.Remove(p)
+		return
+	}
+	log.Printf("切换到面板安装的 %s", v)
+	if err := syscall.Exec(p, append([]string{p}, os.Args[1:]...), os.Environ()); err != nil {
+		log.Printf("切换失败, 继续用当前版本: %v", err)
+	}
+}

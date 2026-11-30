@@ -117,6 +117,15 @@ func (e *exitErr) Error() string { return e.msg }
 
 func usage(msg string) error { return &exitErr{2, msg} }
 
+// edgeBlocked turns a Cloudflare challenge page into a hint the user can act on.
+func edgeBlocked(resp *http.Response, raw []byte) error {
+	body := string(raw)
+	if resp.Header.Get("Cf-Mitigated") == "" && !strings.Contains(body, "Just a moment") && !strings.Contains(body, "challenge-platform") {
+		return nil
+	}
+	return fmt.Errorf("HTTP %d: 被 Cloudflare 质询拦截 (浏览器能过, 命令行客户端过不去). 到该域名的 Cloudflare 控制台: 关闭 安全 -> 自动程序 -> Bot Fight 模式; 或在 安全 -> 事件 里看是哪条规则拦的, 给 /v1/ 加跳过", resp.StatusCode)
+}
+
 // call does one request and decodes into out; protocol errors become exitErr.
 func call(c *config, method, path string, q url.Values, body any, out any) error {
 	u := strings.TrimRight(c.Base, "/") + path
@@ -156,6 +165,9 @@ func call(c *config, method, path string, q url.Values, body any, out any) error
 	printNotices(resp.Header.Get(proto.NoticeHeader))
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
+		if err := edgeBlocked(resp, raw); err != nil {
+			return err
+		}
 		var pe proto.Error
 		if json.Unmarshal(raw, &pe) != nil || pe.Error == "" {
 			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
@@ -905,6 +917,7 @@ func cmdPull(c *config, args []string) error {
 	u := strings.TrimRight(c.Base, "/") + "/v1/tar?" + q.Encode()
 	req, _ := http.NewRequest("GET", u, nil)
 	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("User-Agent", "hxoa/2")
 	resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
 	if err != nil {
 		return err
@@ -912,6 +925,9 @@ func cmdPull(c *config, args []string) error {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(resp.Body)
+		if err := edgeBlocked(resp, raw); err != nil {
+			return err
+		}
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	gz, err := gzip.NewReader(resp.Body)

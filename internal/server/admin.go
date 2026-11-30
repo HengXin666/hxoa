@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -70,6 +71,31 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("GET /api/update", func(w http.ResponseWriter, r *http.Request) {
+		if s.Update == nil {
+			writeJSON(w, 404, map[string]any{"ok": false, "error": "这个版本不支持面板升级"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "update": s.Update.Check(r.Context())})
+	})
+	mux.HandleFunc("POST /api/update", func(w http.ResponseWriter, r *http.Request) {
+		if s.Update == nil {
+			writeJSON(w, 404, map[string]any{"ok": false, "error": "这个版本不支持面板升级"})
+			return
+		}
+		v, err := s.Update.Apply(r.Context())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "version": v})
+		go func() {
+			time.Sleep(time.Second)
+			if err := s.Update.Restart(); err != nil {
+				log.Printf("升级后重启失败: %v", err)
+			}
+		}()
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		ws, ts := s.Store.Snapshot()

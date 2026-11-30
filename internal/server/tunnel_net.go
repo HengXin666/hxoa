@@ -240,6 +240,8 @@ func (m *TunnelManager) Check(ctx context.Context, public string) []CheckStep {
 		s.Detail = "Cloudflare 找不到在线的隧道 (530/1033): cloudflared 没连上或已退出"
 	case code == 404:
 		s.Detail = "域名通了, 但 /v1/ 没转到 agent (" + strings.TrimPrefix(m.target, "http://") + ")"
+	case code == 403 && (strings.Contains(body, "Just a moment") || strings.Contains(body, "challenge-platform")):
+		s.Detail = "被 Cloudflare 质询拦截 (403): 关闭该域名的 Bot Fight 模式, 或在安全事件里找到拦截规则给 /v1/ 加跳过"
 	case code == 403:
 		s.Detail = "被防火墙或 WAF 拦截 (403), 给 hxoa 客户端放行 /v1/"
 	case code == 502 || code == 503 || code == 504:

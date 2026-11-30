@@ -1,7 +1,7 @@
 # hxoad: the local server. Commands that agents run execute inside this
 # container, so it ships a general toolchain; extend it for your stack, or run
 # hxoad natively (scripts/run-native.sh) to use the host's own tools.
-FROM golang:1.23-bookworm AS build
+FROM golang:1.25-bookworm AS build
 WORKDIR /src
 COPY go.mod ./
 COPY . .
