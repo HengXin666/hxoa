@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -25,17 +26,52 @@ import (
 // call, in the NoticeHeader. Notices carry only facts the server observed:
 // paths, line ranges, commit ids, who wrote. No free text passes from one
 // connection to another, so nothing in a notice can read as an instruction.
+//
+// Writes that bypass the file API (hxoa exec, the user's own editor, a git
+// pull) are caught lazily: each read-set entry also keeps the file's mtime
+// and size at the time it was seen, and before a direct-mode connection's
+// call the server stats its read set. A changed or vanished entry becomes a
+// notice; a listed directory whose entries changed does too.
 
 const (
 	maxQueue   = 50
 	maxReadSet = 2000
 )
 
-type collab struct {
-	mu    sync.Mutex
-	queue map[string][]string             // token id -> pending notices
-	reads map[string]map[string]time.Time // token id -> path -> last read or write
+// rescanGap bounds the stat passes: at most one per connection per gap.
+var rescanGap = 2 * time.Second
+
+// seen is one read-set entry: when it was seen and what it looked like then.
+type seen struct {
+	at   time.Time
+	mod  int64 // mtime in ns; 0 when the path did not exist
+	size int64
+	dir  bool // a listed directory: only entry changes count
 }
+
+type collab struct {
+	mu      sync.Mutex
+	queue   map[string][]string        // token id -> pending notices
+	reads   map[string]map[string]seen // token id -> path -> stamp
+	scanned map[string]time.Time       // token id -> last stat pass
+}
+
+// stamp stats a workspace path for the read set. For a directory the mtime
+// moves only when entries are added, removed or renamed in it.
+func stamp(root, rel string) seen {
+	st := seen{at: time.Now()}
+	fi, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return st
+	}
+	st.mod, st.dir = fi.ModTime().UnixNano(), fi.IsDir()
+	if !st.dir {
+		st.size = fi.Size()
+	}
+	return st
+}
+
+func (a seen) same(b seen) bool { return a.mod == b.mod && a.size == b.size && a.dir == b.dir }
 
 func (c *collab) push(tokID, msg string) {
 	c.mu.Lock()
@@ -56,33 +92,63 @@ func (c *collab) drain(tokID string) []string {
 	return out
 }
 
-// saw records that a connection read or wrote a path.
-func (c *collab) saw(tokID, rel string) {
+// saw records that a connection read or wrote a path, as it looks now.
+func (c *collab) saw(tokID, rel string, st seen) {
 	if rel == "" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.reads == nil {
-		c.reads = map[string]map[string]time.Time{}
+		c.reads = map[string]map[string]seen{}
 	}
 	m := c.reads[tokID]
 	if m == nil {
-		m = map[string]time.Time{}
+		m = map[string]seen{}
 		c.reads[tokID] = m
 	}
 	if _, ok := m[rel]; !ok && len(m) >= maxReadSet {
 		// forget the oldest entry
 		var oldK string
 		var oldT time.Time
-		for k, t := range m {
-			if oldK == "" || t.Before(oldT) {
-				oldK, oldT = k, t
+		for k, e := range m {
+			if oldK == "" || e.at.Before(oldT) {
+				oldK, oldT = k, e.at
 			}
 		}
 		delete(m, oldK)
 	}
-	m[rel] = time.Now()
+	m[rel] = st
+}
+
+// restamp refreshes an entry the connection already has, so its own writes
+// (a file it created in a directory it listed) do not come back as notices.
+func (c *collab) restamp(tokID, rel string, st seen) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.reads[tokID][rel]; ok {
+		st.at = e.at
+		c.reads[tokID][rel] = st
+	}
+}
+
+// snapshot copies a connection's read set, or returns nil when it was
+// checked less than rescanGap ago.
+func (c *collab) snapshot(tokID string, now time.Time) map[string]seen {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scanned == nil {
+		c.scanned = map[string]time.Time{}
+	}
+	if now.Sub(c.scanned[tokID]) < rescanGap {
+		return nil
+	}
+	c.scanned[tokID] = now
+	out := make(map[string]seen, len(c.reads[tokID]))
+	for k, v := range c.reads[tokID] {
+		out[k] = v
+	}
+	return out
 }
 
 // hasSeen reports whether a connection read or wrote the path.
@@ -107,6 +173,7 @@ func (c *collab) forget(tokID string) {
 	defer c.mu.Unlock()
 	delete(c.reads, tokID)
 	delete(c.queue, tokID)
+	delete(c.scanned, tokID)
 }
 
 func cleanRel(p string) string {
@@ -145,8 +212,9 @@ func peekPaths(r *http.Request) []string {
 
 var writeOps = map[string]bool{"write": true, "patch": true, "rm": true, "mv": true, "mkdir": true}
 
-// fileOps are the operations whose paths go into the read set.
-var fileOps = map[string]bool{"read": true, "write": true, "patch": true, "rm": true, "mv": true}
+// fileOps are the operations whose paths go into the read set. A listed
+// directory goes in too, so files appearing or vanishing in it are noticed.
+var fileOps = map[string]bool{"read": true, "write": true, "patch": true, "rm": true, "mv": true, "ls": true}
 
 // others are the other connections of the same workspace.
 func (s *Server) others(c *reqCtx) []Token {
@@ -167,12 +235,21 @@ func (s *Server) track(c *reqCtx, op string, paths []string) {
 	if !fileOps[op] {
 		return
 	}
+	if op == "ls" && len(paths) == 0 {
+		paths = []string{"."}
+	}
 	for _, p := range paths {
 		rel := cleanRel(p)
 		if rel == "" {
-			continue
+			if op != "ls" {
+				continue
+			}
+			rel = "."
 		}
-		s.collab.saw(c.tok.ID, rel)
+		s.collab.saw(c.tok.ID, rel, stamp(c.root, rel))
+		if writeOps[op] {
+			s.collab.restamp(c.tok.ID, parentRel(rel), stamp(c.root, parentRel(rel)))
+		}
 		if !writeOps[op] || c.ws.Workers {
 			continue
 		}
@@ -182,6 +259,49 @@ func (s *Server) track(c *reqCtx, op string, paths []string) {
 				s.collab.unsee(o.ID, rel)
 			}
 		}
+	}
+}
+
+func parentRel(rel string) string {
+	if d := filepath.ToSlash(filepath.Dir(rel)); d != "" {
+		return d
+	}
+	return "."
+}
+
+// rescan runs before a direct-mode call: read-set entries whose file changed
+// without passing through the file API (exec, the user's editor, git) become
+// notices. A changed file leaves the read set until it is read again; a
+// listed directory stays and is restamped.
+func (s *Server) rescan(c *reqCtx) {
+	if c.ws.Workers {
+		return // a worktree only changes by its own connection; mainline commits are watched
+	}
+	snap := s.collab.snapshot(c.tok.ID, time.Now())
+	if len(snap) == 0 {
+		return
+	}
+	var files, dirs []string
+	for rel, old := range snap {
+		now := stamp(c.root, rel)
+		if old.same(now) {
+			continue
+		}
+		if old.dir {
+			dirs = append(dirs, rel)
+			s.collab.restamp(c.tok.ID, rel, now)
+			continue
+		}
+		files = append(files, rel)
+		s.collab.unsee(c.tok.ID, rel)
+	}
+	sort.Strings(files)
+	sort.Strings(dirs)
+	for _, rel := range files {
+		s.collab.push(c.tok.ID, fmt.Sprintf("%s 在你读过之后被改过 (不是经 hxoa 写入: exec, 本机编辑器或 git), 再用之前先重新 cat", rel))
+	}
+	for _, rel := range dirs {
+		s.collab.push(c.tok.ID, fmt.Sprintf("目录 %s 下有文件新增, 删除或改名 (你 ls 过它), 需要时重新 ls", rel))
 	}
 }
 
