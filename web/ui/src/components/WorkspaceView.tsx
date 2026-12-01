@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AlertTriangle, GitBranch, GitMerge, History, MessageSquareText, Plus, Settings2, Trash2, Users } from "lucide-react";
+import { AlertTriangle, BookOpen, GitBranch, GitMerge, History, MessageSquareText, Plus, Settings2, Trash2, Users } from "lucide-react";
 import { api, type Op, type TokenView, type WorkspaceView as WS } from "@/lib/api";
 import { ago, cn } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
@@ -15,6 +15,7 @@ import OpsTable from "@/components/OpsCard";
 
 export default function WorkspaceView({
   ws,
+  all,
   ops,
   publicReady,
   run,
@@ -22,12 +23,15 @@ export default function WorkspaceView({
   onOpenNet,
 }: {
   ws: WS;
+  all: WS[];
   ops: Op[];
   publicReady: boolean;
   run: Run;
   onPrompt: (label: string, text: string) => void;
   onOpenNet: () => void;
 }) {
+  const home = ws.home ? all.find((w) => w.id === ws.home) : undefined;
+  const homeOf = all.filter((w) => w.home === ws.id);
   return (
     <section className="grid gap-5">
       <div className="grid gap-2">
@@ -44,6 +48,18 @@ export default function WorkspaceView({
             </Badge>
           )}
           {ws.workers && <Badge variant="secondary">并行编辑</Badge>}
+          {home && (
+            <Badge variant="outline" title="这个工作区的连接提示会同时带上 home 库的登录">
+              <BookOpen />
+              home 库: {home.name}
+            </Badge>
+          )}
+          {homeOf.length > 0 && (
+            <Badge variant="outline" title={homeOf.map((w) => w.name).join(", ")}>
+              <BookOpen />
+              {homeOf.length} 个工作区的 home 库
+            </Badge>
+          )}
         </div>
         <Mono className="text-muted-foreground break-all">{ws.path}</Mono>
       </div>
@@ -77,7 +93,7 @@ export default function WorkspaceView({
           <Tokens ws={ws} run={run} onPrompt={onPrompt} />
         </TabsContent>
         <TabsContent value="settings">
-          <SettingsPane ws={ws} run={run} />
+          <SettingsPane ws={ws} all={all} run={run} />
         </TabsContent>
         <TabsContent value="ops">
           <OpsTable ops={ops} hideWorkspace />
@@ -222,9 +238,12 @@ function TokenRow({
   );
 }
 
-function SettingsPane({ ws, run }: { ws: WS; run: Run }) {
+function SettingsPane({ ws, all, run }: { ws: WS; all: WS[]; run: Run }) {
   const confirm = useConfirm();
-  async function setFlag(b: { workers?: boolean; exec?: boolean }) {
+  const isHome = all.some((w) => w.home === ws.id);
+  // a home repo is a leaf: it has no home repo of its own and is not a project of another
+  const choices = all.filter((w) => w.id !== ws.id && !w.home);
+  async function setFlag(b: { workers?: boolean; exec?: boolean; home?: string }) {
     if (b.workers === false) {
       const ok = await confirm({
         title: "关闭并行编辑?",
@@ -250,6 +269,29 @@ function SettingsPane({ ws, run }: { ws: WS; run: Run }) {
           }
         >
           <Switch checked={ws.workers} disabled={!ws.git} onCheckedChange={(v) => setFlag({ workers: v })} />
+        </SettingRow>
+        <SettingRow
+          title="关联 home 库"
+          desc={
+            isHome
+              ? "这个工作区已经是别的工作区的 home 库, 不能再关联 home 库。"
+              : "选一个工作区当共享的 home 库 (架构说明, 接口契约, 各模块注意事项)。关联后这里每个连接在 home 库里自动有一个同名连接, 连接提示里同时带上两个登录, AI 用 HXOA_PROFILE=home 读写 home 库。建议 home 库不开并行编辑, 让所有会话在同一份上读写。"
+          }
+        >
+          <select
+            aria-label="关联 home 库"
+            value={ws.home ?? ""}
+            disabled={isHome}
+            onChange={(e) => setFlag({ home: e.target.value })}
+            className="border-input bg-background h-9 max-w-48 rounded-md border px-2 text-sm shadow-xs outline-none disabled:opacity-50"
+          >
+            <option value="">不关联</option>
+            {choices.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
         </SettingRow>
       </div>
       <div className="border-destructive/30 rounded-xl border">

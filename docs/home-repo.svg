@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="820" viewBox="0 0 1160 820" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .box{fill:#fff;stroke:#94a3b8;stroke-width:1.5}
+      .t{font-size:15px;fill:#0f172a;font-weight:600}
+      .s{font-size:12.5px;fill:#475569}
+      .c{font-size:12px;fill:#334155;font-family:Menlo,Consolas,monospace}
+      .ln{stroke:#475569;stroke-width:1.6;fill:none;marker-end:url(#a)}
+      .new{fill:#fef3c7;stroke:#d97706}
+      .tag{font-size:11px;font-weight:700;fill:#b45309}
+    </style>
+  </defs>
+  <rect width="1160" height="820" fill="#f8fafc"/>
+  <text x="40" y="44" font-size="22" font-weight="700" fill="#0f172a">工作区选项「关联 home 库」</text>
+  <text x="40" y="68" class="s">一个连接提示 = 项目库登录 + home 库登录; 客户端用两个 profile 各存一份, 互不覆盖</text>
+
+  <!-- panel -->
+  <rect x="40" y="95" width="340" height="250" rx="12" class="box"/>
+  <text x="60" y="123" class="t">面板: 项目工作区 server → 设置</text>
+  <rect x="60" y="140" width="300" height="34" rx="6" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="74" y="162" class="s">允许执行命令 / 并行编辑 (已有)</text>
+  <rect x="60" y="184" width="300" height="56" rx="6" class="new"/>
+  <text x="74" y="204" class="tag">本 PR</text>
+  <text x="116" y="204" class="s">关联 home 库</text>
+  <rect x="116" y="212" width="130" height="22" rx="4" fill="#fff" stroke="#94a3b8"/>
+  <text x="124" y="228" class="c">docs-home  ▾</text>
+  <text x="60" y="268" class="s">PATCH /api/workspaces/{id} {"home": id}</text>
+  <text x="60" y="290" class="s">校验: 不能是自己; home 库不能再有 home 库;</text>
+  <text x="60" y="310" class="s">已经是别人 home 库的工作区不能再关联</text>
+  <text x="60" y="332" class="s">远程管理 API 同一路由, 一样可用</text>
+
+  <!-- store -->
+  <rect x="420" y="95" width="700" height="250" rx="12" class="box" style="fill:#f5f3ff;stroke:#8b5cf6"/>
+  <text x="440" y="123" class="t">state.json (Store)</text>
+  <rect x="440" y="140" width="320" height="90" rx="8" class="box"/>
+  <text x="456" y="162" class="c">Workspace server</text>
+  <text x="456" y="182" class="c">  home: "docs-home 的 id"</text>
+  <text x="456" y="208" class="c">Token claude@server</text>
+  <text x="456" y="224" class="c">  home: "t2"</text>
+  <rect x="780" y="140" width="320" height="90" rx="8" class="box"/>
+  <text x="796" y="162" class="c">Workspace docs-home</text>
+  <text x="796" y="182" class="c">  (direct, 所有会话共读写)</text>
+  <text x="796" y="208" class="c">Token claude@docs-home  id t2</text>
+  <text x="796" y="224" class="c">  auto: true</text>
+  <path d="M760,216 L778,216" class="ln"/>
+  <text x="440" y="256" class="s">HomeToken(t): 已配对就返回; 否则在 home 库找同名连接 (手动建的直接用),</text>
+  <text x="440" y="276" class="s">没有就新建一个 auto 连接并记下配对。多个项目关联同一个 home 库时同一身份只一个。</text>
+  <text x="440" y="302" class="s">删除项目连接 / 取消关联 / 移除工作区 → dropOrphans(): 没人指向的 auto 连接一起删,</text>
+  <text x="440" y="322" class="s">手动建的永远不动。</text>
+
+  <!-- prompt -->
+  <rect x="40" y="380" width="1080" height="200" rx="12" class="box" style="fill:#f0fdf4;stroke:#22c55e"/>
+  <text x="60" y="408" class="t">点「连接提示」/ 新建连接 → Prompt(ws, t) 末尾多一段</text>
+  <text x="60" y="436" class="c">hxoa --base https://… --login hx_项目库令牌</text>
+  <text x="60" y="456" class="c">连上后 hxoa ls 就能看到我的文件。</text>
+  <rect x="56" y="468" width="1048" height="100" rx="8" class="new"/>
+  <text x="70" y="490" class="tag">本 PR</text>
+  <text x="112" y="490" class="s">还有一个所有会话共用的 home 库 docs-home (架构说明, 接口契约, 各模块注意事项), 用另一个配置连接:</text>
+  <text x="112" y="514" class="c">HXOA_PROFILE=home hxoa --base https://… --login hx_home库令牌</text>
+  <text x="112" y="538" class="s">之后带 HXOA_PROFILE=home 的命令读写 home 库, 不带的是项目库。动手前先读相关说明, 影响其他模块的决定写回 home 库;</text>
+  <text x="112" y="558" class="s">别的会话改了你读过的 home 库文件时 stderr 会有提示, 先重新读再继续。</text>
+
+  <!-- client -->
+  <rect x="40" y="615" width="520" height="180" rx="12" class="box" style="fill:#eff6ff;stroke:#3b82f6"/>
+  <text x="60" y="643" class="t">AI 那边的客户端 (无需改动)</text>
+  <text x="60" y="670" class="c">~/.hxoa/config.json  → 项目库 server</text>
+  <text x="60" y="692" class="c">~/.hxoa/home.json    → home 库 docs-home</text>
+  <text x="60" y="720" class="c">hxoa cat src/api.ts</text>
+  <text x="60" y="742" class="c">HXOA_PROFILE=home hxoa cat contracts/api.md</text>
+  <text x="60" y="772" class="s">cfgPath() 早已按 HXOA_PROFILE 分文件, 本 PR 只在服务端和面板</text>
+
+  <rect x="600" y="615" width="520" height="180" rx="12" class="box" style="fill:#f1f5f9"/>
+  <text x="620" y="643" class="t">两个库各用各的规则</text>
+  <text x="620" y="670" class="s">· 项目库: worker 模式, 每个连接一个分支, 合入由你决定</text>
+  <text x="620" y="694" class="s">· home 库: direct 模式, 共一份; 写前必须读, 版本变了 409,</text>
+  <text x="620" y="714" class="s">  重读再改; 读过的文件被改了有提示</text>
+  <text x="620" y="738" class="s">· 两边的变更提示互不串: 只在同一个工作区内</text>
+  <text x="620" y="762" class="s">· 测试: TestHomeRepoPairing</text>
+
+  <path d="M380,220 L418,220" class="ln"/>
+  <path d="M770,345 L770,378" class="ln"/>
+  <path d="M300,580 L300,613" class="ln"/>
+</svg>

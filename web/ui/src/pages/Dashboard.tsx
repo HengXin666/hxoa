@@ -208,6 +208,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
               <WorkspaceView
                 key={ws.id}
                 ws={ws}
+                all={workspaces}
                 ops={ops.filter((o) => o.ws === ws.name)}
                 publicReady={health?.tone === "ok"}
                 run={run}
