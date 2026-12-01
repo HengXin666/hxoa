@@ -165,9 +165,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Name    *string `json:"name"`
 			Workers *bool   `json:"workers"`
 			Exec    *bool   `json:"exec"`
+			Home    *string `json:"home"` // "" unpairs
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		ws, err := s.Store.UpdateWorkspace(r.PathValue("id"), in.Name, in.Workers, in.Exec)
+		ws, err := s.Store.UpdateWorkspace(r.PathValue("id"), in.Name, in.Workers, in.Exec, in.Home)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -371,5 +372,16 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 	if ws.Workers {
 		p += "\n\n我会同时开几个会话改这个仓库, 每个会话在自己的 git 分支 (你在 " + workerBranch(t) + ", 主线是 " + ws.Branch() + ")。如果 hxoa 在 stderr 提示你读过的文件被别的分支改了, 先重新读再继续。要不要合入和推送, 按我在对话里说的做。"
 	}
+	if ht, hw, err := s.Store.HomeToken(t); err == nil && ht != nil {
+		p += homePrompt(base, hw, ht)
+	}
 	return p
+}
+
+// homePrompt is the part of the prompt for a paired home repo. It goes in a
+// second client profile, so the project login above stays the default.
+func homePrompt(base string, hw *Workspace, ht *Token) string {
+	return "\n\n还有一个所有会话共用的 home 库 " + hw.Name + " (架构说明, 接口契约, 各模块注意事项), 用另一个配置连接:\n\n" +
+		"HXOA_PROFILE=home hxoa --base " + base + " --login " + ht.Secret + "\n" +
+		"之后带 HXOA_PROFILE=home 的 hxoa 命令读写 home 库, 不带的是上面的项目库。动手前先在 home 库里读相关的说明; 做了会影响其他模块的决定, 把它写回 home 库。别的会话改了你读过的 home 库文件时 stderr 会有提示, 先重新读再继续。"
 }

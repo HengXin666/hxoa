@@ -58,6 +58,8 @@ export interface TokenView {
   ops: number;
   worker?: WorkerStatus;
   check?: CheckState;
+  home?: string; // paired token in the workspace's home repo
+  auto?: boolean; // made by pairing
 }
 
 export interface WorkspaceView {
@@ -66,6 +68,7 @@ export interface WorkspaceView {
   path: string;
   workers: boolean;
   exec: boolean;
+  home?: string; // id of the workspace paired as home repo
   git: boolean;
   branch?: string;
   online: number;

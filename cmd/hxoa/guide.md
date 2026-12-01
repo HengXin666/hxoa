@@ -5,6 +5,7 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
 连接
   hxoa login <token> --base <url>   连接 (令牌即身份, 由用户在面板上创建)
   HXOA_PROFILE=<名字> hxoa ...       同时连多个工作区时, 每个用一个 profile
+  HXOA_PROFILE=home hxoa ...         连接提示里带了 home 库登录时, 用它读写共享的 home 库
   hxoa status                       看工作区, 身份, 模式 (direct / worker)
   hxoa logout                       断开
 

@@ -16,11 +16,16 @@ import (
 
 // Workspace is one local directory the user shares.
 type Workspace struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Path    string    `json:"path"`
-	Workers bool      `json:"workers"` // each token works in its own git worktree
-	Exec    bool      `json:"exec"`    // allow command execution
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Workers bool   `json:"workers"` // each token works in its own git worktree
+	Exec    bool   `json:"exec"`    // allow command execution
+	// Home is the id of another workspace paired as this one's home repo:
+	// shared context (architecture, contracts, ADRs) every session of this
+	// workspace also reads and writes. Each token here then gets a token of
+	// the same name there, and the connection prompt carries both logins.
+	Home    string    `json:"home,omitempty"`
 	Created time.Time `json:"created"`
 }
 
@@ -37,6 +42,8 @@ type Token struct {
 	Ops       int64       `json:"ops"`
 	Bye       bool        `json:"bye,omitempty"`   // client logged out; next request revives it
 	Check     *CheckState `json:"check,omitempty"` // last commit gate
+	Home      string      `json:"home,omitempty"`  // paired token in the workspace's home repo
+	Auto      bool        `json:"auto,omitempty"`  // created by pairing; goes when no token points at it
 }
 
 // TunnelConfig is how hxoad exposes the agent API. The Cloudflare API token
@@ -214,12 +221,28 @@ func (s *Store) AddWorkspace(name, path string, workers, exec bool) (*Workspace,
 	return w, nil
 }
 
-func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool) (*Workspace, error) {
+func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, home *string) (*Workspace, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.ws[id]
 	if w == nil {
 		return nil, errors.New("工作区不存在")
+	}
+	if home != nil && *home != "" {
+		h := s.ws[*home]
+		switch {
+		case h == nil:
+			return nil, errors.New("要关联的 home 库不存在")
+		case h.ID == id:
+			return nil, errors.New("不能把工作区自己设成 home 库")
+		case h.Home != "":
+			return nil, errors.New(h.Name + " 自己关联了 home 库, 不能再当别人的 home 库")
+		}
+		for _, o := range s.ws {
+			if o.Home == id {
+				return nil, errors.New(w.Name + " 是 " + o.Name + " 的 home 库, 不能再关联别的 home 库")
+			}
+		}
 	}
 	if workers != nil && *workers && !isGitRepo(w.Path) {
 		return nil, errors.New("workers 需要工作区是 git 仓库")
@@ -233,21 +256,108 @@ func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool) (*
 	if exec != nil {
 		w.Exec = *exec
 	}
+	if home != nil && *home != w.Home {
+		w.Home = *home
+		// pairings to the old home repo go; new ones are made on demand
+		for _, t := range s.tokens {
+			if t.Workspace == id && t.Home != "" {
+				t.Home = ""
+			}
+		}
+		s.dropOrphansLocked()
+	}
 	s.dirty = true
 	s.saveLocked()
 	c := *w
 	return &c, nil
 }
 
+// dropOrphansLocked removes tokens made by pairing that no token points at
+// any more. Tokens the user made by hand in a home repo are never touched.
+func (s *Store) dropOrphansLocked() {
+	used := map[string]bool{}
+	for _, t := range s.tokens {
+		if t.Home != "" {
+			used[t.Home] = true
+		}
+	}
+	for k, t := range s.tokens {
+		if t.Auto && !used[t.ID] {
+			delete(s.tokens, k)
+		}
+	}
+}
+
+// HomeToken returns the token paired with t in its workspace's home repo,
+// making one with the same name when needed (or adopting a token of that
+// name already there). nil when the workspace has no home repo.
+func (s *Store) HomeToken(t *Token) (*Token, *Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.tokenByIDLocked(t.ID)
+	if cur == nil {
+		return nil, nil, errors.New("令牌不存在")
+	}
+	w := s.ws[cur.Workspace]
+	if w == nil || w.Home == "" || s.ws[w.Home] == nil {
+		return nil, nil, nil
+	}
+	h := s.ws[w.Home]
+	if p := s.tokenByIDLocked(cur.Home); p != nil && p.Workspace == h.ID {
+		cp, ch := *p, *h
+		return &cp, &ch, nil
+	}
+	var p *Token
+	for _, o := range s.tokens {
+		if o.Workspace == h.ID && o.Label == cur.Label {
+			p = o
+		}
+	}
+	if p == nil {
+		p = &Token{ID: randHex(4), Secret: "hx_" + randHex(16), Workspace: h.ID, Label: cur.Label, Created: time.Now(), Auto: true}
+		s.tokens[p.Secret] = p
+	}
+	cur.Home = p.ID
+	s.dirty = true
+	s.saveLocked()
+	cp, ch := *p, *h
+	return &cp, &ch, nil
+}
+
+func (s *Store) tokenByIDLocked(id string) *Token {
+	if id == "" {
+		return nil
+	}
+	for _, t := range s.tokens {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
 func (s *Store) DeleteWorkspace(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.ws, id)
+	for _, w := range s.ws {
+		if w.Home == id {
+			w.Home = ""
+		}
+	}
+	gone := map[string]bool{}
 	for k, t := range s.tokens {
 		if t.Workspace == id {
+			gone[t.ID] = true
 			delete(s.tokens, k)
 		}
 	}
+	for _, t := range s.tokens {
+		if gone[t.Home] {
+			t.Home = ""
+		}
+	}
+	s.dropOrphansLocked()
 	s.dirty = true
 	s.saveLocked()
 }
@@ -280,6 +390,12 @@ func (s *Store) DeleteToken(id string) *Token {
 	for k, t := range s.tokens {
 		if t.ID == id {
 			delete(s.tokens, k)
+			for _, o := range s.tokens {
+				if o.Home == id {
+					o.Home = ""
+				}
+			}
+			s.dropOrphansLocked()
 			s.dirty = true
 			s.saveLocked()
 			return t
