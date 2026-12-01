@@ -131,6 +131,7 @@ func (s *Server) AgentHandler() http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			s.watch(ws)
 			paths := peekPaths(r)
+			s.rescan(c)
 			setNotices(w, s.collab.drain(tok.ID))
 			target, err := fn(w, r, c)
 			if err == nil {

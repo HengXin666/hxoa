@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="860" viewBox="0 0 1160 860" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .box{fill:#fff;stroke:#94a3b8;stroke-width:1.5}
+      .t{font-size:15px;fill:#0f172a;font-weight:600}
+      .s{font-size:12.5px;fill:#475569}
+      .c{font-size:12px;fill:#334155;font-family:Menlo,Consolas,monospace}
+      .ln{stroke:#475569;stroke-width:1.6;fill:none;marker-end:url(#a)}
+      .new{fill:#fef3c7;stroke:#d97706}
+      .tag{font-size:11px;font-weight:700;fill:#b45309}
+    </style>
+  </defs>
+  <rect width="1160" height="860" fill="#f8fafc"/>
+  <text x="40" y="44" font-size="22" font-weight="700" fill="#0f172a">home 库共享上下文 + 项目库多分支</text>
+  <text x="40" y="68" class="s">home 库放「现在是什么」(架构, 接口契约, ADR, 模块注意事项); issue 放「要做什么」; 代码在项目库各自的分支上并行写</text>
+
+  <!-- agents -->
+  <g>
+    <rect x="40" y="95" width="230" height="74" rx="10" class="box" style="fill:#eff6ff;stroke:#3b82f6"/>
+    <text x="58" y="122" class="t">连接 A (身份 a)</text>
+    <text x="58" y="144" class="c">HXOA_PROFILE=home</text>
+    <text x="58" y="160" class="c">HXOA_PROFILE=server</text>
+    <rect x="465" y="95" width="230" height="74" rx="10" class="box" style="fill:#eff6ff;stroke:#3b82f6"/>
+    <text x="483" y="122" class="t">连接 B (身份 b)</text>
+    <text x="483" y="144" class="c">HXOA_PROFILE=home</text>
+    <text x="483" y="160" class="c">HXOA_PROFILE=client</text>
+    <rect x="890" y="95" width="230" height="74" rx="10" class="box" style="fill:#eff6ff;stroke:#3b82f6"/>
+    <text x="908" y="122" class="t">本机 (主人 / 编辑器 / git)</text>
+    <text x="908" y="144" class="s">不经过 hxoa 的改动</text>
+    <text x="908" y="160" class="s">也要被读过的连接知道</text>
+  </g>
+
+  <!-- home repo -->
+  <rect x="40" y="215" width="520" height="190" rx="12" class="box" style="fill:#f0fdf4;stroke:#22c55e"/>
+  <text x="60" y="243" class="t">home 库 — direct 工作区 (同一分支, 所有人共读写)</text>
+  <text x="60" y="270" class="c">ARCHITECTURE.md   接口/  adr/  modules/server.md ...</text>
+  <text x="60" y="296" class="s">· 写入都带 version, 读后被任何人改过就 409, 重读再改 (已有)</text>
+  <text x="60" y="318" class="s">· 别的连接经 hxoa 写了你读过的文件 → 下次调用提示 (已有)</text>
+  <rect x="56" y="330" width="490" height="62" rx="8" class="new"/>
+  <text x="68" y="350" class="tag">本 PR</text>
+  <text x="110" y="350" class="s">exec / 本机编辑器 / git pull 改了你读过的文件 → 也提示</text>
+  <text x="110" y="372" class="s">你 ls 过的目录里新增 / 删除 / 改名 (如新的 ADR) → 提示目录</text>
+
+  <!-- project repos -->
+  <rect x="600" y="215" width="520" height="190" rx="12" class="box" style="fill:#f5f3ff;stroke:#8b5cf6"/>
+  <text x="620" y="243" class="t">项目库 — worker 工作区 (每个连接一个分支)</text>
+  <text x="620" y="270" class="c">server/  .hxoa/workers/a-*  分支 hxoa/a-*</text>
+  <text x="620" y="292" class="c">client/  .hxoa/workers/b-*  分支 hxoa/b-*</text>
+  <text x="620" y="318" class="s">· 互不影响, 合入 / 推送由主人决定 (已有)</text>
+  <text x="620" y="340" class="s">· 主线有新提交且改到你读过的文件 → 提示行号和提交 (已有)</text>
+  <text x="620" y="362" class="s">· .hxoa/checks.yml 提交门禁 (已有)</text>
+  <text x="620" y="384" class="s">· 文档写「提议中 / 已生效」并引用分支或 PR</text>
+
+  <path d="M120,169 L120,213" class="ln"/>
+  <path d="M220,169 L760,213" class="ln"/>
+  <path d="M540,169 L400,213" class="ln"/>
+  <path d="M640,169 L960,213" class="ln"/>
+  <path d="M960,169 L520,213" class="ln" style="stroke:#d97706;stroke-dasharray:5 4"/>
+
+  <!-- mechanism -->
+  <rect x="40" y="440" width="1080" height="390" rx="14" fill="none" stroke="#d97706" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="60" y="468" font-size="15" font-weight="700" fill="#b45309">原理: 读集里多记一份「读取时的样子」, 下一次调用前懒检查</text>
+
+  <rect x="60" y="490" width="300" height="130" rx="10" class="box"/>
+  <text x="78" y="516" class="t">1. 读 / ls 时记录</text>
+  <text x="78" y="540" class="c">reads[令牌][路径] = seen{</text>
+  <text x="78" y="558" class="c">  at, mod(ns), size, dir }</text>
+  <text x="78" y="582" class="s">文件记 mtime + 大小</text>
+  <text x="78" y="602" class="s">目录只记 mtime (增删改名才会变)</text>
+
+  <rect x="420" y="490" width="320" height="130" rx="10" class="box new"/>
+  <text x="438" y="516" class="t">2. 每次调用前 rescan()</text>
+  <text x="438" y="540" class="s">只在 direct 工作区, 每个连接</text>
+  <text x="438" y="560" class="s">最多每 2 秒 stat 一遍自己的读集</text>
+  <text x="438" y="580" class="s">(上限 2000 条, 不扫整棵树)</text>
+  <text x="438" y="604" class="s">和记录不一致 = 有人绕过 hxoa 改了</text>
+
+  <rect x="800" y="490" width="300" height="130" rx="10" class="box"/>
+  <text x="818" y="516" class="t">3. 进提示队列</text>
+  <text x="818" y="540" class="s">文件: 提示后移出读集,</text>
+  <text x="818" y="558" class="s">重新 cat 才再跟踪 (每读一次提示一次)</text>
+  <text x="818" y="582" class="s">目录: 提示后更新记录, 继续跟踪</text>
+  <text x="818" y="604" class="s">走原有响应头, stderr 一行 "# ..."</text>
+
+  <path d="M360,555 L418,555" class="ln"/>
+  <path d="M740,555 L798,555" class="ln"/>
+
+  <rect x="60" y="650" width="500" height="160" rx="10" class="box" style="fill:#f1f5f9"/>
+  <text x="78" y="676" class="t">不重复, 不回声</text>
+  <text x="78" y="700" class="s">· 经 hxoa 写入: track() 立即提示读过的人并移出其读集,</text>
+  <text x="78" y="720" class="s">  rescan 就看不到它了, 不会提示两次</text>
+  <text x="78" y="744" class="s">· 自己经 hxoa 写入: 重新记录该文件和它所在目录,</text>
+  <text x="78" y="764" class="s">  在自己 ls 过的目录里新建文件不会提示自己</text>
+  <text x="78" y="788" class="s">· worker 模式不做 rescan: 工作树只有自己改, 主线已有监视</text>
+
+  <rect x="600" y="650" width="500" height="160" rx="10" class="box" style="fill:#f1f5f9"/>
+  <text x="618" y="676" class="t">仍然只传事实</text>
+  <text x="618" y="700" class="s">· 提示只有路径和「怎么变的」, 没有连接之间的文字通道</text>
+  <text x="618" y="720" class="s">· CAS 仍是最后一道闸: 提示漏了也写不坏</text>
+  <text x="618" y="744" class="s">· 未做 (见 issue #3): 读集持久化到数据目录,</text>
+  <text x="618" y="764" class="s">  direct 工作区的 git commit 串行化 / 只提交自己的路径</text>
+  <text x="618" y="788" class="s">· 测试: TestOutOfBandChangeNotice</text>
+</svg>

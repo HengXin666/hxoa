@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func notices(w *httptest.ResponseRecorder) []string {
@@ -137,4 +138,69 @@ func TestLandedNotice(t *testing.T) {
 	if wb, _ := adminDo(s, "GET", "/v1/hello", b.Secret, ""); notices(wb) != nil {
 		t.Fatal("told twice")
 	}
+}
+
+// Direct mode: a change that bypasses the file API (here a plain os write,
+// as exec or the user's editor would do) reaches the connection that read the
+// file, once; a new file in a listed directory is reported as a directory
+// change; a connection's own hxoa write is not reported back to it.
+func TestOutOfBandChangeNotice(t *testing.T) {
+	old := rescanGap
+	rescanGap = 0
+	defer func() { rescanGap = old }()
+
+	s, root := remoteServer(t)
+	os.MkdirAll(filepath.Join(root, "docs"), 0o755)
+	os.WriteFile(filepath.Join(root, "docs", "adr.md"), []byte("v1\n"), 0o644)
+	ws, err := s.Store.AddWorkspace("w", root, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.Store.AddToken(ws.ID, "a")
+	b, _ := s.Store.AddToken(ws.ID, "b")
+
+	adminDo(s, "GET", "/v1/read?path=docs/adr.md", b.Secret, "")
+	adminDo(s, "GET", "/v1/ls?path=docs", b.Secret, "")
+	if w, _ := adminDo(s, "GET", "/v1/hello", b.Secret, ""); notices(w) != nil {
+		t.Fatalf("nothing changed yet: %v", notices(w))
+	}
+
+	// out-of-band edit, with a different size so coarse mtimes still differ
+	os.WriteFile(filepath.Join(root, "docs", "adr.md"), []byte("v2 longer\n"), 0o644)
+	w, _ := adminDo(s, "GET", "/v1/hello", b.Secret, "")
+	if n := notices(w); len(n) != 1 || !strings.Contains(n[0], "docs/adr.md") || !strings.Contains(n[0], "不是经 hxoa") {
+		t.Fatalf("b notices: %v", n)
+	}
+	if w, _ := adminDo(s, "GET", "/v1/hello", b.Secret, ""); notices(w) != nil {
+		t.Fatalf("told twice: %v", notices(w))
+	}
+
+	// a new file appears in the listed directory
+	os.WriteFile(filepath.Join(root, "docs", "adr-2.md"), []byte("x\n"), 0o644)
+	bumpDir(t, filepath.Join(root, "docs"))
+	w, _ = adminDo(s, "GET", "/v1/hello", b.Secret, "")
+	if n := notices(w); len(n) != 1 || !strings.Contains(n[0], "目录 docs") {
+		t.Fatalf("dir notice: %v", n)
+	}
+
+	// a lists docs and creates a file there itself: no notice back to a
+	adminDo(s, "GET", "/v1/ls?path=docs", a.Secret, "")
+	if w, _ := adminDo(s, "POST", "/v1/write", a.Secret, `{"path":"docs/adr-3.md","content":"y\n","if_match":"new"}`); w.Code != 200 {
+		t.Fatal("write", w.Code, w.Body.String())
+	}
+	if w, _ := adminDo(s, "GET", "/v1/hello", a.Secret, ""); notices(w) != nil {
+		t.Fatalf("own write told back: %v", notices(w))
+	}
+}
+
+// bumpDir moves a directory's mtime forward, for filesystems whose
+// timestamps are too coarse to tell two writes in a test apart.
+func bumpDir(t *testing.T, dir string) {
+	t.Helper()
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := fi.ModTime().Add(time.Second)
+	os.Chtimes(dir, later, later)
 }
