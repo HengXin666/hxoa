@@ -1,66 +1,17 @@
-import * as React from "react";
-import { toast } from "sonner";
 import { ArrowUpCircle, Loader2 } from "lucide-react";
-import { api } from "@/lib/api";
+import type { UpdateInfo } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { useConfirm } from "@/components/confirm";
 
-interface UpdateInfo {
-  current: string;
-  latest?: string;
-  available: boolean;
-  notes?: string;
-  error?: string;
-}
-
-const CHECK_EVERY = 6 * 60 * 60 * 1000;
-
-// Shows "升级到 vX" when GitHub has a newer hxoad; one click downloads it,
-// the server restarts into it, and the panel reloads once the new version answers.
-export default function UpdateButton({ server }: { server: string }) {
-  const confirm = useConfirm();
-  const [info, setInfo] = React.useState<UpdateInfo | null>(null);
-  const [busy, setBusy] = React.useState(false);
-  const target = React.useRef("");
-
-  React.useEffect(() => {
-    const check = () =>
-      api<{ update: UpdateInfo }>("GET", "api/update")
-        .then((r) => setInfo(r.update))
-        .catch(() => setInfo(null));
-    check();
-    const t = setInterval(check, CHECK_EVERY);
-    return () => clearInterval(t);
-  }, []);
-
-  React.useEffect(() => {
-    if (busy && target.current && server.endsWith(target.current)) location.reload();
-  }, [busy, server]);
-
-  if (!info?.available && !busy) return null;
-
-  async function start() {
-    const ok = await confirm({
-      title: `升级到 ${info?.latest}?`,
-      description: "会从 GitHub 下载新版并自动重启服务, 期间正在运行的命令会中断, 连接会断开几秒。",
-      confirm: "升级",
-    });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      const r = await api<{ version: string }>("POST", "api/update");
-      target.current = r.version.replace(/^hxoad\//, "");
-      toast.success(`已下载 ${r.version}, 正在重启`);
-    } catch (e) {
-      setBusy(false);
-      toast.error((e as Error).message);
-    }
-  }
-
+// The version in the header, always shown: one click opens 版本与更新.
+// It turns into "可更新到 vX" when a newer release or upstream commits exist.
+export default function UpdateButton({ server, info, onOpen }: { server: string; info: UpdateInfo | null; onOpen: () => void }) {
+  const busy = info?.job?.state === "running" || info?.job?.state === "restarting";
+  const behind = info?.source?.behind ?? 0;
+  const label = info?.available ? (info.mode === "source" ? `可更新 (${behind} 个提交)` : `可升级到 ${info.latest}`) : server;
   return (
-    <Button size="sm" variant="outline" disabled={busy} onClick={start} title={info?.notes}>
-      {busy ? <Loader2 className="animate-spin" /> : <ArrowUpCircle />}
-      {busy ? "升级中" : `升级到 ${info?.latest}`}
+    <Button size="sm" variant={info?.available ? "outline" : "ghost"} onClick={onOpen} title="版本与更新">
+      {busy ? <Loader2 className="animate-spin" /> : info?.available ? <ArrowUpCircle className="text-success" /> : null}
+      <span className={info?.available ? "" : "text-muted-foreground text-xs"}>{label}</span>
     </Button>
   );
 }

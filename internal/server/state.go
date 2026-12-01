@@ -25,7 +25,11 @@ type Workspace struct {
 	// shared context (architecture, contracts, ADRs) every session of this
 	// workspace also reads and writes. Each token here then gets a token of
 	// the same name there, and the connection prompt carries both logins.
-	Home    string    `json:"home,omitempty"`
+	Home string `json:"home,omitempty"`
+	// HomeLib marks a workspace registered as a home repo. Only these can
+	// be picked as another workspace's Home; they are listed apart from the
+	// project workspaces in the panel and never have a home repo themselves.
+	HomeLib bool      `json:"home_lib,omitempty"`
 	Created time.Time `json:"created"`
 }
 
@@ -55,11 +59,18 @@ type TunnelConfig struct {
 	TunnelID string `json:"tunnel_id,omitempty"`
 }
 
+// UpdateConfig is how the panel updates hxoad. SourceDir, when set, is the
+// git checkout hxoad is built from (see update_source.go).
+type UpdateConfig struct {
+	SourceDir string `json:"source_dir,omitempty"`
+}
+
 type stateFile struct {
 	Workspaces []*Workspace  `json:"workspaces"`
 	Tokens     []*Token      `json:"tokens"`
 	Tunnel     *TunnelConfig `json:"tunnel,omitempty"`
 	Admins     []*AdminToken `json:"admin_tokens,omitempty"`
+	Update     *UpdateConfig `json:"update,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -70,6 +81,7 @@ type Store struct {
 	tokens    map[string]*Token // by secret
 	tunnel    TunnelConfig
 	admins    map[string]*AdminToken // by secret hash
+	update    UpdateConfig
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -103,11 +115,33 @@ func OpenStore(dir string) (*Store, error) {
 		for _, a := range f.Admins {
 			s.admins[a.Hash] = a
 		}
+		if f.Update != nil {
+			s.update = *f.Update
+		}
+		if s.migrateHomeLibsLocked() {
+			if err := s.saveLocked(); err != nil {
+				return nil, err
+			}
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	go s.flushLoop()
 	return s, nil
+}
+
+// migrateHomeLibsLocked registers, for state written before 2.10.0, every
+// workspace some project already uses as its home repo as a home library.
+// It reports whether anything changed.
+func (s *Store) migrateHomeLibsLocked() bool {
+	changed := false
+	for _, w := range s.ws {
+		if h := s.ws[w.Home]; w.Home != "" && h != nil && !h.HomeLib {
+			h.HomeLib = true
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *Store) flushLoop() {
@@ -123,6 +157,10 @@ func (s *Store) flushLoop() {
 func (s *Store) saveLocked() error {
 	tc := s.tunnel
 	f := stateFile{Tunnel: &tc}
+	if s.update != (UpdateConfig{}) {
+		uc := s.update
+		f.Update = &uc
+	}
 	for _, w := range s.ws {
 		f.Workspaces = append(f.Workspaces, w)
 	}
@@ -187,6 +225,11 @@ func (s *Store) Online(t *Token) bool {
 }
 
 func (s *Store) AddWorkspace(name, path string, workers, exec bool) (*Workspace, error) {
+	return s.AddWorkspaceKind(name, path, workers, exec, false)
+}
+
+// AddWorkspaceKind adds a workspace; homeLib registers it as a home library.
+func (s *Store) AddWorkspaceKind(name, path string, workers, exec, homeLib bool) (*Workspace, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -214,34 +257,71 @@ func (s *Store) AddWorkspace(name, path string, workers, exec bool) (*Workspace,
 			return nil, errors.New("这个目录已经是工作区: " + w.Name)
 		}
 	}
-	w := &Workspace{ID: randHex(4), Name: name, Path: abs, Workers: workers, Exec: exec, Created: time.Now()}
+	w := &Workspace{ID: randHex(4), Name: name, Path: abs, Workers: workers, Exec: exec, HomeLib: homeLib, Created: time.Now()}
 	s.ws[w.ID] = w
 	s.dirty = true
 	s.saveLocked()
 	return w, nil
 }
 
+// WorkspacePatch is a partial update; nil fields stay as they are.
+type WorkspacePatch struct {
+	Name    *string
+	Workers *bool
+	Exec    *bool
+	Home    *string // "" unpairs
+	HomeLib *bool   // register as / turn back from a home library
+}
+
 func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, home *string) (*Workspace, error) {
+	return s.PatchWorkspace(id, WorkspacePatch{Name: name, Workers: workers, Exec: exec, Home: home})
+}
+
+func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) {
+	name, workers, exec, home := p.Name, p.Workers, p.Exec, p.Home
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.ws[id]
 	if w == nil {
 		return nil, errors.New("工作区不存在")
 	}
-	if home != nil && *home != "" {
+	lib := w.HomeLib
+	if p.HomeLib != nil {
+		lib = *p.HomeLib
+	}
+	curHome := w.Home
+	if home != nil {
+		curHome = *home
+	}
+	if lib && curHome != "" {
+		if w.HomeLib {
+			return nil, errors.New(w.Name + " 是 home 库, 不能再关联别的 home 库")
+		}
+		return nil, errors.New(w.Name + " 关联了 home 库, 先取消关联再登记成 home 库")
+	}
+	if !lib && w.HomeLib {
+		var users []string
+		for _, o := range s.ws {
+			if o.Home == id {
+				users = append(users, o.Name)
+			}
+		}
+		if len(users) > 0 {
+			sort.Strings(users)
+			return nil, errors.New(strings.Join(users, ", ") + " 还关联着 " + w.Name + ", 先取消关联再改回普通工作区")
+		}
+	}
+	if home != nil && *home != "" && *home != w.Home {
 		h := s.ws[*home]
 		switch {
 		case h == nil:
 			return nil, errors.New("要关联的 home 库不存在")
 		case h.ID == id:
 			return nil, errors.New("不能把工作区自己设成 home 库")
+		case !h.HomeLib:
+			return nil, errors.New(h.Name + " 还不是 home 库, 先在左侧「home 库」里登记它")
 		case h.Home != "":
 			return nil, errors.New(h.Name + " 自己关联了 home 库, 不能再当别人的 home 库")
-		}
-		for _, o := range s.ws {
-			if o.Home == id {
-				return nil, errors.New(w.Name + " 是 " + o.Name + " 的 home 库, 不能再关联别的 home 库")
-			}
 		}
 	}
 	if workers != nil && *workers && !isGitRepo(w.Path) {
@@ -256,6 +336,7 @@ func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, ho
 	if exec != nil {
 		w.Exec = *exec
 	}
+	w.HomeLib = lib
 	if home != nil && *home != w.Home {
 		w.Home = *home
 		// pairings to the old home repo go; new ones are made on demand
@@ -459,6 +540,21 @@ func (s *Store) SetTunnel(c TunnelConfig) {
 	s.tunnel = c
 	s.dirty = true
 	s.saveLocked()
+}
+
+// UpdateConfig returns how the panel updates hxoad.
+func (s *Store) UpdateConfig() UpdateConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.update
+}
+
+func (s *Store) SetUpdateConfig(c UpdateConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.update = c
+	s.dirty = true
+	return s.saveLocked()
 }
 
 // DataDir is where state, logs and a downloaded cloudflared live.

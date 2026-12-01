@@ -156,7 +156,7 @@ func (s *Server) adminTokenRoutes(mux *http.ServeMux) {
 
 // What an admin token may reach: workspace and connection-token management,
 // the directory picker, the op log and read-only tunnel status. Not reachable:
-// admin tokens themselves, tunnel settings, panel account.
+// admin tokens themselves, tunnel settings, panel account, update and restart.
 var remoteAllowed = []struct {
 	method string
 	re     *regexp.Regexp

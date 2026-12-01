@@ -69,6 +69,7 @@ export interface WorkspaceView {
   workers: boolean;
   exec: boolean;
   home?: string; // id of the workspace paired as home repo
+  home_lib?: boolean; // registered as a home library
   git: boolean;
   branch?: string;
   online: number;
@@ -119,4 +120,58 @@ export interface AdminToken {
   last_seen?: string;
   last_ip?: string;
   ops: number;
+}
+
+export interface BuildInfo {
+  revision?: string;
+  time?: string;
+  modified?: boolean;
+  go?: string;
+}
+
+export interface SourceInfo {
+  dir: string;
+  from: "env" | "setting" | "build" | "exe";
+  branch?: string;
+  upstream?: string;
+  head?: string;
+  head_version?: string;
+  upstream_version?: string;
+  ahead: number;
+  behind: number;
+  commits?: { hash: string; subject: string }[];
+  dirty?: string[];
+  built: boolean;
+  fetched_at?: string;
+  fetch_error?: string;
+  ready: boolean;
+  reason?: string;
+  error?: string;
+}
+
+export interface UpdateJob {
+  id: string;
+  kind: "release" | "source" | "restart";
+  state: "running" | "restarting" | "done" | "failed";
+  step?: string;
+  log: string[];
+  error?: string;
+  from: string;
+  to?: string;
+  started: string;
+  ended?: string;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest?: string;
+  available: boolean;
+  notes?: string;
+  running: string;
+  error?: string;
+  mode: "release" | "source";
+  build: BuildInfo;
+  source?: SourceInfo;
+  candidates?: string[];
+  job?: UpdateJob;
 }

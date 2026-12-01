@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
+import { Activity, ArrowUpCircle, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -22,16 +22,18 @@ import AccountDialog from "@/components/AccountDialog";
 import PromptDialog from "@/components/PromptDialog";
 import RemoteAdminView from "@/components/RemoteAdminView";
 import UpdateButton from "@/components/UpdateButton";
+import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
 
-type View = { kind: "ws"; id: string } | { kind: "net" } | { kind: "ops" } | { kind: "remote" };
+type View = { kind: "ws"; id: string } | { kind: "net" } | { kind: "ops" } | { kind: "remote" } | { kind: "update" };
 
 function readHash(): View | null {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h === "net") return { kind: "net" };
   if (h === "ops") return { kind: "ops" };
   if (h === "remote") return { kind: "remote" };
+  if (h === "update") return { kind: "update" };
   if (h.startsWith("ws/")) return { kind: "ws", id: h.slice(3) };
   return null;
 }
@@ -41,7 +43,9 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   const [ops, setOps] = React.useState<Op[]>([]);
   const [prompt, setPrompt] = React.useState<{ label: string; text: string } | null>(null);
   const [account, setAccount] = React.useState(false);
-  const [adding, setAdding] = React.useState(false);
+  // which add dialog is open: a project workspace or a home library
+  const [adding, setAdding] = React.useState<false | "ws" | "home">(false);
+  const upd = useUpdateInfo();
   const [down, setDown] = React.useState("");
   const [view, setViewRaw] = React.useState<View | null>(readHash);
   const pause = React.useRef(false);
@@ -98,6 +102,8 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
     current = workspaces.length ? { kind: "ws", id: workspaces[0].id } : { kind: "net" };
   }
   const ws = current?.kind === "ws" ? workspaces.find((w) => w.id === current.id) : undefined;
+  const projects = workspaces.filter((w) => !w.home_lib);
+  const libs = workspaces.filter((w) => w.home_lib);
   const health = state ? tunnelHealth(state.tunnel, state.public_url) : null;
 
   return (
@@ -107,10 +113,9 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           <FolderGit2 className="size-4" />
         </div>
         <span className="font-semibold">hxoa</span>
-        {state && <span className="text-muted-foreground hidden text-xs sm:inline">{state.server}</span>}
         <div className="ml-auto flex items-center gap-2">
           {down && <Badge variant="destructive">后端不可用</Badge>}
-          {state && <UpdateButton server={state.server} />}
+          {state && <UpdateButton server={state.server} info={upd.info} onOpen={() => setView({ kind: "update" })} />}
           {auth.mode === "none" ? (
             <Badge variant="outline" className="gap-1">
               <ShieldCheck />
@@ -149,23 +154,47 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         <aside className="bg-muted/30 flex w-72 shrink-0 flex-col border-r">
           <div className="flex items-center justify-between px-4 pt-4 pb-2">
             <span className="text-muted-foreground text-xs font-medium">工作区</span>
-            <Button size="icon-sm" variant="ghost" onClick={() => setAdding(true)} title="添加工作区">
+            <Button size="icon-sm" variant="ghost" onClick={() => setAdding("ws")} title="添加工作区">
               <Plus />
             </Button>
           </div>
           <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
             <WorkspaceTree
-              workspaces={workspaces}
+              workspaces={projects}
               selected={current?.kind === "ws" ? current.id : undefined}
               onSelect={(id) => setView({ kind: "ws", id })}
             />
-            {state && workspaces.length === 0 && (
+            {state && projects.length === 0 && (
               <button
-                onClick={() => setAdding(true)}
+                onClick={() => setAdding("ws")}
                 className="text-muted-foreground hover:bg-accent flex w-full cursor-pointer items-center gap-2 rounded-md border border-dashed px-3 py-3 text-sm"
               >
                 <Plus className="size-4" />
                 添加第一个工作区
+              </button>
+            )}
+            <div className="flex items-center justify-between px-2 pt-4 pb-1">
+              <span className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium" title="所有会话共享的上下文仓库 (架构说明, 接口契约, ADR)">
+                <BookOpen className="size-3.5" />
+                home 库
+              </span>
+              <Button size="icon-sm" variant="ghost" onClick={() => setAdding("home")} title="登记 home 库">
+                <Plus />
+              </Button>
+            </div>
+            <WorkspaceTree
+              workspaces={libs}
+              selected={current?.kind === "ws" ? current.id : undefined}
+              onSelect={(id) => setView({ kind: "ws", id })}
+              storageKey="hxoa.tree.closed.home"
+            />
+            {state && libs.length === 0 && (
+              <button
+                onClick={() => setAdding("home")}
+                className="text-muted-foreground hover:bg-accent flex w-full cursor-pointer items-start gap-2 rounded-md border border-dashed px-3 py-2.5 text-left text-xs leading-relaxed"
+              >
+                <Plus className="mt-0.5 size-3.5 shrink-0" />
+                登记一个 home 库, 项目工作区就能在「设置」里关联它
               </button>
             )}
           </nav>
@@ -181,6 +210,10 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             </SideItem>
             <SideItem active={current?.kind === "ops"} onClick={() => setView({ kind: "ops" })} icon={<Activity />}>
               操作记录
+            </SideItem>
+            <SideItem active={current?.kind === "update"} onClick={() => setView({ kind: "update" })} icon={<ArrowUpCircle />}>
+              版本与更新
+              {upd.info?.available && <span className="bg-success ml-auto size-2 rounded-full" title="有新版本" />}
             </SideItem>
           </div>
         </aside>
@@ -198,6 +231,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             )}
             {state && current?.kind === "net" && <NetworkView tunnel={state.tunnel} publicUrl={state.public_url} run={run} />}
             {state && current?.kind === "remote" && <RemoteAdminView run={run} publicUrl={state.public_url} />}
+            {state && current?.kind === "update" && <UpdateView server={state.server} upd={upd} />}
             {state && current?.kind === "ops" && (
               <section className="grid gap-4">
                 <h1 className="text-xl font-semibold">操作记录</h1>
@@ -214,6 +248,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
                 run={run}
                 onPrompt={(label, text) => setPrompt({ label, text })}
                 onOpenNet={() => setView({ kind: "net" })}
+                onAddHome={() => setAdding("home")}
               />
             )}
           </div>
@@ -221,8 +256,9 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
       </div>
 
       <AddWorkspaceDialog
-        open={adding}
-        onOpenChange={setAdding}
+        open={!!adding}
+        homeLib={adding === "home"}
+        onOpenChange={(o) => setAdding(o ? adding || "ws" : false)}
         run={run}
         existing={workspaces.map((w) => w.path)}
         onAdded={(id) => {

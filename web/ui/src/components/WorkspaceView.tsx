@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AlertTriangle, BookOpen, GitBranch, GitMerge, History, MessageSquareText, Plus, Settings2, Trash2, Users } from "lucide-react";
+import { AlertTriangle, BookOpen, BookPlus, GitBranch, GitMerge, History, MessageSquareText, Plus, Settings2, Trash2, Undo2, Users } from "lucide-react";
 import { api, type Op, type TokenView, type WorkspaceView as WS } from "@/lib/api";
 import { ago, cn } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { Mono } from "@/components/ui/mono";
 import { Tip } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectAction } from "@/components/ui/select";
 import OpsTable from "@/components/OpsCard";
 
 export default function WorkspaceView({
@@ -21,6 +22,7 @@ export default function WorkspaceView({
   run,
   onPrompt,
   onOpenNet,
+  onAddHome,
 }: {
   ws: WS;
   all: WS[];
@@ -29,6 +31,7 @@ export default function WorkspaceView({
   run: Run;
   onPrompt: (label: string, text: string) => void;
   onOpenNet: () => void;
+  onAddHome: () => void;
 }) {
   const home = ws.home ? all.find((w) => w.id === ws.home) : undefined;
   const homeOf = all.filter((w) => w.home === ws.id);
@@ -48,6 +51,12 @@ export default function WorkspaceView({
             </Badge>
           )}
           {ws.workers && <Badge variant="secondary">并行编辑</Badge>}
+          {ws.home_lib && (
+            <Badge variant="secondary">
+              <BookOpen />
+              home 库
+            </Badge>
+          )}
           {home && (
             <Badge variant="outline" title="这个工作区的连接提示会同时带上 home 库的登录">
               <BookOpen />
@@ -56,8 +65,7 @@ export default function WorkspaceView({
           )}
           {homeOf.length > 0 && (
             <Badge variant="outline" title={homeOf.map((w) => w.name).join(", ")}>
-              <BookOpen />
-              {homeOf.length} 个工作区的 home 库
+              {homeOf.length} 个项目关联
             </Badge>
           )}
         </div>
@@ -93,7 +101,7 @@ export default function WorkspaceView({
           <Tokens ws={ws} run={run} onPrompt={onPrompt} />
         </TabsContent>
         <TabsContent value="settings">
-          <SettingsPane ws={ws} all={all} run={run} />
+          <SettingsPane ws={ws} all={all} run={run} onAddHome={onAddHome} />
         </TabsContent>
         <TabsContent value="ops">
           <OpsTable ops={ops} hideWorkspace />
@@ -238,12 +246,12 @@ function TokenRow({
   );
 }
 
-function SettingsPane({ ws, all, run }: { ws: WS; all: WS[]; run: Run }) {
+function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run; onAddHome: () => void }) {
   const confirm = useConfirm();
-  const isHome = all.some((w) => w.home === ws.id);
-  // a home repo is a leaf: it has no home repo of its own and is not a project of another
-  const choices = all.filter((w) => w.id !== ws.id && !w.home);
-  async function setFlag(b: { workers?: boolean; exec?: boolean; home?: string }) {
+  const homeOf = all.filter((w) => w.home === ws.id);
+  // only registered home libraries can be linked; they are leaves
+  const choices = all.filter((w) => w.home_lib && w.id !== ws.id);
+  async function setFlag(b: { workers?: boolean; exec?: boolean; home?: string; home_lib?: boolean }) {
     if (b.workers === false) {
       const ok = await confirm({
         title: "关闭并行编辑?",
@@ -270,29 +278,71 @@ function SettingsPane({ ws, all, run }: { ws: WS; all: WS[]; run: Run }) {
         >
           <Switch checked={ws.workers} disabled={!ws.git} onCheckedChange={(v) => setFlag({ workers: v })} />
         </SettingRow>
-        <SettingRow
-          title="关联 home 库"
-          desc={
-            isHome
-              ? "这个工作区已经是别的工作区的 home 库, 不能再关联 home 库。"
-              : "选一个工作区当共享的 home 库 (架构说明, 接口契约, 各模块注意事项)。关联后这里每个连接在 home 库里自动有一个同名连接, 连接提示里同时带上两个登录, AI 用 HXOA_PROFILE=home 读写 home 库。建议 home 库不开并行编辑, 让所有会话在同一份上读写。"
-          }
-        >
-          <select
-            aria-label="关联 home 库"
-            value={ws.home ?? ""}
-            disabled={isHome}
-            onChange={(e) => setFlag({ home: e.target.value })}
-            className="border-input bg-background h-9 max-w-48 rounded-md border px-2 text-sm shadow-xs outline-none disabled:opacity-50"
+        {ws.home_lib ? (
+          <SettingRow
+            title="home 库"
+            desc={
+              homeOf.length
+                ? `这是登记过的 home 库, 关联它的项目: ${homeOf.map((w) => w.name).join(", ")}。这些项目的每个连接在这里自动有一个同名连接。要改回普通工作区, 先在那些项目里取消关联。`
+                : "这是登记过的 home 库, 还没有项目关联它。在项目工作区的「设置 → 关联 home 库」里选它。"
+            }
           >
-            <option value="">不关联</option>
-            {choices.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </select>
-        </SettingRow>
+            <Button
+              variant="outline"
+              disabled={homeOf.length > 0}
+              onClick={() => run(() => api("PATCH", `api/workspaces/${ws.id}`, { home_lib: false }), "已改回普通工作区")}
+            >
+              <Undo2 />
+              改回普通工作区
+            </Button>
+          </SettingRow>
+        ) : (
+          <>
+            <SettingRow
+              title="关联 home 库"
+              desc="选一个登记过的 home 库 (架构说明, 接口契约, 各模块注意事项)。关联后这里每个连接在 home 库里自动有一个同名连接, 连接提示里同时带上两个登录, AI 用 HXOA_PROFILE=home 读写 home 库。"
+            >
+              <Select
+                aria-label="关联 home 库"
+                value={ws.home ?? ""}
+                onValueChange={(v) => v !== (ws.home ?? "") && setFlag({ home: v })}
+                options={[{ value: "", label: "不关联" }, ...choices.map((w) => ({ value: w.id, label: w.name, hint: w.path }))]}
+                footer={
+                  <SelectAction onSelect={onAddHome}>
+                    <BookPlus />
+                    登记新的 home 库…
+                  </SelectAction>
+                }
+              />
+            </SettingRow>
+            <SettingRow
+              title="登记为 home 库"
+              desc={
+                ws.home
+                  ? "这个工作区关联了 home 库, 先取消关联才能把它自己登记成 home 库。"
+                  : "把这个目录当作共享上下文给别的项目用。登记后它出现在左侧「home 库」里, 不再能关联别的 home 库。"
+              }
+            >
+              <Button
+                variant="outline"
+                disabled={!!ws.home}
+                onClick={async () => {
+                  if (
+                    await confirm({
+                      title: `把 ${ws.name} 登记为 home 库?`,
+                      description: "它会移到左侧「home 库」里, 项目工作区可以关联它。已有的连接不受影响。",
+                      confirm: "登记",
+                    })
+                  )
+                    run(() => api("PATCH", `api/workspaces/${ws.id}`, { home_lib: true }), "已登记为 home 库");
+                }}
+              >
+                <BookPlus />
+                登记为 home 库
+              </Button>
+            </SettingRow>
+          </>
+        )}
       </div>
       <div className="border-destructive/30 rounded-xl border">
         <SettingRow title="移除工作区" desc="所有连接令牌立即失效。目录里的文件不受影响。">

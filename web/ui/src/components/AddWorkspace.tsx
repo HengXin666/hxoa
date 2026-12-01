@@ -25,13 +25,16 @@ export default function AddWorkspaceDialog({
   run,
   onAdded,
   existing,
+  homeLib = false,
 }: {
   open: boolean;
+  homeLib?: boolean; // register the folders as home libraries
   onOpenChange: (o: boolean) => void;
   run: Run;
   onAdded: (id?: string) => void;
   existing: string[];
 }) {
+  const noun = homeLib ? "home 库" : "工作区";
   const [picked, setPicked] = React.useState<string[]>([]);
   const had = React.useMemo(() => new Set(existing), [existing]);
   const togglePick = (p: string, on: boolean) => setPicked((l) => (on ? (l.includes(p) ? l : [...l, p]) : l.filter((x) => x !== p)));
@@ -102,14 +105,14 @@ export default function AddWorkspaceDialog({
     await run(async () => {
       for (const p of targets) {
         try {
-          const r = await api<{ workspace: { id: string } }>("POST", "api/workspaces", { path: p, name: single ? name : "", workers, exec });
+          const r = await api<{ workspace: { id: string } }>("POST", "api/workspaces", { path: p, name: single ? name : "", workers, exec, home_lib: homeLib });
           first ??= r.workspace?.id;
         } catch (e) {
           failed.push(`${p}: ${(e as Error).message}`);
         }
       }
       if (failed.length) throw new Error(failed.join("\n"));
-    }, single ? "已添加工作区" : `已添加 ${targets.length} 个工作区`);
+    }, single ? `已添加${noun}` : `已添加 ${targets.length} 个${noun}`);
     if (first) {
       if (failed.length) toast.warning(`${targets.length - failed.length} 个已添加, ${failed.length} 个失败`);
       onAdded(first);
@@ -120,8 +123,12 @@ export default function AddWorkspaceDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="gap-5 sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>添加工作区</DialogTitle>
-          <DialogDescription>进入一个目录直接添加, 或勾选多个子目录一次加上。AI 只能读写工作区里面的文件。</DialogDescription>
+          <DialogTitle>{homeLib ? "登记 home 库" : "添加工作区"}</DialogTitle>
+          <DialogDescription>
+            {homeLib
+              ? "选一个放共享上下文 (架构说明, 接口契约, ADR, 各模块注意事项) 的目录。登记后项目工作区可以在「设置 → 关联 home 库」里选它; 建议不开并行编辑, 让所有会话在同一份上读写。"
+              : "进入一个目录直接添加, 或勾选多个子目录一次加上。AI 只能读写工作区里面的文件。"}
+          </DialogDescription>
         </DialogHeader>
 
         <form
@@ -281,7 +288,7 @@ export default function AddWorkspaceDialog({
               取消
             </Button>
             <Button onClick={add} disabled={!targets.length || (!picked.length && !!cur && had.has(cur.path))}>
-              {picked.length > 1 ? `添加 ${picked.length} 个工作区` : picked.length === 1 ? "添加勾选的目录" : "添加当前目录"}
+              {picked.length > 1 ? `添加 ${picked.length} 个${noun}` : picked.length === 1 ? "添加勾选的目录" : "添加当前目录"}
             </Button>
           </div>
         </DialogFooter>

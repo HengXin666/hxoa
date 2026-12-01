@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"io/fs"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	s.apiRoutes(mux)
 	s.adminTokenRoutes(mux)
+	s.updateRoutes(mux) // panel only: never reachable through /v1/admin/*
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)
 	return s.guard(mux)
@@ -72,31 +72,6 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
-	mux.HandleFunc("GET /api/update", func(w http.ResponseWriter, r *http.Request) {
-		if s.Update == nil {
-			writeJSON(w, 404, map[string]any{"ok": false, "error": "这个版本不支持面板升级"})
-			return
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "update": s.Update.Check(r.Context())})
-	})
-	mux.HandleFunc("POST /api/update", func(w http.ResponseWriter, r *http.Request) {
-		if s.Update == nil {
-			writeJSON(w, 404, map[string]any{"ok": false, "error": "这个版本不支持面板升级"})
-			return
-		}
-		v, err := s.Update.Apply(r.Context())
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "version": v})
-		go func() {
-			time.Sleep(time.Second)
-			if err := s.Update.Restart(); err != nil {
-				log.Printf("升级后重启失败: %v", err)
-			}
-		}()
-	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		ws, ts := s.Store.Snapshot()
 		type tokView struct {
@@ -146,13 +121,14 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Path    string `json:"path"`
 			Workers bool   `json:"workers"`
 			Exec    *bool  `json:"exec"`
+			HomeLib bool   `json:"home_lib"` // register as a home library
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		ex := true
 		if in.Exec != nil {
 			ex = *in.Exec
 		}
-		ws, err := s.Store.AddWorkspace(in.Name, expandHome(in.Path), in.Workers, ex)
+		ws, err := s.Store.AddWorkspaceKind(in.Name, expandHome(in.Path), in.Workers, ex, in.HomeLib)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -165,10 +141,11 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Name    *string `json:"name"`
 			Workers *bool   `json:"workers"`
 			Exec    *bool   `json:"exec"`
-			Home    *string `json:"home"` // "" unpairs
+			Home    *string `json:"home"`     // "" unpairs
+			HomeLib *bool   `json:"home_lib"` // register / unregister as a home library
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		ws, err := s.Store.UpdateWorkspace(r.PathValue("id"), in.Name, in.Workers, in.Exec, in.Home)
+		ws, err := s.Store.PatchWorkspace(r.PathValue("id"), WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Home: in.Home, HomeLib: in.HomeLib})
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return

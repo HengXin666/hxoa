@@ -15,7 +15,7 @@ func TestHomeRepoPairing(t *testing.T) {
 	for _, d := range []string{"home", "proj", "other"} {
 		os.MkdirAll(filepath.Join(root, d), 0o755)
 	}
-	home, _ := s.Store.AddWorkspace("home", filepath.Join(root, "home"), false, true)
+	home, _ := s.Store.AddWorkspaceKind("home", filepath.Join(root, "home"), false, true, true)
 	proj, _ := s.Store.AddWorkspace("proj", filepath.Join(root, "proj"), false, true)
 	other, _ := s.Store.AddWorkspace("other", filepath.Join(root, "other"), false, true)
 

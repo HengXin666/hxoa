@@ -61,7 +61,7 @@ func main() {
 	} else if *metrics == "" {
 		tun.Start()
 	}
-	upd := &server.Updater{DataDir: *data, Before: func() { tun.Halt(); time.Sleep(500 * time.Millisecond) }}
+	upd := &server.Updater{DataDir: *data, Store: store, Before: func() { tun.Halt(); time.Sleep(500 * time.Millisecond) }}
 	srv := &server.Server{Store: store, Tunnel: tun, Auth: auth, Update: upd}
 
 	go func() {

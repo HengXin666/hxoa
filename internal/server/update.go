@@ -19,30 +19,54 @@ import (
 	"time"
 )
 
-// Self-update from the panel. The new release is downloaded into the data
-// dir (always writable, whatever the install: systemd with a root-owned
+// Self-update from the panel. The new binary, a GitHub release or a build of
+// the source checkout hxoad came from (update_source.go), is staged in the
+// data dir (always writable, whatever the install: systemd with a root-owned
 // binary, docker with a volume, a plain user binary) and the process execs
 // into it, keeping its PID so any supervisor sees no restart. On later starts
 // the installed binary hands over to the staged one while it is newer.
+// Progress runs as one background job at a time (update_job.go).
 
 const updateRepo = "HengXin666/hxoa"
 
 // UpdateInfo is what the panel shows.
 type UpdateInfo struct {
-	Current   string `json:"current"`
-	Latest    string `json:"latest,omitempty"`
-	Available bool   `json:"available"`
-	Notes     string `json:"notes,omitempty"`
-	Running   string `json:"running"`
-	Error     string `json:"error,omitempty"`
+	Current   string      `json:"current"`
+	Latest    string      `json:"latest,omitempty"`
+	Available bool        `json:"available"`
+	Notes     string      `json:"notes,omitempty"`
+	Running   string      `json:"running"`
+	Error     string      `json:"error,omitempty"`
+	Mode      string      `json:"mode"` // release | source
+	Build     BuildInfo   `json:"build"`
+	Source    *SourceInfo `json:"source,omitempty"`
+	// Candidates are workspaces that are hxoa checkouts, offered as the
+	// source dir while none is set.
+	Candidates []string   `json:"candidates,omitempty"`
+	Job        *UpdateJob `json:"job,omitempty"`
 }
 
-// Updater checks GitHub releases and installs the newest hxoad.
+// Updater checks for a newer hxoad (GitHub releases, or the source checkout
+// it was built from) and installs it.
 type Updater struct {
 	DataDir string
 	Before  func() // stop children (the tunnel) before exec
+	Store   *Store // update settings and workspaces; may be nil
 	mu      sync.Mutex
+
+	jobMu   sync.Mutex
+	job     *UpdateJob
+	loaded  bool
+	fetchMu sync.Mutex
+	fetched map[string]time.Time
 }
+
+// startExe is the binary this process started from, taken before an
+// install can replace the file under that name.
+var startExe = func() string {
+	p, _ := os.Executable()
+	return p
+}()
 
 func stagedPath(dataDir string) string { return filepath.Join(dataDir, "bin", "hxoad") }
 
@@ -151,10 +175,21 @@ func latestFromAPI(ctx context.Context) (*release, error) {
 	return nil, fmt.Errorf("%s 没有 %s 的安装包", r.Tag, want)
 }
 
-// Check compares the running version with the latest release.
-func (u *Updater) Check(ctx context.Context) UpdateInfo {
-	self, _ := os.Executable()
-	info := UpdateInfo{Current: ServerVersion, Running: self}
+// Check compares the running version with the latest release, or with the
+// upstream of the source checkout when hxoad has one. fetch runs git fetch
+// first (at most every 20 seconds per checkout).
+func (u *Updater) Check(ctx context.Context, fetch bool) UpdateInfo {
+	info := UpdateInfo{Current: ServerVersion, Running: startExe, Mode: "release", Build: readBuildInfo(), Job: u.Job()}
+	if dir, from := u.sourceDir(); dir != "" {
+		info.Mode = "source"
+		src := u.sourceStatus(ctx, dir, from, fetch)
+		info.Source = &src
+		info.Latest = src.UpstreamVersion
+		info.Available = src.Behind > 0
+		info.Error = src.Error
+		return info
+	}
+	info.Candidates = u.candidates()
 	r, err := latestRelease(ctx)
 	if err != nil {
 		info.Error = err.Error()
@@ -172,6 +207,10 @@ func (u *Updater) Apply(ctx context.Context) (string, error) {
 		return "", errors.New("正在升级")
 	}
 	defer u.mu.Unlock()
+	return u.apply(ctx)
+}
+
+func (u *Updater) apply(ctx context.Context) (string, error) {
 	r, err := latestRelease(ctx)
 	if err != nil {
 		return "", err
@@ -229,15 +268,33 @@ func download(ctx context.Context, url, dst string) error {
 
 // Restart replaces this process with the staged binary.
 func (u *Updater) Restart() error {
+	return u.execInto(stagedPath(u.DataDir))
+}
+
+// RestartSelf re-runs the binary this process started from, keeping the
+// PID. A newer staged binary still takes over on the way (ExecStaged).
+func (u *Updater) RestartSelf() error {
+	p := startExe
+	if p == "" {
+		return errors.New("找不到当前程序的路径")
+	}
+	return u.execInto(p)
+}
+
+func (u *Updater) execInto(p string) error {
+	if _, err := os.Stat(p); err != nil {
+		return err
+	}
 	if u.Before != nil {
 		u.Before()
 	}
-	p := stagedPath(u.DataDir)
 	return syscall.Exec(p, append([]string{p}, os.Args[1:]...), os.Environ())
 }
 
 // ExecStaged hands over to a newer hxoad installed from the panel. It returns
-// when there is none, or when this process already is that binary.
+// when there is none, or when this process already is that binary. A source
+// build keeps the version number between releases, so at the same version
+// the staged binary wins while it was built after the running one.
 func ExecStaged(dataDir string) {
 	p := stagedPath(dataDir)
 	if _, err := os.Stat(p); err != nil {
@@ -254,7 +311,7 @@ func ExecStaged(dataDir string) {
 		log.Printf("忽略面板安装的版本: %v", err)
 		return
 	}
-	if !newerVersion(v, ServerVersion) {
+	if !newerVersion(v, ServerVersion) && !(plainVersion(v) == plainVersion(ServerVersion) && builtAfter(p, self)) {
 		log.Printf("面板安装的 %s 不比当前 %s 新, 删除", v, ServerVersion)
 		os.Remove(p)
 		return
@@ -263,4 +320,11 @@ func ExecStaged(dataDir string) {
 	if err := syscall.Exec(p, append([]string{p}, os.Args[1:]...), os.Environ()); err != nil {
 		log.Printf("切换失败, 继续用当前版本: %v", err)
 	}
+}
+
+// builtAfter reports whether file a was written after file b.
+func builtAfter(a, b string) bool {
+	sa, err1 := os.Stat(a)
+	sb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && sa.ModTime().After(sb.ModTime())
 }

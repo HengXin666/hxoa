@@ -60,7 +60,22 @@
 `GET /api/state`, `GET /api/ops`, `POST/PATCH/DELETE /api/workspaces[/{id}]`,
 `POST /api/workspaces/{id}/tokens`, `GET /api/tokens/{id}/prompt`,
 `DELETE /api/tokens/{id}`, `POST /api/tokens/{id}/merge`, `GET /api/browse?path=`,
-`POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹),。
+`POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹)。
+
+工作区: `POST /api/workspaces` 收 `{name, path, workers, exec, home_lib}`, `home_lib: true` 登记为 home 库;
+`PATCH /api/workspaces/{id}` 收 `{name, workers, exec, home, home_lib}` (都可省)。`home` 只能是 `home_lib` 的工作区
+(`""` 取消关联); home 库不能有 `home`; 还被关联着的 home 库不能 `home_lib: false`。2.10.0 之前的状态里
+被关联为 home 的工作区在启动时自动标成 `home_lib`。
+
+更新 (只在本机面板, 不在 `/v1/admin/*` 里):
+
+| 方法 路径 | 说明 |
+|---|---|
+| GET `/api/update?fetch=1` | `{update}`: `current`, `mode` (`release` / `source`), `build` (提交, 是否脏), `available`, `latest`; 源码模式带 `source` (`dir`, `from` = env/setting/build/exe, `branch`, `upstream`, `ahead`, `behind`, `commits`, `dirty`, `ready`, `reason`), 发布模式带 `candidates` (工作区里的 hxoa 仓库); `job` 是当前或上一次任务。`fetch=1` 先 git fetch (每个目录最多 20 秒一次) |
+| POST `/api/update` | 开始更新并重启 → `{job}`; 源码模式 pull + `npm ci` (依赖变了) + `npm run build` + `go build`, 发布模式下载; 都先放到 `<数据目录>/bin/hxoad` 并 `-version` 校验。已有任务在跑时 409 |
+| POST `/api/restart` | 只重启 (原地 exec 当前程序) → `{job}` |
+| GET `/api/update/job` | `{job: {id, kind, state, step, log, error, from, to}, server}`; `state` 为 running / restarting / done / failed。任务存在 `<数据目录>/update-job.json`, 重启后的新进程把 restarting 记为 done |
+| POST `/api/update/source` | `{dir}` 设置源码目录 (必须是 hxoa 的 git 仓库根目录), `""` 清除 → `{update}` |
 
 在线 = 3 分钟内有请求且没有登出。删除令牌立即生效。
 
@@ -74,7 +89,7 @@
   `GET state`, `GET ops`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
   `GET tokens/{id}/prompt`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
-- 不开放: 管理令牌本身, 隧道设置, 面板账号 (403)。
+- 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
 - 令牌错误按 IP 计数, 连续 5 次起锁定 (每多一次加 1 分钟, 429)。写操作和失败都记进操作记录, 身份为 `管理:<名字>`。
 
 面板接口: `GET/POST /api/admin-tokens` (`{label}` → `{secret, base}`), `DELETE /api/admin-tokens/{id}`。

@@ -56,19 +56,21 @@ export default function WorkspaceTree({
   workspaces,
   selected,
   onSelect,
+  storageKey = "hxoa.tree.closed",
 }: {
   workspaces: WorkspaceView[];
   selected?: string;
   onSelect: (id: string) => void;
+  storageKey?: string; // where folded folders are remembered, one per tree
 }) {
   const tree = React.useMemo(() => build(workspaces), [workspaces]);
-  const [closed, setClosed] = React.useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem("hxoa.tree.closed") || "[]")));
+  const [closed, setClosed] = React.useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(storageKey) || "[]")));
   const toggle = (p: string) =>
     setClosed((s) => {
       const n = new Set(s);
       if (n.has(p)) n.delete(p);
       else n.add(p);
-      localStorage.setItem("hxoa.tree.closed", JSON.stringify([...n]));
+      localStorage.setItem(storageKey, JSON.stringify([...n]));
       return n;
     });
 
