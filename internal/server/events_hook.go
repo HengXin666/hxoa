@@ -1,0 +1,225 @@
+package server
+
+import (
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
+)
+
+// obsCtx is what a handler leaves for the event log beyond the paths.
+type obsCtx struct {
+	cmd   string // exec command as the agent sent it, before the commit gate wraps it
+	stdin string
+	dir   string
+}
+
+// eventBase fills who and where. A request through a paired home-repo token
+// is logged under the token that owns the pairing, so both workspaces of one
+// agent end up in one session.
+func (s *Server) eventBase(c *reqCtx, now time.Time) Event {
+	e := Event{TS: now, Tok: c.tok.ID, Label: c.tok.Label, WS: c.ws.Name, Root: c.root}
+	if c.tok.Auto {
+		_, ts := s.Store.Snapshot()
+		for _, t := range ts {
+			if t.Home == c.tok.ID {
+				e.Tok, e.Label, e.Link = t.ID, t.Label, c.tok.ID
+				break
+			}
+		}
+	}
+	return e
+}
+
+// homeOf is the real path of the workspace's paired home repo, if any.
+func (s *Server) homeOf(ws *Workspace) string {
+	if ws.HomeLib {
+		return realPath(ws.Path)
+	}
+	if ws.Home == "" {
+		return ""
+	}
+	if h := s.Store.Workspace(ws.Home); h != nil {
+		return realPath(h.Path)
+	}
+	return ""
+}
+
+// observe queues the events of one successful request.
+func (s *Server) observe(c *reqCtx, op string, r *http.Request, paths []string) {
+	l := s.Events
+	if l == nil {
+		return
+	}
+	now := time.Now()
+	base := s.eventBase(c, now)
+	home := s.homeOf(c.ws)
+	q := r.URL.Query()
+	switch {
+	case op == "hello":
+		via := q.Get("via")
+		if via == "" {
+			via = "hello"
+		}
+		l.markHello(c.tok.ID, now)
+		e := base
+		e.Op, e.Via = "connect", via
+		l.Add(func() []Event { return []Event{e} })
+	case op == "read":
+		rel := cleanRel(q.Get("path"))
+		via := q.Get("via")
+		if via == "" {
+			via = "cat"
+			if rel == "AGENTS.md" && q.Get("start") == "" && l.justConnected(c.tok.ID, now) {
+				via = "login"
+			}
+		}
+		l.Add(func() []Event { return l.fileEvents(base, home, "read", "", via, []string{rel}) })
+	case writeOps[op]:
+		l.Add(func() []Event { return l.fileEvents(base, home, "write", op, "", paths) })
+	case op == "exec" && c.obs != nil:
+		o := *c.obs
+		l.Add(func() []Event { return l.execEvents(base, home, o) })
+	}
+}
+
+// fileEvents classifies workspace paths; reads of unclassified files are dropped.
+func (l *EventLog) fileEvents(base Event, home, op, act, via string, rels []string) []Event {
+	lay := l.layout.get()
+	rootReal := realPath(base.Root)
+	var out []Event
+	for _, rel := range rels {
+		abs := rel
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(base.Root, filepath.FromSlash(cleanRel(rel)))
+		}
+		real := realPath(abs)
+		repo := lay.repoOf(real, rootReal, home)
+		cls := lay.classify(real, repo)
+		if op != "write" && cls.Kind == "other" {
+			continue
+		}
+		e := base
+		e.Op, e.Act, e.Via, e.Path, e.Real = op, act, via, relOrAbs(base.Root, abs), real
+		e.Class, e.Repo = &cls, &repo
+		if op == "write" {
+			e.Need = needs(real, repo)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// execEvents turns an exec into reads of the observed files it names.
+func (l *EventLog) execEvents(base Event, home string, o obsCtx) []Event {
+	execDir := filepath.Join(base.Root, filepath.FromSlash(cleanRel(o.dir)))
+	var reads []string
+	for _, text := range []string{o.cmd, o.stdin} {
+		for _, sr := range shellReads(text) {
+			reads = append(reads, resolveShell(execDir, sr.Dir, sr.Path))
+		}
+	}
+	out := l.fileEvents(base, home, "exec", "", "", reads)
+	cmd := clip(o.cmd, cmdMax)
+	for i := range out {
+		out[i].Cmd = cmd
+	}
+	return out
+}
+
+// commitHook wraps an exec's completion hook so a git commit in it is
+// logged when the command ends (the client runs commits as background jobs).
+func (s *Server) commitHook(c *reqCtx, prev func(*job)) func(*job) {
+	if s.Events == nil || c.obs == nil {
+		return prev
+	}
+	at, ok := commitDir(c.obs.cmd)
+	if !ok {
+		return prev
+	}
+	base, home, o, l := s.eventBase(c, time.Now()), s.homeOf(c.ws), *c.obs, s.Events
+	return func(j *job) {
+		if prev != nil {
+			prev(j)
+		}
+		code := j.code
+		l.Add(func() []Event { return []Event{l.commitEvent(base, home, o, at, code)} })
+	}
+}
+
+// commitEvent records a finished commit with the new HEAD when it succeeded.
+func (l *EventLog) commitEvent(base Event, home string, o obsCtx, at string, code int) Event {
+	dir := resolveShell(filepath.Join(base.Root, filepath.FromSlash(cleanRel(o.dir))), "", at)
+	real := realPath(dir)
+	// repoOf starts from the parent of its argument, so hand it a name inside dir.
+	repo := l.layout.get().repoOf(filepath.Join(real, "x"), realPath(base.Root), home)
+	e := base
+	e.TS = time.Now()
+	e.Op, e.Cmd, e.Path, e.Real, e.Repo, e.Code = "commit", clip(o.cmd, cmdMax), relOrAbs(base.Root, dir), real, &repo, &code
+	if code == 0 {
+		if b, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output(); err == nil {
+			e.SHA = strings.TrimSpace(string(b))
+		}
+	}
+	return e
+}
+
+// resolveShell makes a path from a command line absolute: ~ is the user's
+// home, relative paths go from the exec dir plus the cd in effect.
+func resolveShell(execDir, cd, p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	if strings.HasPrefix(cd, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			cd = filepath.Join(h, cd[2:])
+		}
+	}
+	if filepath.IsAbs(cd) {
+		return filepath.Join(cd, p)
+	}
+	return filepath.Join(execDir, cd, p)
+}
+
+// relOrAbs is rel to the root when inside it, else the absolute path.
+func relOrAbs(root, abs string) string {
+	r, err := filepath.Rel(root, abs)
+	if err != nil || r == ".." || strings.HasPrefix(r, "../") {
+		return abs
+	}
+	return filepath.ToSlash(r)
+}
+
+// gateEvent records the outcome of a commit gate.
+func (s *Server) gateEvent(c *reqCtx, st *CheckState) {
+	if s.Events == nil {
+		return
+	}
+	e := s.eventBase(c, time.Now())
+	ok := st.OK && !st.Skipped
+	e.Op, e.OK, e.Skipped, e.Failed = "gate", &ok, st.Skipped, st.Failed
+	s.Events.Add(func() []Event { return []Event{e} })
+}
+
+// ckptEvent records an agent checkpoint.
+func (s *Server) ckptEvent(c *reqCtx, req *proto.CkptReq) time.Time {
+	now := time.Now()
+	if s.Events == nil {
+		return now
+	}
+	e := s.eventBase(c, now)
+	e.Op = "ckpt"
+	e.Ckpt = &Ckpt{Phase: clip(req.Phase, 80), Decision: clip(req.Decision, 500), Why: clip(req.Why, 500),
+		Evidence: clip(req.Evidence, 300), Result: clip(req.Result, 300)}
+	s.Events.Add(func() []Event { return []Event{e} })
+	return now
+}

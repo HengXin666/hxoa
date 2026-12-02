@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/HengXin666/hxoa/internal/server"
@@ -63,6 +64,7 @@ func main() {
 	}
 	upd := &server.Updater{DataDir: *data, Store: store, Before: func() { tun.Halt(); time.Sleep(500 * time.Millisecond) }}
 	srv := &server.Server{Store: store, Tunnel: tun, Auth: auth, Update: upd}
+	srv.Events = server.NewEventLog(filepath.Join(*data, "events"), store)
 
 	go func() {
 		log.Printf("agent API on %s", *agentAddr)

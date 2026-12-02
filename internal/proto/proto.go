@@ -167,6 +167,16 @@ type ExecReq struct {
 	SkipCheck bool `json:"skip_check,omitempty"`
 }
 
+// CkptReq is one checkpoint: the columns of pstack show-me-your-work's TSV
+// (ts is set by the server).
+type CkptReq struct {
+	Phase    string `json:"phase"`
+	Decision string `json:"decision"`
+	Why      string `json:"why,omitempty"`
+	Evidence string `json:"evidence,omitempty"` // sha, file:line or command
+	Result   string `json:"result,omitempty"`
+}
+
 type ExecReply struct {
 	OK        bool   `json:"ok"`
 	Job       string `json:"job,omitempty"`

@@ -20,6 +20,7 @@ type Server struct {
 	Tunnel *TunnelManager
 	Auth   *Auth // panel login
 	Update *Updater
+	Events *EventLog // observability log; nil records nothing
 	ops    opLog
 	remote remoteLimiter
 	collab collab
@@ -68,6 +69,7 @@ type reqCtx struct {
 	branch string
 	base   string
 	secret string
+	obs    *obsCtx
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -136,6 +138,7 @@ func (s *Server) AgentHandler() http.Handler {
 			target, err := fn(w, r, c)
 			if err == nil {
 				s.track(c, op, paths)
+				s.observe(c, op, r, paths)
 			}
 			e := opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: target, OK: err == nil}
 			if err != nil {
@@ -283,7 +286,10 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
+		c.obs = &obsCtx{cmd: req.Cmd, stdin: req.Stdin, dir: req.Dir}
 		done := s.gate(c, &req)
+		gated := done != nil
+		done = s.commitHook(c, done)
 		tokID := c.tok.ID
 		detached := func(j *job) {
 			msg := fmt.Sprintf("后台 job %s 已结束: 退出码 %d, 用时 %ds", j.id, j.code, int(j.ended.Sub(j.started).Seconds()))
@@ -296,9 +302,24 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return req.Cmd, err
 		}
-		out.Gated = done != nil
+		out.Gated = gated
 		writeJSON(w, 200, out)
 		return req.Cmd, nil
+	})
+	h("/v1/ckpt", "ckpt", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
+		if r.Method != http.MethodPost {
+			return "", errf(proto.CodeBadRequest, "用 POST")
+		}
+		var req proto.CkptReq
+		if err := decode(r, &req); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(req.Phase) == "" || strings.TrimSpace(req.Decision) == "" {
+			return "", errf(proto.CodeBadRequest, "phase 和 decision 不能为空")
+		}
+		at := s.ckptEvent(c, &req)
+		writeJSON(w, 200, map[string]any{"ok": true, "ts": at, "logged": s.Events != nil})
+		return req.Phase, nil
 	})
 	h("/v1/job", "job", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 		q := r.URL.Query()
@@ -341,7 +362,9 @@ func (s *Server) gate(c *reqCtx, req *proto.ExecReq) func(*job) {
 	}
 	id := c.tok.ID
 	if req.SkipCheck {
-		s.Store.SetCheck(id, &CheckState{At: time.Now(), Skipped: true})
+		st := &CheckState{At: time.Now(), Skipped: true}
+		s.Store.SetCheck(id, st)
+		s.gateEvent(c, st)
 		return nil
 	}
 	var files []string
@@ -367,5 +390,6 @@ func (s *Server) gate(c *reqCtx, req *proto.ExecReq) func(*job) {
 			st.Failed = failedOf(j.stderr.String())
 		}
 		s.Store.SetCheck(id, st)
+		s.gateEvent(c, st)
 	}
 }
