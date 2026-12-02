@@ -22,8 +22,8 @@ func TestFlowOf(t *testing.T) {
 		{TS: at(3), Op: "write", Repo: &RepoRef{Name: "hxoa"}},
 		{TS: at(4), Op: "write", Repo: &RepoRef{Name: "hxoa"}},
 		{TS: at(5), Op: "run", Act: "verify", Cmd: cmd},
-		{TS: at(5), Op: "run", Act: "ship", Cmd: cmd},
 		{TS: at(6), Op: "commit", Cmd: cmd, Code: &ok, Repo: &RepoRef{Name: "hxoa"}},
+		{TS: at(6).Add(time.Millisecond), Op: "run", Act: "ship", Cmd: cmd, Code: &ok},
 	}
 	f := FlowOf(evs)
 	var got []string
@@ -48,6 +48,17 @@ func TestFlowOf(t *testing.T) {
 	})
 	if !reflect.DeepEqual(bad.Flags, []string{"build_before_entry", "commit_unverified"}) {
 		t.Fatalf("flags %v", bad.Flags)
+	}
+	// a failed check leaves the change unverified
+	bad1 := 1
+	fl := FlowOf([]Event{
+		skill(0, "/h/.agents/pstack/skills/poteto-mode/SKILL.md", "poteto-mode", "skill_md"),
+		{TS: at(1), Op: "write"},
+		{TS: at(2), Op: "run", Act: "verify", Code: &bad1},
+		{TS: at(3), Op: "commit", Code: &ok},
+	})
+	if !reflect.DeepEqual(fl.Flags, []string{"no_playbook", "commit_unverified"}) || fl.Steps[2].Fail != 1 {
+		t.Fatalf("failed check %+v", fl)
 	}
 	if FlowOf([]Event{skill(0, "/r/.agents/skills/x/SKILL.md", "x", "skill_md")}) != nil {
 		t.Fatal("non-pstack session has a flow")

@@ -66,6 +66,7 @@ export interface FlowStep {
   end: string;
   n: number;
   detail?: string[];
+  fail?: number;
 }
 
 export interface Flow {

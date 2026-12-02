@@ -128,23 +128,20 @@ func (l *EventLog) execEvents(base Event, home string, o obsCtx) []Event {
 	for i := range out {
 		out[i].Cmd = cmd
 	}
-	// checks and pushes are pstack steps even when they read no observed file
-	for _, k := range runKinds(o.cmd) {
-		e := base
-		e.Op, e.Act, e.Cmd, e.Path = "run", k, cmd, cleanRel(o.dir)
-		out = append(out, e)
-	}
 	return out
 }
 
-// commitHook wraps an exec's completion hook so a git commit in it is
-// logged when the command ends (the client runs commits as background jobs).
+// commitHook wraps an exec's completion hook so a git commit, a check
+// (test, build) or a push in it is logged with the exit code when the
+// command ends (the client runs commits as background jobs). A check keeps
+// the start time, a push lands after the commit.
 func (s *Server) commitHook(c *reqCtx, prev func(*job)) func(*job) {
 	if s.Events == nil || c.obs == nil {
 		return prev
 	}
-	at, ok := commitDir(c.obs.cmd)
-	if !ok {
+	at, isCommit := commitDir(c.obs.cmd)
+	kinds := runKinds(c.obs.cmd)
+	if !isCommit && len(kinds) == 0 {
 		return prev
 	}
 	base, home, o, l := s.eventBase(c, time.Now()), s.homeOf(c.ws), *c.obs, s.Events
@@ -153,7 +150,24 @@ func (s *Server) commitHook(c *reqCtx, prev func(*job)) func(*job) {
 			prev(j)
 		}
 		code := j.code
-		l.Add(func() []Event { return []Event{l.commitEvent(base, home, o, at, code)} })
+		l.Add(func() []Event {
+			var out []Event
+			run := func(k string, ts time.Time) {
+				e := base
+				e.TS, e.Op, e.Act, e.Cmd, e.Path, e.Code = ts, "run", k, clip(o.cmd, cmdMax), cleanRel(o.dir), &code
+				out = append(out, e)
+			}
+			if hasStr(kinds, "verify") {
+				run("verify", base.TS)
+			}
+			if isCommit {
+				out = append(out, l.commitEvent(base, home, o, at, code))
+			}
+			if hasStr(kinds, "ship") {
+				run("ship", time.Now().Add(time.Millisecond))
+			}
+			return out
+		})
 	}
 }
 

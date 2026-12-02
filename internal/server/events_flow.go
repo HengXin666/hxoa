@@ -21,6 +21,7 @@ type FlowStep struct {
 	End    time.Time `json:"end"`
 	N      int       `json:"n"`
 	Detail []string  `json:"detail,omitempty"` // playbook names, skills, repos, commands
+	Fail   int       `json:"fail,omitempty"`   // verify: checks that exited non-zero
 }
 
 // Flow is one session's walk through the stages.
@@ -64,6 +65,12 @@ func stageOf(e *Event) (string, string) {
 		}
 		return "commit", ""
 	case "run":
+		if e.Code != nil && *e.Code != 0 {
+			if e.Act == "ship" {
+				return "", ""
+			}
+			return e.Act, "失败 " + clip(e.Cmd, 72)
+		}
 		return e.Act, clip(e.Cmd, 80)
 	case "ckpt":
 		if e.Ckpt == nil {
@@ -102,37 +109,33 @@ func filepath2slash(p string) string { return strings.ReplaceAll(p, "\\", "/") }
 func FlowOf(evs []Event) *Flow {
 	list := make([]Event, len(evs))
 	copy(list, evs)
-	// A push in the same command as a commit is logged when the command
-	// starts, the commit when it ends: move the push after the commit.
-	for i := range list {
-		if list[i].Op != "run" || list[i].Act != "ship" {
-			continue
-		}
-		for j := range list {
-			if list[j].Op == "commit" && list[j].Cmd == list[i].Cmd && list[j].TS.After(list[i].TS) {
-				list[i].TS = list[j].TS.Add(time.Nanosecond)
-				break
-			}
-		}
-	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].TS.Before(list[j].TS) })
 
 	f := &Flow{Edges: map[string]int{}}
+	g := flagger{}
 	for i := range list {
 		st, d := stageOf(&list[i])
 		if st == "" {
 			continue
 		}
+		failed := list[i].Code != nil && *list[i].Code != 0
+		g.see(st, failed)
 		n := len(f.Steps)
 		if n > 0 && f.Steps[n-1].Stage == st {
 			s := &f.Steps[n-1]
 			s.End, s.N = list[i].TS, s.N+1
+			if failed {
+				s.Fail++
+			}
 			if d != "" && !hasStr(s.Detail, d) && len(s.Detail) < 8 {
 				s.Detail = append(s.Detail, d)
 			}
 			continue
 		}
 		step := FlowStep{Stage: st, Start: list[i].TS, End: list[i].TS, N: 1}
+		if failed {
+			step.Fail = 1
+		}
 		if d != "" {
 			step.Detail = []string{d}
 		}
@@ -146,46 +149,54 @@ func FlowOf(evs []Event) *Flow {
 	if len(f.Steps) == 0 {
 		return nil
 	}
-	f.Flags = flowFlags(f.Steps)
+	f.Flags = g.done()
 	return f
 }
 
-// flowFlags are the record-only rule breaks of one walk.
-func flowFlags(steps []FlowStep) []string {
-	var flags []string
-	entered, playbook, built, dirty := false, false, false, false
-	add := func(s string) {
-		if !hasStr(flags, s) {
-			flags = append(flags, s)
-		}
+// flagger collects the record-only rule breaks of one walk, event by event:
+// a failed check does not count as verifying.
+type flagger struct {
+	entered, playbook, built, dirty bool
+	flags                           []string
+}
+
+func (g *flagger) add(s string) {
+	if !hasStr(g.flags, s) {
+		g.flags = append(g.flags, s)
 	}
-	for _, s := range steps {
-		switch s.Stage {
-		case "entry":
-			entered = true
-		case "playbook":
-			playbook = true
-		case "build":
-			if !built {
-				if !entered {
-					add("build_before_entry")
-				} else if !playbook {
-					add("no_playbook")
-				}
-			}
-			built, dirty = true, true
-		case "verify":
-			dirty = false
-		case "commit":
-			if dirty {
-				add("commit_unverified")
+}
+
+func (g *flagger) see(stage string, failed bool) {
+	switch stage {
+	case "entry":
+		g.entered = true
+	case "playbook":
+		g.playbook = true
+	case "build":
+		if !g.built {
+			if !g.entered {
+				g.add("build_before_entry")
+			} else if !g.playbook {
+				g.add("no_playbook")
 			}
 		}
+		g.built, g.dirty = true, true
+	case "verify":
+		if !failed {
+			g.dirty = false
+		}
+	case "commit":
+		if g.dirty {
+			g.add("commit_unverified")
+		}
 	}
-	if dirty && !hasStr(flags, "commit_unverified") {
-		add("unverified_end")
+}
+
+func (g *flagger) done() []string {
+	if g.dirty && !hasStr(g.flags, "commit_unverified") {
+		g.add("unverified_end")
 	}
-	return flags
+	return g.flags
 }
 
 func hasStr(list []string, s string) bool {

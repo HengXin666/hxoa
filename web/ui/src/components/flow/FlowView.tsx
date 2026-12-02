@@ -114,7 +114,7 @@ function Diagram({ ss }: { ss: Session[] }) {
 
 function stepTitle(s: FlowStep) {
   const d = s.detail?.length ? "\n" + s.detail.join("\n") : "";
-  return `${LABEL[s.stage]} ${clock(s.start)}${s.end !== s.start ? " - " + clock(s.end) : ""}, ${s.n} 次${d}`;
+  return `${LABEL[s.stage]} ${clock(s.start)}${s.end !== s.start ? " - " + clock(s.end) : ""}, ${s.n} 次${s.fail ? `, 失败 ${s.fail}` : ""}${d}`;
 }
 
 function Strip({ steps }: { steps: FlowStep[] }) {
