@@ -390,7 +390,7 @@ func (s *Store) HomeToken(t *Token) (*Token, *Workspace, error) {
 	}
 	var p *Token
 	for _, o := range s.tokens {
-		if o.Workspace == h.ID && o.Label == cur.Label {
+		if o.Workspace == h.ID && o.Label == cur.Label && !s.pairedElsewhereLocked(o.ID, cur.Workspace) {
 			p = o
 		}
 	}
@@ -403,6 +403,18 @@ func (s *Store) HomeToken(t *Token) (*Token, *Workspace, error) {
 	s.saveLocked()
 	cp, ch := *p, *h
 	return &cp, &ch, nil
+}
+
+// pairedElsewhereLocked reports whether a token of another project already
+// pairs with home token id, so a second project's same-named connection gets
+// its own and the two stay apart in the panel and in observability.
+func (s *Store) pairedElsewhereLocked(id, ws string) bool {
+	for _, t := range s.tokens {
+		if t.Home == id && t.Workspace != ws {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) tokenByIDLocked(id string) *Token {

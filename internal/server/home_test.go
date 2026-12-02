@@ -46,22 +46,24 @@ func TestHomeRepoPairing(t *testing.T) {
 		t.Fatal("pairing not stable")
 	}
 
-	// a second project sharing the same home repo reuses identity a there
+	// a second project's same-named identity gets its own home token, so the
+	// panel and observability can tell the two projects apart
 	s.Store.UpdateWorkspace(other.ID, nil, nil, nil, str(home.ID))
 	a2, _ := s.Store.AddToken(other.ID, "a")
-	if h2, _, _ := s.Store.HomeToken(a2); h2.ID != ht.ID {
-		t.Fatal("same identity got two home tokens")
+	h2, _, _ := s.Store.HomeToken(a2)
+	if h2.ID == ht.ID || h2.Label != "a" {
+		t.Fatalf("second project shares the home token: %+v", h2)
 	}
 
-	// the home token stays while one project token still points at it
+	// an auto token goes with the last project token pointing at it
 	s.Store.DeleteToken(a.ID)
-	if tok, _ := s.Store.TokenByID(ht.ID); tok == nil {
-		t.Fatal("home token dropped while still paired")
-	}
-	s.Store.DeleteToken(a2.ID)
 	if tok, _ := s.Store.TokenByID(ht.ID); tok != nil {
 		t.Fatal("orphaned auto token kept")
 	}
+	if tok, _ := s.Store.TokenByID(h2.ID); tok == nil {
+		t.Fatal("other project's home token dropped")
+	}
+	s.Store.DeleteToken(a2.ID)
 
 	// a token made by hand in the home repo is adopted and never removed
 	manual, _ := s.Store.AddToken(home.ID, "b")
