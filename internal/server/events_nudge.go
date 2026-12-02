@@ -66,8 +66,12 @@ func (l *EventLog) nudge(conn string, notify func(tok, msg string), evs []Event)
 			continue
 		}
 		n.told[key] = true
+		name := e.Repo.Name
+		if strings.Contains(e.Repo.Root, "/.hxoa/workers/") {
+			name = e.WS // a worker checkout is named after its branch, not the repo
+		}
 		notify(conn, fmt.Sprintf("你在 %s 里动手了, 但还没读它链上的 AGENTS.md: %s。先按从外到内的顺序读完 (home 库里的用 hxoa -H cat), 再继续",
-			e.Repo.Name, strings.Join(miss, ", ")))
+			name, strings.Join(miss, ", ")))
 	}
 }
 
