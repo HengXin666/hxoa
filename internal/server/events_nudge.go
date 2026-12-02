@@ -66,7 +66,7 @@ func (l *EventLog) nudge(conn string, notify func(tok, msg string), evs []Event)
 			continue
 		}
 		n.told[key] = true
-		notify(conn, fmt.Sprintf("你在 %s 里动手了, 但还没读它链上的 AGENTS.md: %s。先按从外到内的顺序读完 (hxoa cat, home 库的用 HXOA_PROFILE=home), 再继续",
+		notify(conn, fmt.Sprintf("你在 %s 里动手了, 但还没读它链上的 AGENTS.md: %s。先按从外到内的顺序读完 (home 库里的用 hxoa -H cat), 再继续",
 			e.Repo.Name, strings.Join(miss, ", ")))
 	}
 }

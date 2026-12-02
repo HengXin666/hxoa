@@ -57,6 +57,7 @@ type Hello struct {
 	Branch    string `json:"branch,omitempty"`
 	Base      string `json:"base_branch,omitempty"`
 	Exec      bool   `json:"exec"`
+	Home      string `json:"home,omitempty"` // paired home library, reached with hxoa -H
 }
 
 type Entry struct {
@@ -202,6 +203,10 @@ func (r *MvReq) Target() string    { return r.From }
 // connection changed, background jobs that ended) on any agent response: base64 of a JSON
 // array of strings. The client prints each to stderr as "# ...".
 const NoticeHeader = "X-Hxoa-Notice"
+
+// HomeHeader set by hxoa -H runs the request as the token paired with the
+// caller in its workspace's home library, so one login reaches both.
+const HomeHeader = "X-Hxoa-Home"
 
 // CheckResult is one entry of the workspace's checks.yml run before a commit.
 type CheckResult struct {

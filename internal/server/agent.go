@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.11.0"
+const ServerVersion = "hxoad/2.12.0"
 
 type Server struct {
 	Store  *Store
@@ -123,6 +123,19 @@ func (s *Server) AgentHandler() http.Handler {
 				writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
 				return
 			}
+			queues := []string{tok.ID, tok.Home}
+			if r.Header.Get(proto.HomeHeader) != "" && !ws.HomeLib {
+				ht, _, err := s.Store.HomeToken(tok)
+				if err != nil || ht == nil {
+					writeJSON(w, 400, proto.Error{Error: "这个工作区没有关联 home 库, 去掉 -H", Code: proto.CodeBadRequest})
+					return
+				}
+				if tok, ws = s.Store.Auth(ht.Secret, clientIP(r)); tok == nil {
+					writeJSON(w, 401, proto.Error{Error: "home 库的配对令牌已失效", Code: proto.CodeAuth})
+					return
+				}
+				secret = ht.Secret
+			}
 			c := &reqCtx{tok: tok, ws: ws, secret: secret}
 			root, branch, base, err := ensureWorker(ws, tok)
 			if err != nil {
@@ -134,7 +147,14 @@ func (s *Server) AgentHandler() http.Handler {
 			s.watch(ws)
 			paths := peekPaths(r)
 			s.rescan(c)
-			setNotices(w, s.collab.drain(tok.ID))
+			// one login sees the notices of both its project token and its home token
+			var notes []string
+			for _, id := range queues {
+				if id != "" {
+					notes = append(notes, s.collab.drain(id)...)
+				}
+			}
+			setNotices(w, notes)
 			target, err := fn(w, r, c)
 			if err == nil {
 				s.track(c, op, paths)
@@ -163,7 +183,7 @@ func (s *Server) AgentHandler() http.Handler {
 			mode = "worker"
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
-			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec})
+			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Home: s.homeName(c.ws)})
 		return "", nil
 	})
 	// Agent 自己把 worker 分支合进用户当前分支: 与面板的合并相同, 有冲突或用户目录有未提交修改就撤销并报错

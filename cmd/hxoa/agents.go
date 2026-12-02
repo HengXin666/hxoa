@@ -13,7 +13,7 @@ const agentsMaxLines = 300
 
 // printAgents prints the workspace root AGENTS.md on connect, so the agent
 // already has the repo rules before its first command instead of having to remember to read them.
-func printAgents(c *config) {
+func printAgents(c *config, what string) {
 	// via=login tells the server's event log this read was printed by login.
 	var r proto.ReadReply
 	if err := call(c, "GET", "/v1/read", url.Values{"path": {"AGENTS.md"}, "via": {"login"}}, nil, &r); err != nil {
@@ -24,10 +24,14 @@ func printAgents(c *config) {
 		return
 	}
 	lines := strings.Split(strings.TrimRight(r.Content, "\n"), "\n")
-	fmt.Println("\n===== AGENTS.md (工作区根目录, 动手前按它的规则和流程做) =====")
+	fmt.Printf("\n===== AGENTS.md (%s) =====\n", what)
 	if len(lines) > agentsMaxLines {
 		fmt.Println(strings.Join(lines[:agentsMaxLines], "\n"))
-		fmt.Printf("... 共 %d 行, 其余用 hxoa cat AGENTS.md %d %d 读\n", len(lines), agentsMaxLines+1, len(lines))
+		cmd := "hxoa cat"
+		if homeMode {
+			cmd = "hxoa -H cat"
+		}
+		fmt.Printf("... 共 %d 行, 其余用 %s AGENTS.md %d %d 读\n", len(lines), cmd, agentsMaxLines+1, len(lines))
 	} else {
 		fmt.Println(strings.Join(lines, "\n"))
 	}

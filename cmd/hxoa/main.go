@@ -39,9 +39,20 @@ type config struct {
 	Versions map[string]string `json:"versions,omitempty"`
 }
 
+// homeMode is set by -H (or HXOA_HOME=1): requests go to the paired home library.
+var homeMode = os.Getenv("HXOA_HOME") == "1"
+
 // cfgPath: HXOA_CONFIG, else ~/.hxoa/<HXOA_PROFILE or "config">.json, so one
-// agent can hold several workspaces side by side.
+// agent can hold several workspaces side by side. -H keeps its file versions
+// in <name>.home.json, since both roots have an AGENTS.md.
 func cfgPath() string {
+	if homeMode {
+		return strings.TrimSuffix(mainCfgPath(), ".json") + ".home.json"
+	}
+	return mainCfgPath()
+}
+
+func mainCfgPath() string {
 	if p := os.Getenv("HXOA_CONFIG"); p != "" {
 		return p
 	}
@@ -85,6 +96,16 @@ func loadCfg() (*config, error) {
 	if raw, err := os.ReadFile(cfgPath()); err == nil {
 		json.Unmarshal(raw, c)
 	}
+	if homeMode {
+		m := &config{}
+		if raw, err := os.ReadFile(mainCfgPath()); err == nil {
+			json.Unmarshal(raw, m)
+		}
+		c.Base, c.Token = m.Base, m.Token
+		if c.Base != "" && c.Token != "" {
+			saveCfg(c)
+		}
+	}
 	if v := os.Getenv("HXOA_BASE"); v != "" {
 		c.Base = v
 	}
@@ -126,6 +147,14 @@ func edgeBlocked(resp *http.Response, raw []byte) error {
 	return fmt.Errorf("HTTP %d: 被 Cloudflare 质询拦截 (浏览器能过, 命令行客户端过不去). 到该域名的 Cloudflare 控制台: 关闭 安全 -> 自动程序 -> Bot Fight 模式; 或在 安全 -> 事件 里看是哪条规则拦的, 给 /v1/ 加跳过", resp.StatusCode)
 }
 
+func setAuth(req *http.Request, c *config) {
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("User-Agent", "hxoa/2")
+	if homeMode {
+		req.Header.Set(proto.HomeHeader, "1")
+	}
+}
+
 // call does one request and decodes into out; protocol errors become exitErr.
 func call(c *config, method, path string, q url.Values, body any, out any) error {
 	u := strings.TrimRight(c.Base, "/") + path
@@ -141,8 +170,7 @@ func call(c *config, method, path string, q url.Values, body any, out any) error
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("User-Agent", "hxoa/2")
+	setAuth(req, c)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -286,6 +314,12 @@ func run(args []string) error {
 		fmt.Print(guide)
 		return nil
 	}
+	if args[0] == "-H" || args[0] == "--home" {
+		homeMode = true
+		if args = args[1:]; len(args) == 0 {
+			return usage("-H 后面接命令, 如 hxoa -H cat AGENTS.md")
+		}
+	}
 	// Accept the older one-line form: hxoa --base URL --login TOKEN
 	if strings.HasPrefix(args[0], "-") {
 		f := parse(args, "base", "login")
@@ -304,7 +338,7 @@ func run(args []string) error {
 		fmt.Print(guide)
 		return nil
 	case "version":
-		fmt.Println("hxoa 2.11.0 (proto", proto.Version, ")")
+		fmt.Println("hxoa 2.12.0 (proto", proto.Version, ")")
 		return nil
 	case "login":
 		f := parse(rest, "base")
@@ -387,7 +421,12 @@ func cmdLogin(token, base string) error {
 		return err
 	}
 	printHello(&h)
-	printAgents(c)
+	if h.Home != "" {
+		homeMode = true
+		printAgents(c, "home 库 "+h.Home+" 根目录, 先按它读相关契约, 读写 home 库用 hxoa -H")
+		homeMode = false
+	}
+	printAgents(c, "项目库 "+h.Workspace+" 根目录, 动手前按它的规则和流程做")
 	return nil
 }
 
@@ -400,6 +439,9 @@ func printHello(h *proto.Hello) {
 		fmt.Print(", 命令执行已关闭")
 	}
 	fmt.Printf("\n根目录 %s\n", h.Root)
+	if h.Home != "" {
+		fmt.Printf("home 库 %s: 命令前加 -H 读写 (如 hxoa -H cat AGENTS.md), 先读它再动项目库\n", h.Home)
+	}
 	fmt.Println("首次使用先跑 hxoa guide 看规则 (写入前必须先读, 冲突重读再改)")
 	if h.Proto != proto.Version {
 		fmt.Printf("注意: 服务端协议 %d, 客户端 %d, 请更新\n", h.Proto, proto.Version)
@@ -919,8 +961,7 @@ func cmdPull(c *config, args []string) error {
 	}
 	u := strings.TrimRight(c.Base, "/") + "/v1/tar?" + q.Encode()
 	req, _ := http.NewRequest("GET", u, nil)
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("User-Agent", "hxoa/2")
+	setAuth(req, c)
 	resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
 	if err != nil {
 		return err
