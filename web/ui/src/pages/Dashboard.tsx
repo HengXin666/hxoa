@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, Eye, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
+import { Activity, Eye, Workflow, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,7 @@ import UpdateButton from "@/components/UpdateButton";
 import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
 import ObserveView from "@/components/observe/ObserveView";
 import SessionView from "@/components/observe/SessionView";
+import { FlowView } from "@/components/flow/FlowView";
 import { RANGES, type Range } from "@/components/observe/model";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -35,10 +36,17 @@ type View =
   | { kind: "ops" }
   | { kind: "remote" }
   | { kind: "update" }
-  | { kind: "observe"; session?: string; range: Range; agent: string };
+  | { kind: "observe"; session?: string; range: Range; agent: string }
+  | { kind: "flow"; range: Range; agent: string };
 
 function viewHash(v: View): string {
   if (v.kind === "ws") return "ws/" + v.id;
+  if (v.kind === "flow") {
+    const q = new URLSearchParams();
+    if (v.range !== "7d") q.set("since", v.range);
+    if (v.agent) q.set("agent", v.agent);
+    return "flow" + (q.toString() ? "?" + q.toString() : "");
+  }
   if (v.kind !== "observe") return v.kind;
   const q = new URLSearchParams();
   if (v.range !== "7d") q.set("since", v.range);
@@ -54,6 +62,11 @@ function readHash(): View | null {
     const q = new URLSearchParams(qs ?? "");
     const since = q.get("since") as Range | null;
     return { kind: "observe", session: path.split("/")[1] || undefined, range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
+  }
+  if (h === "flow" || h.startsWith("flow?")) {
+    const q = new URLSearchParams(h.split("?")[1] ?? "");
+    const since = q.get("since") as Range | null;
+    return { kind: "flow", range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
   }
   if (h === "net") return { kind: "net" };
   if (h === "ops") return { kind: "ops" };
@@ -149,6 +162,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         <span className="font-semibold">hxoa</span>
         <nav className="ml-4 flex items-center gap-1">
           <HeadTab active={current?.kind === "observe"} onClick={() => setView({ kind: "observe", range: "7d", agent: "" })} icon={<Eye />} label="观测" />
+          <HeadTab active={current?.kind === "flow"} onClick={() => setView({ kind: "flow", range: "7d", agent: "" })} icon={<Workflow />} label="pstack 流程" />
           <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
             {health && (
               <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
@@ -245,7 +259,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </aside>
 
         <main className="min-w-0 flex-1 overflow-y-auto">
-          <div className={cn("mx-auto px-8 py-6", current?.kind === "observe" ? "max-w-6xl" : "max-w-4xl")}>
+          <div className={cn("mx-auto px-8 py-6", current?.kind === "observe" || current?.kind === "flow" ? "max-w-6xl" : "max-w-4xl")}>
             {auth.seeded && (
               <div className="bg-background mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 px-4 py-3 text-sm">
                 <KeyRound className="size-4 text-amber-600" />
@@ -265,6 +279,15 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
                 onRange={(range) => setView({ ...current, range })}
                 onAgent={(agent) => setView({ ...current, agent })}
                 onOpen={(session) => setView({ ...current, session })}
+              />
+            )}
+            {current?.kind === "flow" && (
+              <FlowView
+                range={current.range}
+                agent={current.agent}
+                onRange={(range) => setView({ ...current, range })}
+                onAgent={(agent) => setView({ ...current, agent })}
+                onOpen={(session) => setView({ kind: "observe", range: current.range, agent: current.agent, session })}
               />
             )}
             {current?.kind === "observe" && current.session && (

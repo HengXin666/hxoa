@@ -128,6 +128,12 @@ func (l *EventLog) execEvents(base Event, home string, o obsCtx) []Event {
 	for i := range out {
 		out[i].Cmd = cmd
 	}
+	// checks and pushes are pstack steps even when they read no observed file
+	for _, k := range runKinds(o.cmd) {
+		e := base
+		e.Op, e.Act, e.Cmd, e.Path = "run", k, cmd, cleanRel(o.dir)
+		out = append(out, e)
+	}
 	return out
 }
 

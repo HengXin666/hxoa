@@ -32,6 +32,7 @@ type Session struct {
 	Skills     []SkillUse        `json:"skills"`
 	Ckpts      []CkptAt          `json:"ckpts"`
 	Verified   string            `json:"verified,omitempty"`
+	Flow       *Flow             `json:"flow,omitempty"` // pstack stages, nil when none was touched
 	Events     []Event           `json:"events,omitempty"`
 }
 
@@ -119,6 +120,7 @@ func newSession(evs []Event) Session {
 	s.Skills = SkillsOf(evs)
 	s.Ckpts = ckptsOf(evs)
 	s.Verified = Verified(evs)
+	s.Flow = FlowOf(evs)
 	return s
 }
 

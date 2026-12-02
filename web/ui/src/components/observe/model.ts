@@ -58,6 +58,22 @@ export interface SkillUse {
   files: { path: string; role: string; at: string }[];
 }
 
+export type Stage = "entry" | "playbook" | "design" | "build" | "verify" | "commit" | "ship";
+
+export interface FlowStep {
+  stage: Stage;
+  start: string;
+  end: string;
+  n: number;
+  detail?: string[];
+}
+
+export interface Flow {
+  steps: FlowStep[];
+  edges: Record<string, number>;
+  flags?: string[];
+}
+
 export interface Session {
   id: string;
   tok: string;
@@ -73,6 +89,7 @@ export interface Session {
   skills: SkillUse[];
   ckpts: (Ckpt & { at: string; ws: string })[];
   verified?: "ok" | "stale" | "none";
+  flow?: Flow;
   events?: ObsEvent[];
 }
 
