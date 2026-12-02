@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, ArrowUpCircle, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
+import { Activity, ArrowUpCircle, Eye, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -23,13 +23,38 @@ import PromptDialog from "@/components/PromptDialog";
 import RemoteAdminView from "@/components/RemoteAdminView";
 import UpdateButton from "@/components/UpdateButton";
 import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
+import ObserveView from "@/components/observe/ObserveView";
+import SessionView from "@/components/observe/SessionView";
+import { RANGES, type Range } from "@/components/observe/model";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
 
-type View = { kind: "ws"; id: string } | { kind: "net" } | { kind: "ops" } | { kind: "remote" } | { kind: "update" };
+type View =
+  | { kind: "ws"; id: string }
+  | { kind: "net" }
+  | { kind: "ops" }
+  | { kind: "remote" }
+  | { kind: "update" }
+  | { kind: "observe"; session?: string; range: Range; agent: string };
+
+function viewHash(v: View): string {
+  if (v.kind === "ws") return "ws/" + v.id;
+  if (v.kind !== "observe") return v.kind;
+  const q = new URLSearchParams();
+  if (v.range !== "7d") q.set("since", v.range);
+  if (v.agent) q.set("agent", v.agent);
+  const qs = q.toString();
+  return "observe" + (v.session ? "/" + v.session : "") + (qs ? "?" + qs : "");
+}
 
 function readHash(): View | null {
   const h = decodeURIComponent(location.hash.slice(1));
+  if (h === "observe" || h.startsWith("observe/") || h.startsWith("observe?")) {
+    const [path, qs] = h.split("?");
+    const q = new URLSearchParams(qs ?? "");
+    const since = q.get("since") as Range | null;
+    return { kind: "observe", session: path.split("/")[1] || undefined, range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
+  }
   if (h === "net") return { kind: "net" };
   if (h === "ops") return { kind: "ops" };
   if (h === "remote") return { kind: "remote" };
@@ -52,8 +77,17 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
 
   const setView = (v: View) => {
     setViewRaw(v);
-    history.replaceState(null, "", "#" + (v.kind === "ws" ? "ws/" + v.id : v.kind));
+    const next = "#" + viewHash(v);
+    // Opening and leaving a session is a step the back button should undo.
+    if (v.kind === "observe" && location.hash.startsWith("#observe") && next.split("?")[0] !== location.hash.split("?")[0]) history.pushState(null, "", next);
+    else history.replaceState(null, "", next);
   };
+
+  React.useEffect(() => {
+    const onPop = () => setViewRaw(readHash());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const load = React.useCallback(async () => {
     if (pause.current) return;
@@ -199,6 +233,9 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             )}
           </nav>
           <div className="space-y-0.5 border-t p-2">
+            <SideItem active={current?.kind === "observe"} onClick={() => setView({ kind: "observe", range: "7d", agent: "" })} icon={<Eye />}>
+              观测
+            </SideItem>
             <SideItem active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />}>
               公网访问
               {health && (
@@ -219,7 +256,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </aside>
 
         <main className="min-w-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-4xl px-8 py-6">
+          <div className={cn("mx-auto px-8 py-6", current?.kind === "observe" ? "max-w-6xl" : "max-w-4xl")}>
             {auth.seeded && (
               <div className="bg-background mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 px-4 py-3 text-sm">
                 <KeyRound className="size-4 text-amber-600" />
@@ -232,6 +269,18 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             {state && current?.kind === "net" && <NetworkView tunnel={state.tunnel} publicUrl={state.public_url} run={run} />}
             {state && current?.kind === "remote" && <RemoteAdminView run={run} publicUrl={state.public_url} />}
             {state && current?.kind === "update" && <UpdateView server={state.server} upd={upd} />}
+            {current?.kind === "observe" && !current.session && (
+              <ObserveView
+                range={current.range}
+                agent={current.agent}
+                onRange={(range) => setView({ ...current, range })}
+                onAgent={(agent) => setView({ ...current, agent })}
+                onOpen={(session) => setView({ ...current, session })}
+              />
+            )}
+            {current?.kind === "observe" && current.session && (
+              <SessionView id={current.session} onBack={() => setView({ ...current, session: undefined })} />
+            )}
             {state && current?.kind === "ops" && (
               <section className="grid gap-4">
                 <h1 className="text-xl font-semibold">操作记录</h1>
