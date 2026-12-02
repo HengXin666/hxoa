@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, ArrowUpCircle, Eye, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
+import { Activity, Eye, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -147,6 +147,16 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           <FolderGit2 className="size-4" />
         </div>
         <span className="font-semibold">hxoa</span>
+        <nav className="ml-4 flex items-center gap-1">
+          <HeadTab active={current?.kind === "observe"} onClick={() => setView({ kind: "observe", range: "7d", agent: "" })} icon={<Eye />} label="观测" />
+          <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
+            {health && (
+              <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
+            )}
+          </HeadTab>
+          <HeadTab active={current?.kind === "remote"} onClick={() => setView({ kind: "remote" })} icon={<Smartphone />} label="远程管理" />
+          <HeadTab active={current?.kind === "ops"} onClick={() => setView({ kind: "ops" })} icon={<Activity />} label="操作记录" />
+        </nav>
         <div className="ml-auto flex items-center gap-2">
           {down && <Badge variant="destructive">后端不可用</Badge>}
           {state && <UpdateButton server={state.server} info={upd.info} onOpen={() => setView({ kind: "update" })} />}
@@ -232,27 +242,6 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
               </button>
             )}
           </nav>
-          <div className="space-y-0.5 border-t p-2">
-            <SideItem active={current?.kind === "observe"} onClick={() => setView({ kind: "observe", range: "7d", agent: "" })} icon={<Eye />}>
-              观测
-            </SideItem>
-            <SideItem active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />}>
-              公网访问
-              {health && (
-                <span className={cn("ml-auto size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
-              )}
-            </SideItem>
-            <SideItem active={current?.kind === "remote"} onClick={() => setView({ kind: "remote" })} icon={<Smartphone />}>
-              远程管理
-            </SideItem>
-            <SideItem active={current?.kind === "ops"} onClick={() => setView({ kind: "ops" })} icon={<Activity />}>
-              操作记录
-            </SideItem>
-            <SideItem active={current?.kind === "update"} onClick={() => setView({ kind: "update" })} icon={<ArrowUpCircle />}>
-              版本与更新
-              {upd.info?.available && <span className="bg-success ml-auto size-2 rounded-full" title="有新版本" />}
-            </SideItem>
-          </div>
         </aside>
 
         <main className="min-w-0 flex-1 overflow-y-auto">
@@ -321,16 +310,19 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   );
 }
 
-function SideItem({ active, onClick, icon, children }: { active: boolean; onClick: () => void; icon: React.ReactNode; children: React.ReactNode }) {
+// One header tab; below lg only its icon shows, the label stays as the tooltip.
+function HeadTab({ active, onClick, icon, label, children }: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string; children?: React.ReactNode }) {
   return (
     <button
       onClick={onClick}
+      title={label}
       className={cn(
-        "flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors [&_svg]:size-4",
-        active ? "bg-background font-medium shadow-xs ring-1 ring-border" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+        "flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-sm transition-colors [&_svg]:size-4",
+        active ? "bg-muted text-foreground font-medium" : "text-muted-foreground hover:bg-accent hover:text-foreground",
       )}
     >
       {icon}
+      <span className="hidden lg:inline">{label}</span>
       {children}
     </button>
   );
