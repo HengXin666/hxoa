@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // chainNudge tells a connection, through the "# ..." notice channel every
@@ -39,15 +40,12 @@ func (l *EventLog) nudge(conn string, notify func(tok, msg string), evs []Event)
 	defer n.mu.Unlock()
 	if n.read == nil {
 		n.read, n.told = map[string]map[string]bool{}, map[string]bool{}
-	}
-	for _, e := range evs {
-		if e.Op != "write" && filepath.Base(e.Real) == "AGENTS.md" {
-			if n.read[e.Tok] == nil {
-				n.read[e.Tok] = map[string]bool{}
-			}
-			n.read[e.Tok][e.Real] = true
+		if l.dir != "" {
+			// reads logged before a restart still count, so a restart does not nudge again
+			n.markRead(ReadEvents(l.dir, time.Now().Add(-24*time.Hour)))
 		}
 	}
+	n.markRead(evs)
 	for _, e := range evs {
 		if e.Repo == nil || e.Repo.Root == "" {
 			continue
@@ -117,4 +115,16 @@ func (l *EventLog) execPlaces(base Event, home string, o obsCtx) []Event {
 		out = append(out, e)
 	}
 	return out
+}
+
+// markRead records the AGENTS.md files each token has read; the caller holds mu.
+func (n *chainNudge) markRead(evs []Event) {
+	for _, e := range evs {
+		if e.Op != "write" && filepath.Base(e.Real) == "AGENTS.md" {
+			if n.read[e.Tok] == nil {
+				n.read[e.Tok] = map[string]bool{}
+			}
+			n.read[e.Tok][e.Real] = true
+		}
+	}
 }

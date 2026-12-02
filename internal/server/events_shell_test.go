@@ -63,3 +63,11 @@ func TestShellWrites(t *testing.T) {
 		t.Errorf("redirect target read as %v", reads)
 	}
 }
+
+func TestMarkReadSeed(t *testing.T) {
+	n := &chainNudge{read: map[string]map[string]bool{}}
+	n.markRead([]Event{{Tok: "a", Op: "exec", Real: "/r/AGENTS.md"}, {Tok: "a", Op: "write", Real: "/r/x/AGENTS.md"}})
+	if !n.read["a"]["/r/AGENTS.md"] || n.read["a"]["/r/x/AGENTS.md"] {
+		t.Fatalf("%v", n.read)
+	}
+}
