@@ -94,6 +94,18 @@ checks:
     timeout: 600
 ```
 
+## 观测日志 (Agent 读没读规则)
+
+hxoad 把每个连接读过的 AGENTS.md, `.agents/rules.md`, skill 文件 (`.agents/skills/<名>/` 和 `.codex/skills/<名>/` 下), home 库 `wiki/` 页面, 以及所有写入, 提交, 提交检查和检查点, 追加到 `<数据目录>/events/YYYY-MM-DD.jsonl` (默认 `~/.config/hxoad/events/`, 按本地日期一天一个文件, 一行一个 JSON)。别的读取不记, 日志很小。写日志是异步的, 队列满就丢, 出错就忽略, 不会拖慢或弄失败任何请求。
+
+- 登录: `hxoa login` 打印的 AGENTS.md 记为 `via: "login"` (送达); 2.11 之前的客户端没有这个标记, 连接后 5 秒内读根目录 AGENTS.md 也算送达。
+- `hxoa exec` 里 `cat` / `sed` / `head` / `tail` / `less` / `rg` / `grep` 等读到这些文件也算 (尽力解析命令行和 `--stdin` 脚本, 跟踪 `cd`)。命令里的令牌和 `token=...`, `Bearer ...` 一类密钥打码, 最多 300 字。
+- `git commit` 在结束时记一条, 带退出码和新的 HEAD。
+- 经 home 库自动连接的请求记在项目连接名下 (`link` 是那个 home 连接), 同一个 Agent 的两个工作区算一个会话。
+- 检查点: `hxoa ckpt <阶段> <决定> [--why ...] [--evidence <sha|file:line|命令>] [--result ...]`, 字段与 pstack show-me-your-work 的 TSV 一致。
+
+字段和 AGENTS.md 链的判定见 [docs/PROTOCOL.md](docs/PROTOCOL.md#观测日志)。本机面板 `GET /api/observe?since=168h` 给出按会话汇总的结果; HX-Home console 的「观测」视图直接只读这些文件。
+
 ## 防止编辑冲突
 
 - 每次读取都返回文件的 `version` (内容哈希); 按行读取还会返回这几行的 `range_version`。

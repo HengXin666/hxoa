@@ -19,10 +19,10 @@
 
 | 方法 路径 | 说明 |
 |---|---|
-| GET `/v1/hello` | 工作区, 身份, 模式, 根目录, 分支; 同时记一次在线 |
+| GET `/v1/hello?via=login` | 工作区, 身份, 模式, 根目录, 分支; 同时记一次在线。`via=login` 只用于观测日志 |
 | POST `/v1/bye` | 客户端登出, 面板显示已断开 |
 | GET `/v1/ls?path=&depth=&max=` | `{entries:[{p,d,b}]}`, 跳过 .git node_modules 的内部 |
-| GET `/v1/read?path=&start=&end=` | `{version, lines, start, end, range_version, content}` |
+| GET `/v1/read?path=&start=&end=&via=` | `{version, lines, start, end, range_version, content}` |
 | POST `/v1/write` | `{path, content, if_match}`; if_match = 版本 / `"new"` / `"*"` |
 | POST `/v1/patch` | `{path, if_match \| range_match, edits:[...]}` 见下 |
 | POST `/v1/rm` | `{path, if_match}` |
@@ -30,6 +30,7 @@
 | POST `/v1/mkdir` | `{path}` 建目录 (含缺的上级) → `{created}`; 已有同名目录 created 为 false, 同名文件为 exists |
 | POST `/v1/grep` | `{pattern, path, glob, fixed, icase, max}` → `{text}` |
 | POST `/v1/exec` | `{cmd, dir, timeout, bg, stdin}` → `{code, stdout, stderr, ms, timed_out}` 或 `{job}`; 前台命令 60 秒还没结束就返回 `{running: true, job, stdout, stderr}`, 命令继续在后台跑; `gated: true` = 这条 git commit/push 会先跑 .hxoa/checks.yml |
+| POST `/v1/ckpt` | `{phase, decision, why, evidence, result}` → `{ok, ts, logged}`; phase 和 decision 必填, 记进观测日志 |
 | GET `/v1/job?id=&wait=&kill=1` | 后台任务状态和输出; wait 单次最多 50 秒 |
 | GET `/v1/tar?path=&all=1` | 目录的 tar.gz |
 | POST `/v1/merge` | worker 模式: 把自己的分支合进用户当前分支 (同面板合并) |
@@ -54,6 +55,30 @@
 - 一次 patch 不混用两种 op。
 - `range_match`: 只配一个 `lines` 编辑, 校验的是那几行的 `range_version`;
   范围外的改动不影响, 范围内或行号移动都会冲突。
+
+## 观测日志
+
+`<数据目录>/events/YYYY-MM-DD.jsonl`, 一行一个事件, 只追加, 按本地日期分文件。可选字段为空时省略:
+
+| 字段 | 说明 |
+|---|---|
+| `ts` | RFC 3339 时间 |
+| `tok`, `label` | 令牌 id 和身份名, 从不写密钥。经 home 库自动连接的请求记在项目令牌下, `link` 是 home 令牌 id |
+| `ws`, `root` | 工作区名和根目录 (worker 模式是工作树) |
+| `op` | `connect`, `read` (文件 API), `exec` (命令行里读到的文件), `write`, `commit`, `gate`, `ckpt` |
+| `act` | write 的具体操作: write, patch, rm, mv, mkdir |
+| `via` | connect: `login` / `hello`; read: `login` (login 打印的, 即送达) / `cat` |
+| `path`, `real` | 相对 root 的路径 (root 外为绝对路径), `real` 解开软链接, 链判定按它匹配 |
+| `class` | `{kind, layer, skill, role, scope}`: kind 为 `agents_md` (layer `home` / `area` / `repo` / `sub`), `rules`, `skill` (role `skill_md` / `reference` / `script`), `wiki`, `other` |
+| `repo` | `{area, name, root, home}`: area 是 HX-Home 的分区, `home` 为 home 库本身, `ws` 为没登记在分区里的仓库 |
+| `need` | write: 这个文件的 AGENTS.md 链上存在的文件 `[{layer, real}]` |
+| `cmd`, `code`, `sha` | exec / commit: 打码截断的命令, 退出码, 提交后的 HEAD |
+| `ok`, `skipped`, `failed` | gate: checks.yml 是否通过, 是否 `--skip-check`, 没过的检查 |
+| `ckpt` | `{phase, decision, why, evidence, result}` |
+
+只记有分类的读取 (kind 不是 other), 以及全部写入, 提交, 检查和检查点。分类: home 库 (登记为 home 库, 或根目录有 `repos.tsv`) 的根目录是 home 层, 其下含 AGENTS.md 的子目录是分区, 分区里的目录 (多为软链接) 是仓库; 不在分区里的仓库按最近的 `.git` 认, 它所在工作区关联了 home 库时 home 层同样适用。
+
+AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间隔超过 30 分钟分成两个会话。会话里每个仓库的第一次写入, 它的 `need` 里每一项要在这次写入之前被 `read` 或 `exec` 读过 (`via: login` 记为送达), 否则记为 missed。会话结论: 一次 AGENTS.md 都没读为 `no_agents`, 有仓库缺层为 `missed`, 没写入为 `read_only`, 否则 `ok`。本机面板 `GET /api/observe?since=<Go duration, 默认 168h>[&session=<id>]` 返回 `{dir, sessions}`, 会话 id 是 `<令牌 id>-<首个事件的 unix 秒>`, 带 session 时附上事件。
 
 ## 面板 API (只在 127.0.0.1:7071)
 
