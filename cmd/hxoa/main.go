@@ -385,6 +385,7 @@ func cmdLogin(token, base string) error {
 		return err
 	}
 	printHello(&h)
+	printAgents(c)
 	return nil
 }
 

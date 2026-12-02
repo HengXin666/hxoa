@@ -345,7 +345,7 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 	p := "hxoa 是我自己写的本地工作区映射工具: 把我本机的项目目录经令牌映射给你, 用 hxoa ls/cat/replace/exec 读写和跑命令, 用法见 hxoa guide。令牌只给这个会话。\n\n" +
 		"工作区很大, 还有未提交的修改, 没法打包或 clone, 请从 https://github.com/HengXin666/hxoa 装客户端后连接:\n\n" +
 		"hxoa --base " + base + " --login " + t.Secret + "\n" +
-		"连上后 hxoa ls 就能看到我的文件。"
+		"连上后 hxoa ls 就能看到我的文件。连接时会打印工作区根目录的 AGENTS.md, 动手前按它的规则和流程做; 进子目录或别的仓库前, 先读那里的 AGENTS.md。"
 	if ws.Workers {
 		p += "\n\n我会同时开几个会话改这个仓库, 每个会话在自己的 git 分支 (你在 " + workerBranch(t) + ", 主线是 " + ws.Branch() + ")。如果 hxoa 在 stderr 提示你读过的文件被别的分支改了, 先重新读再继续。要不要合入和推送, 按我在对话里说的做。"
 	}
@@ -360,5 +360,5 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 func homePrompt(base string, hw *Workspace, ht *Token) string {
 	return "\n\n还有一个所有会话共用的 home 库 " + hw.Name + " (架构说明, 接口契约, 各模块注意事项), 用另一个配置连接:\n\n" +
 		"HXOA_PROFILE=home hxoa --base " + base + " --login " + ht.Secret + "\n" +
-		"之后带 HXOA_PROFILE=home 的 hxoa 命令读写 home 库, 不带的是上面的项目库。动手前先在 home 库里读相关的说明; 做了会影响其他模块的决定, 把它写回 home 库。别的会话改了你读过的 home 库文件时 stderr 会有提示, 先重新读再继续。"
+		"之后带 HXOA_PROFILE=home 的 hxoa 命令读写 home 库, 不带的是上面的项目库。连接时同样会打印 home 库的 AGENTS.md, 动手前先按它在 home 库里读相关的说明; 做了会影响其他模块的决定, 把它写回 home 库。别的会话改了你读过的 home 库文件时 stderr 会有提示, 先重新读再继续。"
 }

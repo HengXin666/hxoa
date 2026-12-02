@@ -64,4 +64,5 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
        hxoa git push origin HEAD:<主线>                     仓库没有远端时用 hxoa merge
   6. direct 模式: 你直接改用户的文件, 用户和本地工具可能同时在改, 尊重冲突.
   7. 不要动 .git 和 .hxoa (服务端也会拒绝写入).
+  8. login 时会打印工作区根目录的 AGENTS.md, 按它做; 进子目录或别的仓库前先读那里的 AGENTS.md.
 
