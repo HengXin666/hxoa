@@ -52,6 +52,10 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa merge                          worker 模式: 把你的分支合进用户当前分支 (有冲突会撤销并报错)
   输出超过 64K 时保留头尾.
 
+检查点 (用户在面板上看你读了哪些 AGENTS.md / rules / skill, 是否按步骤做)
+  hxoa ckpt <阶段> <决定> [--why 原因] [--evidence <sha|file:line|命令>] [--result 结果]
+      按 skill 或任务的步骤, 每完成一步记一条, 如 hxoa ckpt verify "go test 通过" --evidence "go test ./..."
+
 规则
   1. 改文件前先读; 冲突 (退出码 3) 就重新读, 在新内容上重做修改, 不要 --force.
   2. 改动小就用 replace (不依赖行号, 最不容易改错) 或按行 patch, 不要整文件 write.

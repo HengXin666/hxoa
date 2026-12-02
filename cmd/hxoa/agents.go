@@ -2,7 +2,10 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 // agentsMaxLines caps what login prints, so a huge AGENTS.md cannot flood the agent's context.
@@ -11,8 +14,13 @@ const agentsMaxLines = 300
 // printAgents prints the workspace root AGENTS.md on connect, so the agent
 // already has the repo rules before its first command instead of having to remember to read them.
 func printAgents(c *config) {
-	r, err := read(c, "AGENTS.md", 0, 0)
-	if err != nil || r.Binary || strings.TrimSpace(r.Content) == "" {
+	// via=login tells the server's event log this read was printed by login.
+	var r proto.ReadReply
+	if err := call(c, "GET", "/v1/read", url.Values{"path": {"AGENTS.md"}, "via": {"login"}}, nil, &r); err != nil {
+		return
+	}
+	remember(c, "AGENTS.md", r.Version)
+	if r.Binary || strings.TrimSpace(r.Content) == "" {
 		return
 	}
 	lines := strings.Split(strings.TrimRight(r.Content, "\n"), "\n")

@@ -365,6 +365,8 @@ func run(args []string) error {
 		return cmdPull(c, rest)
 	case "merge":
 		return cmdMerge(c)
+	case "ckpt":
+		return cmdCkpt(c, rest)
 	}
 	return usage("未知命令 " + cmd + ", 运行 hxoa guide 查看用法")
 }
@@ -378,7 +380,7 @@ func cmdLogin(token, base string) error {
 	}
 	c := &config{Base: strings.TrimRight(base, "/"), Token: token}
 	var h proto.Hello
-	if err := call(c, "GET", "/v1/hello", nil, nil, &h); err != nil {
+	if err := call(c, "GET", "/v1/hello", url.Values{"via": {"login"}}, nil, &h); err != nil {
 		return err
 	}
 	if err := saveCfg(c); err != nil {
