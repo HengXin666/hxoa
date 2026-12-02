@@ -117,16 +117,46 @@ func (l *EventLog) fileEvents(base Event, home, op, act, via string, rels []stri
 // execEvents turns an exec into reads of the observed files it names.
 func (l *EventLog) execEvents(base Event, home string, o obsCtx) []Event {
 	execDir := filepath.Join(base.Root, filepath.FromSlash(cleanRel(o.dir)))
-	var reads []string
-	for _, text := range []string{o.cmd, o.stdin} {
-		for _, sr := range shellReads(text) {
-			reads = append(reads, resolveShell(execDir, sr.Dir, sr.Path))
+	var reads, writes []string
+	unnamed := false
+	for _, s := range scriptsOf(o.cmd, o.stdin) {
+		if s.Remote {
+			// paths on the other machine mean nothing here; a change there is still a build
+			ws, un := shellWrites(s)
+			for _, w := range ws {
+				unnamed = unnamed || !scratchPath(w.Path)
+			}
+			unnamed = unnamed || un
+			continue
+		}
+		if !s.Python {
+			for _, sr := range shellReads(s.Text) {
+				reads = append(reads, resolveShell(execDir, joinDir(s.Dir, sr.Dir), sr.Path))
+			}
+		}
+		ws, un := shellWrites(s)
+		unnamed = unnamed || un
+		for _, sw := range ws {
+			if p := resolveShell(execDir, sw.Dir, sw.Path); !scratchPath(p) {
+				writes = append(writes, p)
+			}
 		}
 	}
 	out := l.fileEvents(base, home, "exec", "", "", reads)
+	// a shell write counts only inside a repository
+	for _, e := range l.fileEvents(base, home, "write", "shell", "", writes) {
+		if e.Repo != nil && e.Repo.Root != "" {
+			out = append(out, e)
+		}
+	}
 	cmd := clip(o.cmd, cmdMax)
 	for i := range out {
 		out[i].Cmd = cmd
+	}
+	if unnamed {
+		e := base
+		e.Op, e.Act, e.Cmd, e.Path = "run", "build", cmd, cleanRel(o.dir)
+		out = append(out, e)
 	}
 	return out
 }
@@ -139,9 +169,23 @@ func (s *Server) commitHook(c *reqCtx, prev func(*job)) func(*job) {
 	if s.Events == nil || c.obs == nil {
 		return prev
 	}
-	at, isCommit := commitDir(c.obs.cmd)
-	kinds := runKinds(c.obs.cmd)
-	if !isCommit && len(kinds) == 0 {
+	at, isCommit, remoteCommit := "", false, false
+	var kinds []string
+	for _, sc := range scriptsOf(c.obs.cmd, c.obs.stdin) {
+		for _, k := range runKinds(sc.Text) {
+			if !hasStr(kinds, k) {
+				kinds = append(kinds, k)
+			}
+		}
+		if sc.Remote || sc.Python {
+			remoteCommit = remoteCommit || (sc.Remote && strings.Contains(sc.Text, "git commit"))
+			continue
+		}
+		if d, ok := commitDir(sc.Text); ok && !isCommit {
+			at, isCommit = joinDir(sc.Dir, d), true
+		}
+	}
+	if !isCommit && !remoteCommit && len(kinds) == 0 {
 		return prev
 	}
 	base, home, o, l := s.eventBase(c, time.Now()), s.homeOf(c.ws), *c.obs, s.Events
@@ -162,6 +206,8 @@ func (s *Server) commitHook(c *reqCtx, prev func(*job)) func(*job) {
 			}
 			if isCommit {
 				out = append(out, l.commitEvent(base, home, o, at, code))
+			} else if remoteCommit {
+				run("commit", time.Now())
 			}
 			if hasStr(kinds, "ship") {
 				run("ship", time.Now().Add(time.Millisecond))

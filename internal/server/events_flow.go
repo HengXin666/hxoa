@@ -32,7 +32,7 @@ type Flow struct {
 }
 
 var (
-	verifyCmd = regexp.MustCompile(`\b(go (test|vet)|npm (run )?(test|typecheck|build|lint|check)|pnpm (run )?(test|build|typecheck)|yarn (test|build)|npx (tsc|vitest|playwright)|tsc\b|pytest|vitest|cargo (test|check|clippy|build)|gradlew? .*(test|compile|assemble|check)|make (test|check)|bun test|ctest)\b`)
+	verifyCmd = regexp.MustCompile(`:\w*(Test|Shot|Check)\b|--screenshot\b|\bnode --test\b|\b(go (test|vet|build)|npm (run )?(test|typecheck|build|lint|check)|pnpm (run )?(test|build|typecheck)|yarn (test|build)|npx (tsc|vitest|playwright)|tsc\b|pytest|vitest|cargo (test|check|clippy|build)|gradlew? .*(test|compile|assemble|check)|make (test|check)|bun test|ctest)\b`)
 	shipCmd   = regexp.MustCompile(`\bgit push\b|\bgh pr (create|merge)\b`)
 )
 
@@ -66,7 +66,7 @@ func stageOf(e *Event) (string, string) {
 		return "commit", ""
 	case "run":
 		if e.Code != nil && *e.Code != 0 {
-			if e.Act == "ship" {
+			if e.Act == "ship" || e.Act == "commit" {
 				return "", ""
 			}
 			return e.Act, "失败 " + clip(e.Cmd, 72)

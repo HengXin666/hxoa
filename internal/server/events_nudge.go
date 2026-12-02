@@ -97,7 +97,7 @@ func (l *EventLog) execPlaces(base Event, home string, o obsCtx) []Event {
 				continue
 			}
 			for _, a := range w[1:] {
-				if !strings.HasPrefix(a, "-") && strings.ContainsAny(a, "/.") {
+				if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, redirMark) && strings.ContainsAny(a, "/.") {
 					places = append(places, resolveShell(execDir, dir, a))
 				}
 			}

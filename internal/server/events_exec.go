@@ -31,16 +31,21 @@ func shellSegments(s string) [][]string {
 	var segs [][]string
 	var words []string
 	var cur strings.Builder
-	inWord := false
+	inWord, redir := false, false
 	flushWord := func() {
 		if inWord {
-			words = append(words, cur.String())
+			w := cur.String()
+			if redir {
+				w, redir = redirMark+w, false
+			}
+			words = append(words, w)
 			cur.Reset()
 			inWord = false
 		}
 	}
 	flushSeg := func() {
 		flushWord()
+		redir = false
 		if len(words) > 0 {
 			segs = append(segs, words)
 			words = nil
@@ -78,7 +83,10 @@ func shellSegments(s string) [][]string {
 			i++
 		case ch == ' ' || ch == '\t' || ch == '\r':
 			flushWord()
-		case ch == '<' || ch == '>':
+		case ch == '>':
+			flushWord()
+			redir = true
+		case ch == '<':
 			flushWord()
 		default:
 			cur.WriteByte(ch)
