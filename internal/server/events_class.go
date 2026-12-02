@@ -122,7 +122,8 @@ func (l *layout) classify(real string, repo RepoRef) Class {
 		}
 		return Class{Kind: "agents_md", Layer: "sub"}
 	}
-	for _, mark := range []string{"/.agents/skills/", "/.codex/skills/"} {
+	// .agents/pstack/skills holds the pstack skills HX-Home keeps out of the skill list; reading one is still using it.
+	for _, mark := range []string{"/.agents/skills/", "/.codex/skills/", "/.agents/pstack/skills/"} {
 		i := strings.Index(p, mark)
 		if i < 0 {
 			continue

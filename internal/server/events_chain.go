@@ -18,16 +18,21 @@ const SessionGap = 30 * time.Minute
 
 // Session is one token's run of events without a gap over SessionGap.
 type Session struct {
-	ID         string         `json:"id"` // <token id>-<unix seconds of the first event>
-	Tok        string         `json:"tok"`
-	Label      string         `json:"label"`
-	Start      time.Time      `json:"start"`
-	End        time.Time      `json:"end"`
-	Workspaces []string       `json:"workspaces"`
-	Counts     map[string]int `json:"counts"` // per op
-	Chains     []Chain        `json:"chains"`
-	Verdict    string         `json:"verdict"` // ok, missed, no_agents, read_only
-	Events     []Event        `json:"events,omitempty"`
+	ID         string            `json:"id"` // <token id>-<unix seconds of the first event>
+	Tok        string            `json:"tok"`
+	Label      string            `json:"label"`
+	Start      time.Time         `json:"start"`
+	End        time.Time         `json:"end"`
+	Workspaces []string          `json:"workspaces"`
+	Counts     map[string]int    `json:"counts"` // per op
+	Chains     []Chain           `json:"chains"`
+	Verdict    string            `json:"verdict"` // ok, missed, no_agents, read_only
+	Repos      []string          `json:"repos"`
+	Cells      map[string]string `json:"cells"`
+	Skills     []SkillUse        `json:"skills"`
+	Ckpts      []CkptAt          `json:"ckpts"`
+	Verified   string            `json:"verified,omitempty"`
+	Events     []Event           `json:"events,omitempty"`
 }
 
 // Chain is the check for one repo a session wrote to.
@@ -109,6 +114,11 @@ func newSession(evs []Event) Session {
 	}
 	s.Chains = Chains(evs)
 	s.Verdict = verdict(evs, s.Chains)
+	s.Repos = reposOf(evs)
+	s.Cells = Coverage(evs, s.Chains)
+	s.Skills = SkillsOf(evs)
+	s.Ckpts = ckptsOf(evs)
+	s.Verified = Verified(evs)
 	return s
 }
 

@@ -80,6 +80,8 @@
 
 AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间隔超过 30 分钟分成两个会话。会话里每个仓库的第一次写入, 它的 `need` 里每一项要在这次写入之前被 `read` 或 `exec` 读过 (`via: login` 记为送达), 否则记为 missed。会话结论: 一次 AGENTS.md 都没读为 `no_agents`, 有仓库缺层为 `missed`, 没写入为 `read_only`, 否则 `ok`。本机面板 `GET /api/observe?since=<Go duration, 默认 168h>[&session=<id>]` 返回 `{dir, sessions}`, 会话 id 是 `<令牌 id>-<首个事件的 unix 秒>`, 带 session 时附上事件。
 
+每个会话还带: `repos` (写入或提交过的仓库, `area/name`), `cells` (覆盖矩阵的一行: `home` `area` `repo` `sub` 各为 read / delivered / missed / none, `rules` 在第一次写入前读为 read, 之后才读为 late, 有写入没读为 missed), `skills` (打开过的 skill, 每个带首次读的文件和 `order`: SKILL.md 最先读为 ok, 引用文件先于它为 late, 没读 SKILL.md 为 none), `ckpts` (检查点和时间), `verified` (只记录不拦截的规则: 最后一次写入之后有 phase 含 verify 或 验证 的检查点为 ok, verify 之后又写过为 stale, 有写入没有 verify 为 none, 没写入时省略)。`.agents/pstack/skills/<名>/` 下的文件也按 skill 记。
+
 ## 面板 API (只在 127.0.0.1:7071)
 
 `GET /api/state`, `GET /api/ops`, `POST/PATCH/DELETE /api/workspaces[/{id}]`,
