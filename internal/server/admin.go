@@ -18,7 +18,8 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	s.apiRoutes(mux)
 	s.adminTokenRoutes(mux)
-	s.updateRoutes(mux) // panel only: never reachable through /v1/admin/*
+	s.updateRoutes(mux)  // panel only: never reachable through /v1/admin/*
+	s.observeRoutes(mux) // panel only
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)
 	return s.guard(mux)
