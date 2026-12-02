@@ -89,6 +89,7 @@ type EventLog struct {
 
 	mu    sync.Mutex
 	hello map[string]time.Time // token id -> last connect, to spot the AGENTS.md read login does
+	chain chainNudge
 
 	day string
 	f   *os.File

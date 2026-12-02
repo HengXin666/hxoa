@@ -78,12 +78,12 @@ func (s *Server) observe(c *reqCtx, op string, r *http.Request, paths []string) 
 				via = "login"
 			}
 		}
-		l.Add(func() []Event { return l.fileEvents(base, home, "read", "", via, []string{rel}) })
+		l.addNudged(c.tok.ID, s.collab.push, func() []Event { return l.fileEvents(base, home, "read", "", via, []string{rel}) }, nil)
 	case writeOps[op]:
-		l.Add(func() []Event { return l.fileEvents(base, home, "write", op, "", paths) })
+		l.addNudged(c.tok.ID, s.collab.push, func() []Event { return l.fileEvents(base, home, "write", op, "", paths) }, nil)
 	case op == "exec" && c.obs != nil:
 		o := *c.obs
-		l.Add(func() []Event { return l.execEvents(base, home, o) })
+		l.addNudged(c.tok.ID, s.collab.push, func() []Event { return l.execEvents(base, home, o) }, func() []Event { return l.execPlaces(base, home, o) })
 	}
 }
 
