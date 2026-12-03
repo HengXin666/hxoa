@@ -64,7 +64,7 @@ func (s *Server) promptState() map[string]any {
 	return map[string]any{"ok": true, "sections": secs, "vars": promptVars, "store": store}
 }
 
-// promptPreviews composes the four combinations from sample values.
+// promptPreviews composes the combinations from sample values.
 func (s *Server) promptPreviews(t map[string]string) []promptPreview {
 	cur := s.promptTemplates()
 	for k, v := range t {
@@ -79,15 +79,17 @@ func (s *Server) promptPreviews(t map[string]string) []promptPreview {
 	}
 	out := []promptPreview{}
 	for _, c := range []struct {
-		key, label     string
-		home, parallel bool
+		key, label             string
+		home, pstack, parallel bool
 	}{
-		{"solo", "单独", false, false},
-		{"solo-parallel", "单独 + 并行", false, true},
-		{"home", "home", true, false},
-		{"home-parallel", "home + 并行", true, true},
+		{"solo", "单独", false, false, false},
+		{"solo-parallel", "单独 + 并行", false, false, true},
+		{"home", "home", true, false, false},
+		{"home-parallel", "home + 并行", true, false, true},
+		{"home-pstack", "home + pstack", true, true, false},
+		{"home-pstack-parallel", "home + pstack + 并行", true, true, true},
 	} {
-		out = append(out, promptPreview{c.key, c.label, composePrompt(cur, vars, c.home, c.parallel)})
+		out = append(out, promptPreview{c.key, c.label, composePrompt(cur, vars, c.home, c.pstack, c.parallel)})
 	}
 	return out
 }

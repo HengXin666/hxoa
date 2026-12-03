@@ -112,7 +112,8 @@ func TestPromptSaveDataDir(t *testing.T) {
 	if err := s.savePromptTemplates(map[string]string{"nope": "x"}); err == nil {
 		t.Fatal("unknown section saved")
 	}
-	if pv := s.promptPreviews(map[string]string{"parallel": "并行 {{worker_branch}}"}); len(pv) != 4 || !strings.HasSuffix(pv[3].Text, "并行 hxoa/hark") || strings.Contains(pv[2].Text, "并行") {
+	if pv := s.promptPreviews(map[string]string{"parallel": "并行 {{worker_branch}}"}); len(pv) != 6 || !strings.HasSuffix(pv[3].Text, "并行 hxoa/hark") || strings.Contains(pv[2].Text, "并行") ||
+		!strings.Contains(pv[4].Text, "hxoa ckpt mode") || strings.Contains(pv[3].Text, "hxoa ckpt mode") || !strings.HasSuffix(pv[5].Text, "并行 hxoa/hark") {
 		t.Fatalf("previews: %+v", pv)
 	}
 }
@@ -136,5 +137,17 @@ func TestPromptSaveSourceDir(t *testing.T) {
 	st := s.promptState()
 	if st["store"].(map[string]any)["mode"] != "source" || st["store"].(map[string]any)["dirty"] == nil {
 		t.Fatalf("%+v", st["store"])
+	}
+}
+
+func TestPstackPrompt(t *testing.T) {
+	s, ws, tok := pstackWS(t, true)
+	if p := s.Prompt(ws, tok); !strings.Contains(p, "hxoad 设为「强制」") || !strings.Contains(p, "hxoa ckpt mode") {
+		t.Fatalf("enforce prompt lacks the pstack section:\n%s", p)
+	}
+	s.Store.SetTokenPstack(tok.ID, PstackOff)
+	t2, w2 := s.Store.TokenByID(tok.ID)
+	if got, want := s.Prompt(w2, t2), legacyPrompt(s, w2, t2); got != want {
+		t.Fatalf("off prompt changed:\n%s", got)
 	}
 }

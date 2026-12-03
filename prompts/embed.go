@@ -3,7 +3,7 @@ package prompts
 
 import "embed"
 
-// FS holds base.md, standalone.md, home.md and parallel.md.
+// FS holds base.md, standalone.md, home.md, pstack.md and parallel.md.
 //
 //go:embed *.md
 var FS embed.FS
