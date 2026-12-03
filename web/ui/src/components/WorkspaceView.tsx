@@ -13,6 +13,7 @@ import { Tip } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectAction } from "@/components/ui/select";
 import OpsTable from "@/components/OpsCard";
+import HomeLibConnections from "@/components/HomeLibConnections";
 
 export default function WorkspaceView({
   ws,
@@ -111,41 +112,7 @@ export default function WorkspaceView({
   );
 }
 
-// Link is one project connection that reaches a home library through a paired token.
-type Link = { ws: WS; tok: TokenView };
-
-// groupHomeTokens splits a home library's connections into its own and those
-// each paired project brings, so a shared auto token shows every source.
-function groupHomeTokens(ws: WS, all: WS[]) {
-  const from = new Map<string, Link[]>();
-  for (const w of all) {
-    if (w.id === ws.id) continue;
-    for (const o of w.tokens) if (o.home) from.set(o.home, [...(from.get(o.home) ?? []), { ws: w, tok: o }]);
-  }
-  const own = ws.tokens.filter((t) => !from.has(t.id) && !t.auto);
-  const orphan = ws.tokens.filter((t) => !from.has(t.id) && t.auto);
-  const groups: { ws: WS; tokens: TokenView[] }[] = [];
-  for (const t of ws.tokens) {
-    const first = from.get(t.id)?.[0];
-    if (!first) continue;
-    let g = groups.find((x) => x.ws.id === first.ws.id);
-    if (!g) groups.push((g = { ws: first.ws, tokens: [] }));
-    g.tokens.push(t);
-  }
-  return { own, orphan, groups, from };
-}
-
-function GroupHead({ title, hint }: { title: string; hint?: string }) {
-  return (
-    <div className="bg-muted/40 flex items-center gap-2 px-4 py-2 text-xs font-medium">
-      {title}
-      {hint && <span className="text-muted-foreground font-normal">{hint}</span>}
-    </div>
-  );
-}
-
 function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPrompt: (label: string, text: string) => void }) {
-  const lib = ws.home_lib ? groupHomeTokens(ws, all) : undefined;
   const homeWs = ws.home ? all.find((w) => w.id === ws.home) : undefined;
   const homeLabel = (t: TokenView) => homeWs?.tokens.find((h) => h.id === t.home)?.label;
   const [label, setLabel] = React.useState("");
@@ -158,63 +125,46 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
       onPrompt(l, r.prompt);
     });
   }
+  const form = (
+    <form
+      className="flex gap-2 px-4 py-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        addToken();
+      }}
+    >
+      <Input placeholder="新身份的名字, 如 hark / claude-local" value={label} onChange={(e) => setLabel(e.target.value)} className="max-w-80" />
+      <Button type="submit" disabled={!label.trim()}>
+        <Plus />
+        新建连接
+      </Button>
+    </form>
+  );
+  const intro = <p className="text-muted-foreground text-sm">每个连接是一个身份 (一个 AI 或一台机器), 有自己的令牌。删掉它, 那个身份立刻断开。</p>;
+  if (ws.home_lib)
+    return (
+      <div className="grid gap-4">
+        {intro}
+        <HomeLibConnections ws={ws} all={all} run={run} onPrompt={onPrompt}>
+          {form}
+        </HomeLibConnections>
+      </div>
+    );
   return (
     <div className="grid gap-4">
-      <p className="text-muted-foreground text-sm">每个连接是一个身份 (一个 AI 或一台机器), 有自己的令牌。删掉它, 那个身份立刻断开。</p>
+      {intro}
       <div className="bg-card divide-y rounded-xl border">
         {ws.tokens.length === 0 && <p className="text-muted-foreground px-4 py-6 text-center text-sm">还没有连接。在下面给 AI 起个名字, 新建一个。</p>}
-        {!lib && ws.tokens.map((t) => <TokenRow key={t.id} t={t} run={run} onPrompt={onPrompt} home={homeWs && t.home ? `${homeWs.name} 里的 ${homeLabel(t) ?? "?"}` : undefined} />)}
-        {lib && (
-          <>
-            <GroupHead title="home 库自己的连接" hint={lib.own.length ? "直接用这个 home 库的令牌登录" : "没有"} />
-            {lib.own.map((t) => (
-              <TokenRow key={t.id} t={t} run={run} onPrompt={onPrompt} />
-            ))}
-            {lib.groups.map((g) => (
-              <React.Fragment key={g.ws.id}>
-                <GroupHead title={`来自项目 ${g.ws.name}`} hint="项目里的连接在这里自动配的同名连接" />
-                {g.tokens.map((t) => (
-                  <TokenRow key={t.id} t={t} run={run} onPrompt={onPrompt} from={lib.from.get(t.id)} />
-                ))}
-              </React.Fragment>
-            ))}
-            {lib.orphan.length > 0 && <GroupHead title="已无项目使用" hint="关联取消后留下的自动连接" />}
-            {lib.orphan.map((t) => (
-              <TokenRow key={t.id} t={t} run={run} onPrompt={onPrompt} />
-            ))}
-          </>
-        )}
-        <form
-          className="flex gap-2 px-4 py-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            addToken();
-          }}
-        >
-          <Input placeholder="新身份的名字, 如 hark / claude-local" value={label} onChange={(e) => setLabel(e.target.value)} className="max-w-80" />
-          <Button type="submit" disabled={!label.trim()}>
-            <Plus />
-            新建连接
-          </Button>
-        </form>
+        {ws.tokens.map((t) => (
+          <TokenRow key={t.id} t={t} run={run} onPrompt={onPrompt} home={homeWs && t.home ? `${homeWs.name} 里的 ${homeLabel(t) ?? "?"}` : undefined} />
+        ))}
+        {form}
       </div>
     </div>
   );
 }
 
-function TokenRow({
-  t,
-  run,
-  onPrompt,
-  from,
-  home,
-}: {
-  t: TokenView;
-  run: Run;
-  onPrompt: (label: string, text: string) => void;
-  from?: Link[];
-  home?: string;
-}) {
+function TokenRow({ t, run, onPrompt, home }: { t: TokenView; run: Run; onPrompt: (label: string, text: string) => void; home?: string }) {
   const confirm = useConfirm();
   const k = t.worker;
   const canMerge = !!k?.exists && (Number(k.ahead || 0) > 0 || (k.dirty ?? []).length > 0);
@@ -232,15 +182,8 @@ function TokenRow({
             {t.ops} 次操作
           </span>
         </div>
-        {(from?.length || home) && (
+        {home && (
           <div className="mt-1 flex flex-wrap gap-1 pl-4">
-            {from?.map((l) => (
-              <Badge key={l.tok.id} variant="outline" title={`${l.ws.path} 的连接 ${l.tok.label} 经它读写这个 home 库`}>
-                <BookOpen />
-                {l.ws.name} / {l.tok.label}
-              </Badge>
-            ))}
-            {from && from.length > 1 && <Badge variant="secondary" title="多个项目的连接共用这一个令牌, 观测里分不开它们">共用</Badge>}
             {home && (
               <Badge variant="outline" title="这个连接读写 home 库时用的同名连接">
                 <BookOpen />
