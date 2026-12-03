@@ -27,6 +27,9 @@ func (s *Server) observeRoutes(mux *http.ServeMux) {
 				ss.Events = nil
 			}
 			ss.Active = time.Since(ss.End) < s.Store.OnlineFor
+			if t, w := s.Store.TokenByID(ss.Tok); t != nil && w != nil {
+				ss.Pstack = s.pstackLevel(w, t)
+			}
 			out = append(out, ss)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "dir": s.Events.Dir(), "sessions": out, "baseline": s.Store.Baseline()})

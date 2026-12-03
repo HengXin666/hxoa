@@ -1,0 +1,220 @@
+package server
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Tests run git in temp repos; a GIT_DIR left by a git hook or rebase --exec
+// would point them at the real repository.
+func TestMain(m *testing.M) {
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"} {
+		os.Unsetenv(k)
+	}
+	os.Exit(m.Run())
+}
+
+func TestPstackResolve(t *testing.T) {
+	cases := []struct {
+		tok, ws PstackLevel
+		home    bool
+		want    PstackLevel
+	}{
+		{"", "", false, PstackOff},
+		{"", "", true, PstackEnforce},
+		{"", PstackHint, true, PstackHint},
+		{PstackOff, "", true, PstackOff},
+		{PstackEnforce, PstackOff, false, PstackEnforce},
+	}
+	for _, c := range cases {
+		if got := resolvePstack(c.tok, c.ws, c.home); got != c.want {
+			t.Errorf("resolve(%q, %q, %v) = %q, want %q", c.tok, c.ws, c.home, got, c.want)
+		}
+	}
+	if _, err := parsePstack("strict"); err == nil {
+		t.Fatal("bad level accepted")
+	}
+}
+
+// pstackWS is a git workspace linked to a home library; withPstack puts
+// .agents/pstack in the library.
+func pstackWS(t *testing.T, withPstack bool) (*Server, *Workspace, *Token) {
+	t.Helper()
+	s, root := remoteServer(t)
+	hp, pp := filepath.Join(root, "home"), filepath.Join(root, "proj")
+	os.MkdirAll(hp, 0o755)
+	os.MkdirAll(pp, 0o755)
+	if withPstack {
+		os.MkdirAll(filepath.Join(hp, ".agents", "pstack"), 0o755)
+	}
+	gitInit(t, pp)
+	home, _ := s.Store.AddWorkspaceKind("home", hp, false, true, true)
+	w, _ := s.Store.AddWorkspace("proj", pp, false, true)
+	if _, err := s.Store.UpdateWorkspace(w.ID, nil, nil, nil, &home.ID); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := s.Store.AddToken(w.ID, "hark")
+	return s, s.Store.Workspace(w.ID), tok
+}
+
+func TestPstackLevelFromHome(t *testing.T) {
+	s, ws, tok := pstackWS(t, true)
+	if got := s.pstackLevel(ws, tok); got != PstackEnforce {
+		t.Fatalf("home with pstack: %q", got)
+	}
+	s2, ws2, tok2 := pstackWS(t, false)
+	if got := s2.pstackLevel(ws2, tok2); got != PstackOff {
+		t.Fatalf("home without pstack: %q", got)
+	}
+	hint := PstackHint
+	ws3, _ := s.Store.PatchWorkspace(ws.ID, WorkspacePatch{Pstack: &hint})
+	if got := s.pstackLevel(ws3, tok); got != PstackHint {
+		t.Fatalf("workspace default: %q", got)
+	}
+	s.Store.SetTokenPstack(tok.ID, PstackOff)
+	t2, w2 := s.Store.TokenByID(tok.ID)
+	if got := s.pstackLevel(w2, t2); got != PstackOff {
+		t.Fatalf("connection override: %q", got)
+	}
+}
+
+func agentCall(t *testing.T, s *Server, tok *Token, path, body string) (int, string, []string) {
+	t.Helper()
+	method := "POST"
+	if body == "" {
+		method = "GET"
+	}
+	w, _ := adminDo(s, method, path, tok.Secret, body)
+	var notes []string
+	if h := w.Header().Get("X-Hxoa-Notice"); h != "" {
+		raw, _ := base64.StdEncoding.DecodeString(h)
+		json.Unmarshal(raw, &notes)
+	}
+	return w.Code, w.Body.String(), notes
+}
+
+func execBody(cmd string) string {
+	b, _ := json.Marshal(map[string]string{"cmd": cmd})
+	return string(b)
+}
+
+func TestPstackEnforce(t *testing.T) {
+	s, _, tok := pstackWS(t, true)
+	write := `{"path":"a.txt","content":"x","if_match":"new"}`
+	if code, body, _ := agentCall(t, s, tok, "/v1/write", write); code != 403 || !strings.Contains(body, "hxoa ckpt mode") {
+		t.Fatalf("write before mode: %d %s", code, body)
+	}
+	if code, body, _ := agentCall(t, s, tok, "/v1/exec", execBody("echo x > b.txt")); code != 403 {
+		t.Fatalf("shell write before mode: %d %s", code, body)
+	}
+	if code, body, _ := agentCall(t, s, tok, "/v1/exec", execBody("git status && cat AGENTS.md 2>/dev/null")); code != 200 {
+		t.Fatalf("read-only exec refused: %d %s", code, body)
+	}
+	agentCall(t, s, tok, "/v1/ckpt", `{"phase":"design","decision":"想想"}`)
+	if code, _, _ := agentCall(t, s, tok, "/v1/write", write); code != 403 {
+		t.Fatal("a non-mode checkpoint unlocked writes")
+	}
+	for i := 0; i < 2; i++ {
+		if code, body, _ := agentCall(t, s, tok, "/v1/ckpt", `{"phase":"mode","decision":"feature"}`); code != 200 {
+			t.Fatalf("ckpt: %d %s", code, body)
+		}
+	}
+	if code, body, _ := agentCall(t, s, tok, "/v1/write", write); code != 200 {
+		t.Fatalf("write after mode: %d %s", code, body)
+	}
+	for _, cmd := range []string{"git push origin main", "git push -u origin HEAD:refs/heads/main", "git push", "cd . && git push --force origin +x:master", "git checkout -q main && git push", "git switch main; git push origin HEAD"} {
+		if code, body, _ := agentCall(t, s, tok, "/v1/exec", execBody(cmd)); code != 403 || !strings.Contains(body, "gh pr create") {
+			t.Fatalf("%s: %d %s", cmd, code, body)
+		}
+	}
+	for _, cmd := range []string{"true || git push origin feat/x", "true || (git -c a=b checkout -q -b feat/y && git push -u origin HEAD)"} {
+		if code, body, _ := agentCall(t, s, tok, "/v1/exec", execBody(cmd)); code != 200 {
+			t.Fatalf("%s: feature push refused: %d %s", cmd, code, body)
+		}
+	}
+}
+
+func TestPstackHint(t *testing.T) {
+	s, ws, tok := pstackWS(t, true)
+	hint := PstackHint
+	s.Store.PatchWorkspace(ws.ID, WorkspacePatch{Pstack: &hint})
+	code, _, notes := agentCall(t, s, tok, "/v1/write", `{"path":"a.txt","content":"x","if_match":"new"}`)
+	if code != 200 || len(notes) != 1 || !strings.Contains(notes[0], "pstack 提示") {
+		t.Fatalf("hint: %d %q", code, notes)
+	}
+	if _, _, notes := agentCall(t, s, tok, "/v1/exec", execBody("echo y > a.txt")); len(notes) != 0 {
+		t.Fatalf("hint repeated in one task: %q", notes)
+	}
+}
+
+func TestPstackOff(t *testing.T) {
+	s, _, tok := pstackWS(t, false)
+	if code, body, _ := agentCall(t, s, tok, "/v1/write", `{"path":"a.txt","content":"x","if_match":"new"}`); code != 200 {
+		t.Fatalf("off: %d %s", code, body)
+	}
+	if code, _, _ := agentCall(t, s, tok, "/v1/exec", execBody("true || git push origin main")); code != 200 {
+		t.Fatal("off refused a push")
+	}
+}
+
+func TestPstackTaskCuts(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	var p pstackTasks
+	p.record("k", taskStep{at: t0, mode: true})
+	p.record("k", taskStep{at: t0.Add(time.Minute), write: true})
+	if !p.get("k", taskStep{at: t0.Add(2 * time.Minute), write: true}).mode {
+		t.Fatal("mode lost inside a task")
+	}
+	if p.get("k", taskStep{at: t0.Add(2 * time.Minute), start: true}).mode {
+		t.Fatal("entry read after a write kept the mode")
+	}
+	if p.get("k", taskStep{at: t0.Add(EpisodeGap + 2*time.Minute), write: true}).mode {
+		t.Fatal("idle gap kept the mode")
+	}
+}
+
+func gateFor(t *testing.T, dir, cmd, stdin string) string {
+	t.Helper()
+	x := newGateCtx(&reqCtx{root: dir}, gateReq{op: "exec", cmd: cmd, stdin: stdin}, time.Now())
+	x.task.mode = true
+	return rulePRIssue(x)
+}
+
+func TestPstackPRIssue(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "pr.md"), []byte("## Why\nCloses #6\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "bare.md"), []byte("## Why\n没有\n"), 0o644)
+	refuse := []string{
+		`gh pr create --title "feat: x" --body "做了 x"`,
+		`gh pr create --fill`,
+		`gh pr create -t x -F bare.md`,
+		`gh pr create -t x --body-file missing.md`,
+	}
+	for _, c := range refuse {
+		if gateFor(t, dir, c, "") == "" {
+			t.Errorf("allowed: %s", c)
+		}
+	}
+	allow := []string{
+		`gh pr create --title "feat: x" --body "Closes #6"`,
+		`gh pr create -t "feat: x (#6)" -b 改了`,
+		`gh pr create -t x --body "见 https://github.com/HengXin666/hxoa/issues/6"`,
+		`gh pr create -t x --body-file pr.md`,
+		`gh pr create -t x --body "$(cat pr.md)"`,
+		"gh pr create -t x --body-file - <<'EOF'\nCloses #6\nEOF",
+		`git push -u origin feat && gh pr create --title x --body=Refs\ \#6`,
+	}
+	for _, c := range allow {
+		if m := gateFor(t, dir, c, ""); m != "" {
+			t.Errorf("refused %s: %s", c, m)
+		}
+	}
+	if gateFor(t, dir, "gh pr create -t x --body-file -", "Closes #6") != "" {
+		t.Error("stdin body refused")
+	}
+}

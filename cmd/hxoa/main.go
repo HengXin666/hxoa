@@ -442,6 +442,12 @@ func printHello(h *proto.Hello) {
 	if h.Home != "" {
 		fmt.Printf("home 库 %s: 命令前加 -H 读写 (如 hxoa -H cat AGENTS.md), 先读它再动项目库\n", h.Home)
 	}
+	switch h.Pstack {
+	case "enforce":
+		fmt.Println("pstack 流程: 强制。每个任务先读 poteto-mode 的 SKILL.md, 记 hxoa ckpt mode <playbook> 后才能写; 不能直推主分支; PR 要引用 issue")
+	case "hint":
+		fmt.Println("pstack 流程: 提示。每个任务先读 poteto-mode 的 SKILL.md, 记 hxoa ckpt mode <playbook> 再动手; 没做到会在 \"# ...\" 里提示")
+	}
 	fmt.Println("首次使用先跑 hxoa guide 看规则 (写入前必须先读, 冲突重读再改)")
 	if h.Proto != proto.Version {
 		fmt.Printf("注意: 服务端协议 %d, 客户端 %d, 请更新\n", h.Proto, proto.Version)

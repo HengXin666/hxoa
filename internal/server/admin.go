@@ -79,19 +79,21 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		ws, ts := s.Store.Snapshot()
 		type tokView struct {
 			Token
-			Online bool          `json:"online"`
-			Worker *WorkerStatus `json:"worker,omitempty"`
+			Online      bool          `json:"online"`
+			Worker      *WorkerStatus `json:"worker,omitempty"`
+			PstackLevel PstackLevel   `json:"pstack_level"` // resolved
 		}
 		type wsView struct {
 			Workspace
-			Git    bool      `json:"git"`
-			Branch string    `json:"branch,omitempty"`
-			Online int       `json:"online"`
-			Tokens []tokView `json:"tokens"`
+			PstackDefault PstackLevel `json:"pstack_default"` // resolved
+			Git           bool        `json:"git"`
+			Branch        string      `json:"branch,omitempty"`
+			Online        int         `json:"online"`
+			Tokens        []tokView   `json:"tokens"`
 		}
 		out := []wsView{}
 		for _, w := range ws {
-			v := wsView{Workspace: w, Git: isGitRepo(w.Path), Tokens: []tokView{}}
+			v := wsView{Workspace: w, PstackDefault: s.pstackDefault(&w), Git: isGitRepo(w.Path), Tokens: []tokView{}}
 			if v.Git {
 				v.Branch = w.Branch()
 			}
@@ -99,7 +101,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 				if t.Workspace != w.ID {
 					continue
 				}
-				tv := tokView{Token: t, Online: s.Store.Online(&t)}
+				tv := tokView{Token: t, Online: s.Store.Online(&t), PstackLevel: s.pstackLevel(&w, &t)}
 				if w.Workers {
 					st := workerStatus(&w, &t)
 					tv.Worker = &st
@@ -146,9 +148,19 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Exec    *bool   `json:"exec"`
 			Home    *string `json:"home"`     // "" unpairs
 			HomeLib *bool   `json:"home_lib"` // register / unregister as a home library
+			Pstack  *string `json:"pstack"`   // "" is automatic
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		ws, err := s.Store.PatchWorkspace(r.PathValue("id"), WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Home: in.Home, HomeLib: in.HomeLib})
+		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Home: in.Home, HomeLib: in.HomeLib}
+		if in.Pstack != nil {
+			l, err := parsePstack(*in.Pstack)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			p.Pstack = &l
+		}
+		ws, err := s.Store.PatchWorkspace(r.PathValue("id"), p)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -163,10 +175,20 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/workspaces/{id}/tokens", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Label string `json:"label"`
+			Label  string `json:"label"`
+			Pstack string `json:"pstack"` // "" inherits the workspace
 		}
 		json.NewDecoder(r.Body).Decode(&in)
+		lvl, err := parsePstack(in.Pstack)
+		if err != nil {
+			fail(w, err)
+			return
+		}
 		t, err := s.Store.AddToken(r.PathValue("id"), strings.TrimSpace(in.Label))
+		if err == nil && lvl != PstackInherit {
+			err = s.Store.SetTokenPstack(t.ID, lvl)
+			t.Pstack = lvl
+		}
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -182,6 +204,22 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "prompt": s.Prompt(ws, t)})
+	})
+
+	mux.HandleFunc("PATCH /api/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Pstack string `json:"pstack"` // "" inherits the workspace
+		}
+		json.NewDecoder(r.Body).Decode(&in)
+		lvl, err := parsePstack(in.Pstack)
+		if err == nil {
+			err = s.Store.SetTokenPstack(r.PathValue("id"), lvl)
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("DELETE /api/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
