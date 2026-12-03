@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,5 +151,51 @@ func TestPstackPrompt(t *testing.T) {
 	t2, w2 := s.Store.TokenByID(tok.ID)
 	if got, want := s.Prompt(w2, t2), legacyPrompt(s, w2, t2); got != want {
 		t.Fatalf("off prompt changed:\n%s", got)
+	}
+}
+
+// A home-side token paired to a project session stands for it: the home
+// library page copies that session's full prompt; the library's own
+// connections keep the home-only one.
+func TestHomeSidePromptIsSessions(t *testing.T) {
+	s, ws, tok := pstackWS(t, true)
+	yes := true
+	if _, err := s.Store.PatchWorkspace(ws.ID, WorkspacePatch{Workers: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	ht, home, err := s.Store.HomeToken(tok)
+	if err != nil || ht == nil {
+		t.Fatal(ht, err)
+	}
+	own, _ := s.Store.AddToken(home.ID, "direct")
+	s.Auth, _ = NewAuth(t.TempDir(), AuthNone, "", true)
+	h := s.AdminHandler(os.DirFS(t.TempDir()))
+	get := func(path string) string {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		var out struct{ Prompt string }
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return out.Prompt
+	}
+	w := s.Store.Workspace(ws.ID)
+	for _, c := range []struct {
+		path string
+		want string
+	}{
+		{"/api/tokens/" + ht.ID + "/prompt", s.Prompt(w, tok)},
+		{"/api/tokens/" + own.ID + "/prompt", s.Prompt(home, own)},
+	} {
+		if got := get(c.path); got != c.want {
+			t.Fatalf("%s:\ngot:\n%s\nwant:\n%s", c.path, got, c.want)
+		}
+	}
+	p := get("/api/tokens/" + ht.ID + "/prompt")
+	for _, k := range []string{tok.Secret, "home 库 home", "hxoa ckpt mode", "自己的 git 分支"} {
+		if !strings.Contains(p, k) {
+			t.Fatalf("home-side prompt lacks %q:\n%s", k, p)
+		}
+	}
+	if strings.Contains(p, ht.Secret) {
+		t.Fatal("home-side prompt hands out the internal paired secret")
 	}
 }
