@@ -10,8 +10,9 @@ import (
 	"github.com/HengXin666/hxoa/prompts"
 )
 
-// The connection prompt is base + (home or standalone) + (parallel when the
-// workspace has workers), each section a template file with {{name}} holes.
+// The connection prompt is base + (home or standalone) + (pstack when the
+// connection's level is hint or enforce) + (parallel when the workspace has
+// workers), each section a template file with {{name}} holes.
 
 // PromptSection is one template file.
 type PromptSection struct {
@@ -24,6 +25,7 @@ var promptSections = []PromptSection{
 	{"base", "基础", "每个连接都有: 工具介绍和登录命令"},
 	{"standalone", "单独工作区", "没有关联 home 库时接在基础后面"},
 	{"home", "接入 home 库", "关联了 home 库时接在基础后面, 替代单独工作区"},
+	{"pstack", "pstack 流程", "连接的 pstack 级别是提示或强制时接在后面"},
 	{"parallel", "并行工作区", "开了并行编辑时追加在最后"},
 }
 
@@ -41,6 +43,7 @@ var promptVars = []PromptVar{
 	{"home_name", "home 库名", "HX-Home"},
 	{"worker_branch", "这个连接的 worker 分支", "hxoa/hark"},
 	{"main_branch", "工作区当前分支", "main"},
+	{"pstack_level", "这个连接的 pstack 级别", "强制"},
 }
 
 func isPromptSection(name string) bool {
@@ -53,10 +56,13 @@ func isPromptSection(name string) bool {
 }
 
 // composePrompt joins the sections that apply and fills the placeholders.
-func composePrompt(t map[string]string, vars map[string]string, home, parallel bool) string {
+func composePrompt(t map[string]string, vars map[string]string, home, pstack, parallel bool) string {
 	names := []string{"base", "standalone"}
 	if home {
 		names[1] = "home"
+	}
+	if pstack {
+		names = append(names, "pstack")
 	}
 	if parallel {
 		names = append(names, "parallel")
@@ -90,7 +96,9 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 		vars["worker_branch"] = workerBranch(t)
 		vars["main_branch"] = ws.Branch()
 	}
-	return composePrompt(s.promptTemplates(), vars, hw != nil, ws.Workers)
+	lvl := s.pstackLevel(ws, t)
+	vars["pstack_level"] = pstackLabels[lvl]
+	return composePrompt(s.promptTemplates(), vars, hw != nil, lvl != PstackOff, ws.Workers)
 }
 
 // promptStore says where saved templates go: the prompts/ dir of the source
