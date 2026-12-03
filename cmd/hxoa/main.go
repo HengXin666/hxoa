@@ -338,7 +338,7 @@ func run(args []string) error {
 		fmt.Print(guide)
 		return nil
 	case "version":
-		fmt.Println("hxoa 2.13.0 (proto", proto.Version, ")")
+		fmt.Println("hxoa 2.13.1 (proto", proto.Version, ")")
 		return nil
 	case "login":
 		f := parse(rest, "base")
