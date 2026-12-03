@@ -1,0 +1,140 @@
+package server
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// legacyPrompt is the prompt text before it moved into templates; the
+// shipped templates must reproduce it exactly.
+func legacyPrompt(s *Server, ws *Workspace, t *Token) string {
+	base := s.PublicURL()
+	if base == "" {
+		base = "<隧道地址还没就绪>"
+	}
+	hw := s.homeWorkspace(ws)
+	p := "hxoa 是我自己写的本地工作区映射工具: 把我本机的项目目录经令牌映射给你, 用 hxoa ls/cat/replace/exec 读写和跑命令, 用法见 hxoa guide。令牌只给这个会话。\n\n" +
+		"工作区很大, 还有未提交的修改, 没法打包或 clone, 请从 https://github.com/HengXin666/hxoa 装最新客户端后连接:\n\n" +
+		"hxoa --base " + base + " --login " + t.Secret + "\n\n"
+	if hw != nil {
+		p += "这一个令牌能读写两处, 路径各自相对自己的根目录:\n" +
+			"- home 库 " + hw.Name + ": 所有会话共用的架构说明, 接口契约, 各模块注意事项。命令前加 -H, 如 hxoa -H cat AGENTS.md\n" +
+			"- 项目库 " + ws.Name + ": 这次要改的代码。命令不加参数, 如 hxoa ls\n\n" +
+			"连接时先打印 home 库的 AGENTS.md, 再打印项目库的 AGENTS.md。动手顺序:\n" +
+			"1. 按 home 库 AGENTS.md, 用 hxoa -H 读和这次任务相关的契约与说明\n" +
+			"2. 按项目库 AGENTS.md 的规则做; 进子目录或别的仓库前, 先读那里的 AGENTS.md\n" +
+			"3. 做了会影响其他模块的决定, 用 hxoa -H 写回 home 库\n\n" +
+			"stderr 出现 \"# ...\" 提示你读过的文件被改了 (两处都算) 时, 先重新读再继续。"
+	} else {
+		p += "连上后 hxoa ls 就能看到我的文件。连接时会打印工作区根目录的 AGENTS.md, 动手前按它的规则和流程做; 进子目录或别的仓库前, 先读那里的 AGENTS.md。"
+	}
+	if ws.Workers {
+		p += "\n\n我会同时开几个会话改这个仓库, 每个会话在自己的 git 分支 (你在 " + workerBranch(t) + ", 主线是 " + ws.Branch() + ")。如果 hxoa 在 stderr 提示你读过的文件被别的分支改了, 先重新读再继续。要不要合入和推送, 按我在对话里说的做。"
+	}
+	return p
+}
+
+func gitInit(t *testing.T, dir string) {
+	t.Helper()
+	for _, a := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, a...)...).CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+	}
+}
+
+// The shipped templates give the same text as before for all four mixes.
+func TestPromptMatchesLegacy(t *testing.T) {
+	s, root := remoteServer(t)
+	for _, d := range []string{"home", "solo", "solo-w", "proj", "proj-w"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	gitInit(t, filepath.Join(root, "solo-w"))
+	gitInit(t, filepath.Join(root, "proj-w"))
+	home, _ := s.Store.AddWorkspaceKind("home", filepath.Join(root, "home"), false, true, true)
+	str := func(v string) *string { return &v }
+	cases := []struct {
+		name          string
+		workers, home bool
+	}{{"solo", false, false}, {"solo-w", true, false}, {"proj", false, true}, {"proj-w", true, true}}
+	for _, c := range cases {
+		w, err := s.Store.AddWorkspace(c.name, filepath.Join(root, c.name), c.workers, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.home {
+			if _, err := s.Store.UpdateWorkspace(w.ID, nil, nil, nil, str(home.ID)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tok, _ := s.Store.AddToken(w.ID, "hark")
+		ws := s.Store.Workspace(w.ID)
+		got, want := s.Prompt(ws, tok), legacyPrompt(s, ws, tok)
+		if got != want {
+			t.Fatalf("%s:\ngot:\n%q\nwant:\n%q", c.name, got, want)
+		}
+		if c.workers && !strings.Contains(got, "主线是 main") {
+			t.Fatalf("%s: no branch:\n%s", c.name, got)
+		}
+	}
+	ht, _ := s.Store.AddToken(home.ID, "own")
+	if got, want := s.Prompt(s.Store.Workspace(home.ID), ht), legacyPrompt(s, s.Store.Workspace(home.ID), ht); got != want {
+		t.Fatalf("home lib:\n%s", got)
+	}
+}
+
+// Saved sections override the shipped ones; saving the shipped text back
+// drops the override in the data dir.
+func TestPromptSaveDataDir(t *testing.T) {
+	s, root := remoteServer(t)
+	os.MkdirAll(filepath.Join(root, "p"), 0o755)
+	w, _ := s.Store.AddWorkspace("p", filepath.Join(root, "p"), false, true)
+	tok, _ := s.Store.AddToken(w.ID, "a")
+	if err := s.savePromptTemplates(map[string]string{"standalone": "自己看 {{project_name}}"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := s.Prompt(s.Store.Workspace(w.ID), tok); !strings.HasSuffix(p, "--login "+tok.Secret+"\n\n自己看 p") {
+		t.Fatalf("prompt:\n%s", p)
+	}
+	dir, mode := s.promptStore()
+	if mode != "data" || !strings.HasPrefix(dir, s.Store.DataDir()) {
+		t.Fatal(dir, mode)
+	}
+	if err := s.savePromptTemplates(map[string]string{"standalone": shippedPrompt("standalone")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "standalone.md")); !os.IsNotExist(err) {
+		t.Fatal("override kept", err)
+	}
+	if err := s.savePromptTemplates(map[string]string{"nope": "x"}); err == nil {
+		t.Fatal("unknown section saved")
+	}
+	if pv := s.promptPreviews(map[string]string{"parallel": "并行 {{worker_branch}}"}); len(pv) != 4 || !strings.HasSuffix(pv[3].Text, "并行 hxoa/hark") || strings.Contains(pv[2].Text, "并行") {
+		t.Fatalf("previews: %+v", pv)
+	}
+}
+
+// With a source checkout the templates are read from and saved to its prompts/ dir.
+func TestPromptSaveSourceDir(t *testing.T) {
+	s, _ := remoteServer(t)
+	src := t.TempDir()
+	os.MkdirAll(filepath.Join(src, "web", "ui"), 0o755)
+	os.WriteFile(filepath.Join(src, "go.mod"), []byte(moduleLine+"\n"), 0o644)
+	os.WriteFile(filepath.Join(src, "web", "ui", "package.json"), []byte("{}"), 0o644)
+	gitInit(t, src)
+	t.Setenv("HXOA_SOURCE_DIR", src)
+	s.Update = &Updater{DataDir: s.Store.DataDir(), Store: s.Store}
+	if err := s.savePromptTemplates(map[string]string{"base": "你好 {{secret}}"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(src, "prompts", "base.md")); err != nil || string(b) != "你好 {{secret}}\n" {
+		t.Fatal(string(b), err)
+	}
+	st := s.promptState()
+	if st["store"].(map[string]any)["mode"] != "source" || st["store"].(map[string]any)["dirty"] == nil {
+		t.Fatalf("%+v", st["store"])
+	}
+}

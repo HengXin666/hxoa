@@ -9,6 +9,7 @@
     "check": "tsc -b --pretty false"
   },
   "dependencies": {
+    "@hx/ui": "https://github.com/HengXin666/HX-UI/releases/download/v2.15.0/hx-ui-2.15.0.tgz",
     "@radix-ui/react-alert-dialog": "^1.1.15",
     "@radix-ui/react-checkbox": "^1.4.1",
     "@radix-ui/react-dialog": "^1.1.15",

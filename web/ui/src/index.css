@@ -1,4 +1,8 @@
 @import "tailwindcss";
+@import "@hx/ui/tailwind.css";
+/* Generate classes only for the HX-UI components the panel imports */
+@source not "../node_modules/@hx/ui/dist";
+@source "../node_modules/@hx/ui/dist/components/ui/{alert,badge,button,card,copy-field,item,skeleton,tabs,textarea,tree}.js";
 
 @custom-variant dark (&:is(.dark *));
 

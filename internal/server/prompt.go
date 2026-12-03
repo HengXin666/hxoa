@@ -1,0 +1,154 @@
+package server
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/HengXin666/hxoa/prompts"
+)
+
+// The connection prompt is base + (home or standalone) + (parallel when the
+// workspace has workers), each section a template file with {{name}} holes.
+
+// PromptSection is one template file.
+type PromptSection struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+	Hint  string `json:"hint"`
+}
+
+var promptSections = []PromptSection{
+	{"base", "基础", "每个连接都有: 工具介绍和登录命令"},
+	{"standalone", "单独工作区", "没有关联 home 库时接在基础后面"},
+	{"home", "接入 home 库", "关联了 home 库时接在基础后面, 替代单独工作区"},
+	{"parallel", "并行工作区", "开了并行编辑时追加在最后"},
+}
+
+// PromptVar is one placeholder the templates may use.
+type PromptVar struct {
+	Key    string `json:"key"`
+	Desc   string `json:"desc"`
+	Sample string `json:"sample"`
+}
+
+var promptVars = []PromptVar{
+	{"public_url", "公网地址", "https://hxoa.example.com"},
+	{"secret", "连接令牌", "hx_0123456789abcdef"},
+	{"project_name", "工作区名", "my-project"},
+	{"home_name", "home 库名", "HX-Home"},
+	{"worker_branch", "这个连接的 worker 分支", "hxoa/hark"},
+	{"main_branch", "工作区当前分支", "main"},
+}
+
+func isPromptSection(name string) bool {
+	for _, p := range promptSections {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// composePrompt joins the sections that apply and fills the placeholders.
+func composePrompt(t map[string]string, vars map[string]string, home, parallel bool) string {
+	names := []string{"base", "standalone"}
+	if home {
+		names[1] = "home"
+	}
+	if parallel {
+		names = append(names, "parallel")
+	}
+	var parts []string
+	for _, n := range names {
+		if s := strings.Trim(strings.ReplaceAll(t[n], "\r\n", "\n"), "\n"); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	var pairs []string
+	for k, v := range vars {
+		pairs = append(pairs, "{{"+k+"}}", v)
+	}
+	return strings.NewReplacer(pairs...).Replace(strings.Join(parts, "\n\n"))
+}
+
+// Prompt is the text the user pastes to an agent. Kept short: the client
+// prints the rest on login and carries the full rules in `hxoa guide`.
+func (s *Server) Prompt(ws *Workspace, t *Token) string {
+	base := s.PublicURL()
+	if base == "" {
+		base = "<隧道地址还没就绪>"
+	}
+	vars := map[string]string{"public_url": base, "secret": t.Secret, "project_name": ws.Name}
+	hw := s.homeWorkspace(ws)
+	if hw != nil {
+		vars["home_name"] = hw.Name
+	}
+	if ws.Workers {
+		vars["worker_branch"] = workerBranch(t)
+		vars["main_branch"] = ws.Branch()
+	}
+	return composePrompt(s.promptTemplates(), vars, hw != nil, ws.Workers)
+}
+
+// promptStore says where saved templates go: the prompts/ dir of the source
+// checkout, so they travel through git, or an override dir in the data dir.
+func (s *Server) promptStore() (dir, mode string) {
+	if s.Update != nil {
+		if src, _ := s.Update.sourceDir(); src != "" {
+			return filepath.Join(src, "prompts"), "source"
+		}
+	}
+	return filepath.Join(s.Store.DataDir(), "prompts"), "data"
+}
+
+func shippedPrompt(name string) string {
+	b, _ := fs.ReadFile(prompts.FS, name+".md")
+	return string(b)
+}
+
+// promptTemplates reads every section: the saved file if there is one, else
+// the copy shipped in this binary.
+func (s *Server) promptTemplates() map[string]string {
+	dir, _ := s.promptStore()
+	out := map[string]string{}
+	for _, p := range promptSections {
+		if b, err := os.ReadFile(filepath.Join(dir, p.Name+".md")); err == nil {
+			out[p.Name] = string(b)
+		} else {
+			out[p.Name] = shippedPrompt(p.Name)
+		}
+	}
+	return out
+}
+
+// savePromptTemplates writes the given sections. In the data dir a section
+// equal to the shipped one drops its override instead.
+func (s *Server) savePromptTemplates(in map[string]string) error {
+	dir, mode := s.promptStore()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, text := range in {
+		if !isPromptSection(name) {
+			return errors.New("没有这一段: " + name)
+		}
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		if !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		p := filepath.Join(dir, name+".md")
+		if mode == "data" && text == shippedPrompt(name) {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			continue
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}

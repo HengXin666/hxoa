@@ -1,6 +1,7 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, Eye, Workflow, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ShieldCheck, Smartphone } from "lucide-react";
+import { Activity, Eye, Workflow, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone } from "lucide-react";
+import { Button as HxButton } from "@hx/ui/ui/button";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
 import ObserveView from "@/components/observe/ObserveView";
 import SessionView from "@/components/observe/SessionView";
 import { FlowView } from "@/components/flow/FlowView";
+import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import { RANGES, type Range } from "@/components/observe/model";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -36,6 +38,7 @@ type View =
   | { kind: "ops" }
   | { kind: "remote" }
   | { kind: "update" }
+  | { kind: "prompts"; section: string; preview: string }
   | { kind: "observe"; session?: string; range: Range; agent: string }
   | { kind: "flow"; range: Range; agent: string };
 
@@ -46,6 +49,12 @@ function viewHash(v: View): string {
     if (v.range !== "7d") q.set("since", v.range);
     if (v.agent) q.set("agent", v.agent);
     return "flow" + (q.toString() ? "?" + q.toString() : "");
+  }
+  if (v.kind === "prompts") {
+    const q = new URLSearchParams();
+    if (v.section !== PROMPT_SECTIONS[0]) q.set("s", v.section);
+    if (v.preview !== PROMPT_PREVIEWS[0]) q.set("p", v.preview);
+    return "prompts" + (q.toString() ? "?" + q.toString() : "");
   }
   if (v.kind !== "observe") return v.kind;
   const q = new URLSearchParams();
@@ -67,6 +76,12 @@ function readHash(): View | null {
     const q = new URLSearchParams(h.split("?")[1] ?? "");
     const since = q.get("since") as Range | null;
     return { kind: "flow", range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
+  }
+  if (h === "prompts" || h.startsWith("prompts?")) {
+    const q = new URLSearchParams(h.split("?")[1] ?? "");
+    const s = q.get("s") ?? "";
+    const p = q.get("p") ?? "";
+    return { kind: "prompts", section: PROMPT_SECTIONS.includes(s) ? s : PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS.includes(p) ? p : PROMPT_PREVIEWS[0] };
   }
   if (h === "net") return { kind: "net" };
   if (h === "ops") return { kind: "ops" };
@@ -162,13 +177,24 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         <span className="font-semibold">hxoa</span>
         <nav className="ml-4 flex items-center gap-1">
           <HeadTab active={current?.kind === "observe"} onClick={() => setView({ kind: "observe", range: "7d", agent: "" })} icon={<Eye />} label="观测" />
-          <HeadTab active={current?.kind === "flow"} onClick={() => setView({ kind: "flow", range: "7d", agent: "" })} icon={<Workflow />} label="pstack 流程" />
+          <HeadTab
+            active={current?.kind === "flow"}
+            onClick={() => setView({ kind: "flow", range: "7d", agent: "" })}
+            icon={<Workflow />}
+            label="pstack 流程"
+          />
           <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
             {health && (
               <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
             )}
           </HeadTab>
           <HeadTab active={current?.kind === "remote"} onClick={() => setView({ kind: "remote" })} icon={<Smartphone />} label="远程管理" />
+          <HeadTab
+            active={current?.kind === "prompts"}
+            onClick={() => setView({ kind: "prompts", section: PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS[0] })}
+            icon={<ScrollText />}
+            label="提示词"
+          />
           <HeadTab active={current?.kind === "ops"} onClick={() => setView({ kind: "ops" })} icon={<Activity />} label="操作记录" />
         </nav>
         <div className="ml-auto flex items-center gap-2">
@@ -217,11 +243,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             </Button>
           </div>
           <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
-            <WorkspaceTree
-              workspaces={projects}
-              selected={current?.kind === "ws" ? current.id : undefined}
-              onSelect={(id) => setView({ kind: "ws", id })}
-            />
+            <WorkspaceTree workspaces={projects} selected={current?.kind === "ws" ? current.id : undefined} onSelect={(id) => setView({ kind: "ws", id })} />
             {state && projects.length === 0 && (
               <button
                 onClick={() => setAdding("ws")}
@@ -259,7 +281,12 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </aside>
 
         <main className="min-w-0 flex-1 overflow-y-auto">
-          <div className={cn("mx-auto px-8 py-6", current?.kind === "observe" || current?.kind === "flow" ? "max-w-6xl" : "max-w-4xl")}>
+          <div
+            className={cn(
+              "mx-auto px-8 py-6",
+              current?.kind === "observe" || current?.kind === "flow" || current?.kind === "prompts" ? "max-w-6xl" : "max-w-4xl",
+            )}
+          >
             {auth.seeded && (
               <div className="bg-background mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 px-4 py-3 text-sm">
                 <KeyRound className="size-4 text-amber-600" />
@@ -290,8 +317,14 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
                 onOpen={(session) => setView({ kind: "observe", range: current.range, agent: current.agent, session })}
               />
             )}
-            {current?.kind === "observe" && current.session && (
-              <SessionView id={current.session} onBack={() => setView({ ...current, session: undefined })} />
+            {current?.kind === "observe" && current.session && <SessionView id={current.session} onBack={() => setView({ ...current, session: undefined })} />}
+            {current?.kind === "prompts" && (
+              <PromptsView
+                section={current.section}
+                preview={current.preview}
+                onSection={(section) => setView({ ...current, section })}
+                onPreview={(preview) => setView({ ...current, preview })}
+              />
             )}
             {state && current?.kind === "ops" && (
               <section className="grid gap-4">
@@ -334,19 +367,31 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
 }
 
 // One header tab; below lg only its icon shows, the label stays as the tooltip.
-function HeadTab({ active, onClick, icon, label, children }: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string; children?: React.ReactNode }) {
+function HeadTab({
+  active,
+  onClick,
+  icon,
+  label,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+  children?: React.ReactNode;
+}) {
   return (
-    <button
+    <HxButton
+      variant="ghost"
+      size="sm"
       onClick={onClick}
       title={label}
-      className={cn(
-        "flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-sm transition-colors [&_svg]:size-4",
-        active ? "bg-muted text-foreground font-medium" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-      )}
+      aria-current={active ? "page" : undefined}
+      className={cn("gap-1.5 px-2.5 font-normal", active ? "bg-muted text-foreground font-medium" : "text-muted-foreground")}
     >
       {icon}
       <span className="hidden lg:inline">{label}</span>
       {children}
-    </button>
+    </HxButton>
   );
 }

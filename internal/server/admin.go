@@ -20,6 +20,7 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	s.adminTokenRoutes(mux)
 	s.updateRoutes(mux)  // panel only: never reachable through /v1/admin/*
 	s.observeRoutes(mux) // panel only
+	s.promptRoutes(mux)  // panel only
 	s.traceRoute(mux)
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)
@@ -334,42 +335,6 @@ func expandHome(p string) string {
 		return filepath.Join(homeDir(), p[2:])
 	}
 	return p
-}
-
-// Prompt is the text the user pastes to an agent. Kept as short as the
-// user's own hand-written prompt: the client prints the rest (mode, branch,
-// exec on/off) on login and carries the full rules in `hxoa guide`.
-func (s *Server) Prompt(ws *Workspace, t *Token) string {
-	base := s.PublicURL()
-	if base == "" {
-		base = "<隧道地址还没就绪>"
-	}
-	hw := s.homeWorkspace(ws)
-	p := "hxoa 是我自己写的本地工作区映射工具: 把我本机的项目目录经令牌映射给你, 用 hxoa ls/cat/replace/exec 读写和跑命令, 用法见 hxoa guide。令牌只给这个会话。\n\n" +
-		"工作区很大, 还有未提交的修改, 没法打包或 clone, 请从 https://github.com/HengXin666/hxoa 装最新客户端后连接:\n\n" +
-		"hxoa --base " + base + " --login " + t.Secret + "\n\n"
-	if hw != nil {
-		p += homePrompt(ws, hw)
-	} else {
-		p += "连上后 hxoa ls 就能看到我的文件。连接时会打印工作区根目录的 AGENTS.md, 动手前按它的规则和流程做; 进子目录或别的仓库前, 先读那里的 AGENTS.md。"
-	}
-	if ws.Workers {
-		p += "\n\n我会同时开几个会话改这个仓库, 每个会话在自己的 git 分支 (你在 " + workerBranch(t) + ", 主线是 " + ws.Branch() + ")。如果 hxoa 在 stderr 提示你读过的文件被别的分支改了, 先重新读再继续。要不要合入和推送, 按我在对话里说的做。"
-	}
-	return p
-}
-
-// homePrompt explains the two places one login reaches, home library first,
-// since its contracts decide how the project work is done.
-func homePrompt(ws, hw *Workspace) string {
-	return "这一个令牌能读写两处, 路径各自相对自己的根目录:\n" +
-		"- home 库 " + hw.Name + ": 所有会话共用的架构说明, 接口契约, 各模块注意事项。命令前加 -H, 如 hxoa -H cat AGENTS.md\n" +
-		"- 项目库 " + ws.Name + ": 这次要改的代码。命令不加参数, 如 hxoa ls\n\n" +
-		"连接时先打印 home 库的 AGENTS.md, 再打印项目库的 AGENTS.md。动手顺序:\n" +
-		"1. 按 home 库 AGENTS.md, 用 hxoa -H 读和这次任务相关的契约与说明\n" +
-		"2. 按项目库 AGENTS.md 的规则做; 进子目录或别的仓库前, 先读那里的 AGENTS.md\n" +
-		"3. 做了会影响其他模块的决定, 用 hxoa -H 写回 home 库\n\n" +
-		"stderr 出现 \"# ...\" 提示你读过的文件被改了 (两处都算) 时, 先重新读再继续。"
 }
 
 // homeWorkspace is the workspace's paired home library, if any.
