@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { LABEL, Strip } from "@/components/flow/FlowView";
 import { EventList, FILTERS, look, type Filter } from "./EventList";
 import SessionDetails from "./SessionDetails";
+import { PSTACK_LABEL } from "@/components/PstackLevel";
 import { EpisodeTrack, problemLabels } from "./Connections";
 import { clock, fetchSession, OUTCOME, PROBLEM, problemCount, span, VERDICT, when, type Episode, type ObsEvent, type Session } from "./model";
 
@@ -171,6 +172,11 @@ export default function SessionView({ id, ep, onBack, onEpisode }: { id: string;
           </p>
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {s.pstack && (
+            <Badge variant="outline" title="这个连接现在的 pstack 流程级别">
+              pstack {PSTACK_LABEL[s.pstack]}
+            </Badge>
+          )}
           <Badge
             variant="outline"
             dot={VERDICT[s.verdict].variant === "destructive" ? "destructive" : VERDICT[s.verdict].variant === "success" ? "success" : "muted"}

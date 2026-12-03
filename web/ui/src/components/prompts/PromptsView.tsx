@@ -17,8 +17,8 @@ type Store = { mode: "source" | "data"; dir: string; dirty?: string[] };
 type PromptState = { sections: Section[]; vars: Var[]; store: Store };
 type Preview = { key: string; label: string; text: string };
 
-export const PROMPT_SECTIONS = ["base", "standalone", "home", "parallel"];
-export const PROMPT_PREVIEWS = ["solo", "solo-parallel", "home", "home-parallel"];
+export const PROMPT_SECTIONS = ["base", "standalone", "home", "pstack", "parallel"];
+export const PROMPT_PREVIEWS = ["solo", "solo-parallel", "home", "home-parallel", "home-pstack", "home-pstack-parallel"];
 
 export default function PromptsView({
   section,
