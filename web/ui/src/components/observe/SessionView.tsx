@@ -3,7 +3,6 @@ import * as React from "react";
 import { AlertTriangle, ArrowLeft, ChevronDown, ListChecks, ScrollText } from "lucide-react";
 import { Badge } from "@hx/ui/ui/badge";
 import { Button } from "@hx/ui/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@hx/ui/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@hx/ui/ui/collapsible";
 import { ChipGroup, Chip } from "@hx/ui/ui/chip-group";
 import { cn } from "@/lib/utils";
@@ -19,14 +18,14 @@ function EpisodeCard({
   i,
   open,
   onToggle,
-  tone,
+  showWs,
 }: {
   s: Session;
   e: Episode;
   i: number;
   open: boolean;
   onToggle: (o: boolean) => void;
-  tone: (ws: string) => string;
+  showWs: boolean;
 }) {
   const [filter, setFilter] = React.useState<Filter>("all");
   const ref = React.useRef<HTMLDivElement>(null);
@@ -38,10 +37,10 @@ function EpisodeCard({
   }, [open]);
   return (
     <Collapsible open={open} onOpenChange={onToggle}>
-      <div ref={ref} className={cn("bg-card rounded-xl border", e.problems.length > 0 && "border-destructive/40")}>
+      <div ref={ref} className="bg-card rounded-xl border">
         <CollapsibleTrigger className="hover:bg-accent/40 grid w-full cursor-pointer gap-2 rounded-xl px-4 py-3 text-left">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="bg-muted flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium tabular-nums">{i + 1}</span>
+            <span className="text-muted-foreground w-5 shrink-0 text-xs font-medium tabular-nums">{i + 1}</span>
             <span className="min-w-0 flex-1 truncate font-medium">{e.title}</span>
             {last && (
               <Badge variant="outline" dot="success" live>
@@ -52,13 +51,13 @@ function EpisodeCard({
               {OUTCOME[e.outcome].label}
             </Badge>
             {e.problems.length > 0 && (
-              <Badge variant="destructive">
-                <AlertTriangle /> {e.problems.length}
+              <Badge variant="outline" dot="destructive">
+                {e.problems.length} 个问题
               </Badge>
             )}
             <ChevronDown className={cn("text-muted-foreground size-4 transition-transform", open && "rotate-180")} />
           </div>
-          <div className="text-muted-foreground flex flex-wrap gap-x-3 text-xs tabular-nums">
+          <div className="text-muted-foreground flex flex-wrap gap-x-3 pl-7 text-xs tabular-nums">
             <span>
               {clock(e.start)} - {clock(e.end)} · {span(e.start, e.end)}
             </span>
@@ -70,7 +69,7 @@ function EpisodeCard({
             </span>
           </div>
           {e.steps.length > 0 && (
-            <div className="grid gap-1">
+            <div className="grid gap-1 pl-7">
               <Strip steps={e.steps} />
               <div className="text-muted-foreground flex flex-wrap gap-1 text-xs">
                 {e.steps.map((st, k) => (
@@ -83,25 +82,29 @@ function EpisodeCard({
               </div>
             </div>
           )}
-          {!open && e.problems.length > 0 && <p className="text-destructive text-xs">{problemLabels(e).join(" · ")}</p>}
+          {!open && e.problems.length > 0 && (
+            <p className="text-muted-foreground flex items-center gap-1.5 pl-7 text-xs">
+              <AlertTriangle className="text-destructive size-3.5" />
+              {problemLabels(e).join(" · ")}
+            </p>
+          )}
         </CollapsibleTrigger>
         <CollapsibleContent>
           <div className="grid gap-3 border-t px-4 py-3">
             {e.problems.length > 0 && (
-              <Alert variant="destructive">
-                <AlertTriangle />
-                <AlertTitle>这个任务里的问题</AlertTitle>
-                <AlertDescription>
-                  <ul className="grid gap-0.5">
-                    {e.problems.map((p, k) => (
-                      <li key={k}>
-                        <span className="tabular-nums">{clock(p.at)}</span> {PROBLEM[p.kind] ?? p.kind}
-                        {p.detail && <span className="text-muted-foreground"> · {p.detail}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </AlertDescription>
-              </Alert>
+              <div className="grid gap-1">
+                <h3 className="text-muted-foreground text-xs font-medium">问题</h3>
+                <ul className="grid gap-1 text-sm">
+                  {e.problems.map((p, k) => (
+                    <li key={k} className="flex items-baseline gap-2">
+                      <AlertTriangle className="text-destructive size-3.5 shrink-0 translate-y-0.5" />
+                      <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{clock(p.at)}</span>
+                      <span>{PROBLEM[p.kind] ?? p.kind}</span>
+                      {p.detail && <span className="text-muted-foreground min-w-0 truncate text-xs">{p.detail}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
             <ChipGroup size="sm" value={filter} onValueChange={(v) => setFilter(v as Filter)}>
               {(Object.keys(FILTERS) as Filter[]).map((f) => (
@@ -110,8 +113,8 @@ function EpisodeCard({
                 </Chip>
               ))}
             </ChipGroup>
-            <div className="-mx-4 max-h-[28rem] overflow-y-auto">
-              <EventList events={shown} tone={tone} />
+            <div className="-mx-4 max-h-[28rem] overflow-y-auto border-t">
+              <EventList events={shown} showWs={showWs} />
             </div>
           </div>
         </CollapsibleContent>
@@ -148,7 +151,6 @@ export default function SessionView({ id, ep, onBack, onEpisode }: { id: string;
       </div>
     );
 
-  const wsTone = (ws: string) => ["border-l-sky-500", "border-l-violet-500", "border-l-amber-500", "border-l-emerald-500"][s.workspaces.indexOf(ws) % 4];
   const problems = problemCount(s);
 
   return (
@@ -176,8 +178,8 @@ export default function SessionView({ id, ep, onBack, onEpisode }: { id: string;
             {VERDICT[s.verdict].label}
           </Badge>
           {problems > 0 && (
-            <Badge variant="destructive">
-              <AlertTriangle /> {problems} 个问题
+            <Badge variant="outline" dot="destructive">
+              {problems} 个问题
             </Badge>
           )}
         </div>
@@ -193,7 +195,7 @@ export default function SessionView({ id, ep, onBack, onEpisode }: { id: string;
 
       <div className="grid gap-2">
         {s.episodes.map((e, i) => (
-          <EpisodeCard key={i} s={s} e={e} i={i} open={ep === i} onToggle={(o) => onEpisode(o ? i : undefined)} tone={wsTone} />
+          <EpisodeCard key={i} s={s} e={e} i={i} open={ep === i} onToggle={(o) => onEpisode(o ? i : undefined)} showWs={s.workspaces.length > 1} />
         ))}
       </div>
 

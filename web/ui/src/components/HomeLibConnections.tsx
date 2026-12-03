@@ -3,7 +3,6 @@ import * as React from "react";
 import { BookOpen, FolderGit2, GitMerge, MessageSquareText, Trash2, Unlink } from "lucide-react";
 import { Badge } from "@hx/ui/ui/badge";
 import { Button } from "@hx/ui/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@hx/ui/ui/card";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@hx/ui/ui/item";
 import { Tree, type TreeNode } from "@hx/ui/ui/tree";
 import { api, type TokenView, type WorkspaceView as WS } from "@/lib/api";
@@ -127,13 +126,13 @@ export default function HomeLibConnections({
     {
       id: "home",
       label: ws.name,
-      icon: <BookOpen className="text-brand" />,
+      icon: <BookOpen className="text-muted-foreground" />,
       trailing: <Badge variant="outline">{projects.length} 个项目</Badge>,
       children: projects.map((p) => ({
         id: "p:" + p.id,
         label: p.name,
         textValue: p.name,
-        icon: <FolderGit2 className="text-chart-2" />,
+        icon: <FolderGit2 className="text-muted-foreground" />,
         trailing: (
           <Badge variant="outline" dot={p.online ? "success" : "muted"}>
             {p.online} 在线 / {p.tokens.length}
@@ -175,60 +174,74 @@ export default function HomeLibConnections({
 
   return (
     <div className="grid gap-4">
-      <Card className="border-l-brand gap-3 border-l-4 py-4">
-        <CardHeader className="px-4">
-          <CardTitle className="flex items-center gap-2 text-sm">
-            <BookOpen className="text-brand size-4" />
-            home 库自己的连接
-          </CardTitle>
-          <CardDescription>直接用 {ws.name} 的令牌登录的会话, 不经过任何项目。</CardDescription>
-          <CardAction>
-            <Badge variant="outline" dot={own.some((t) => t.online) ? "success" : "muted"}>
-              {own.length} 个
-            </Badge>
-          </CardAction>
-        </CardHeader>
-        <CardContent className="grid gap-2 px-2">
-          {own.length ? (
-            <TokenItems tokens={own} run={run} onPrompt={onPrompt} />
-          ) : (
-            <p className="text-muted-foreground px-2 text-sm">还没有。在下面新建一个。</p>
-          )}
-          {children}
-        </CardContent>
-      </Card>
+      <Section
+        icon={<BookOpen />}
+        title="home 库自己的连接"
+        hint={`直接用 ${ws.name} 的令牌登录的会话, 不经过任何项目`}
+        count={
+          <Badge variant="outline" dot={own.some((t) => t.online) ? "success" : "muted"}>
+            {own.length} 个
+          </Badge>
+        }
+      >
+        {own.length ? (
+          <TokenItems tokens={own} run={run} onPrompt={onPrompt} />
+        ) : (
+          <p className="text-muted-foreground px-2 py-1 text-sm">还没有。在下面新建一个。</p>
+        )}
+        {children && <div className="border-t px-2 pt-3">{children}</div>}
+      </Section>
 
-      <Card className="border-l-chart-2 gap-3 border-l-4 py-4">
-        <CardHeader className="px-4">
-          <CardTitle className="flex items-center gap-2 text-sm">
-            <FolderGit2 className="text-chart-2 size-4" />
-            来自项目的连接
-          </CardTitle>
-          <CardDescription>关联了这个 home 库的项目, 它们的每个会话在这里自动有一个同名连接。按 home 库 → 项目 → 会话展开。</CardDescription>
-        </CardHeader>
-        <CardContent className="px-2">
-          {projects.length ? (
-            <Tree aria-label="来自项目的连接" nodes={nodes} defaultExpanded={branches} selectionMode="none" expandOnClick lines />
-          ) : (
-            <p className="text-muted-foreground px-2 text-sm">还没有项目关联它。在项目工作区的「设置 → 关联 home 库」里选它。</p>
-          )}
-        </CardContent>
-      </Card>
+      <Section
+        icon={<FolderGit2 />}
+        title="来自项目的连接"
+        hint="关联了这个 home 库的项目, 它们的每个会话在这里自动有一个同名连接, 按 home 库 → 项目 → 会话展开"
+        count={<Badge variant="outline">{projects.length} 个项目</Badge>}
+      >
+        {projects.length ? (
+          <Tree aria-label="来自项目的连接" nodes={nodes} defaultExpanded={branches} selectionMode="none" expandOnClick lines />
+        ) : (
+          <p className="text-muted-foreground px-2 py-1 text-sm">还没有项目关联它。在项目工作区的「设置 → 关联 home 库」里选它。</p>
+        )}
+      </Section>
 
       {orphan.length > 0 && (
-        <Card className="gap-3 border-dashed py-4">
-          <CardHeader className="px-4">
-            <CardTitle className="text-muted-foreground flex items-center gap-2 text-sm">
-              <Unlink className="size-4" />
-              已无项目使用
-            </CardTitle>
-            <CardDescription>取消关联或删掉项目连接后留下的自动连接, 可以删掉。</CardDescription>
-          </CardHeader>
-          <CardContent className="px-2">
-            <TokenItems tokens={orphan} run={run} onPrompt={onPrompt} />
-          </CardContent>
-        </Card>
+        <Section
+          icon={<Unlink />}
+          title="已无项目使用"
+          hint="取消关联或删掉项目连接后留下的自动连接, 可以删掉"
+          count={<Badge variant="outline">{orphan.length} 个</Badge>}
+        >
+          <TokenItems tokens={orphan} run={run} onPrompt={onPrompt} />
+        </Section>
       )}
     </div>
+  );
+}
+
+// One bordered panel: a quiet header row, then the list.
+function Section({
+  icon,
+  title,
+  hint,
+  count,
+  children,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  hint: string;
+  count: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="bg-card overflow-hidden rounded-xl border">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b px-4 py-2.5">
+        <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {count}
+        <p className="text-muted-foreground basis-full pl-6 text-xs">{hint}</p>
+      </header>
+      <div className="grid gap-3 p-2">{children}</div>
+    </section>
   );
 }

@@ -253,8 +253,8 @@ export const OUTCOME: Record<
 > = {
   shipped: { label: "已推送", dot: "success", bar: "bg-success" },
   committed: { label: "已提交", dot: "success", bar: "bg-success/70" },
-  verified: { label: "改完已验证", dot: "info", bar: "bg-sky-500" },
-  unverified: { label: "改完没验证", dot: "warning", bar: "bg-amber-500" },
+  verified: { label: "改完已验证", dot: "info", bar: "bg-info" },
+  unverified: { label: "改完没验证", dot: "warning", bar: "bg-warning" },
   read_only: { label: "只读", dot: "muted", bar: "bg-muted-foreground/30" },
 };
 

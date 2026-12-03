@@ -114,28 +114,25 @@ const RUN: Record<string, string> = {
 
 export const failed = (e: ObsEvent) => (e.code ?? 0) !== 0 || e.ok === false || e.op === "conflict";
 
-export function EventList({ events, tone }: { events: ObsEvent[]; tone?: (ws: string) => string }) {
+export function EventList({ events, showWs }: { events: ObsEvent[]; showWs?: boolean }) {
   if (!events.length) return <p className="text-muted-foreground px-4 py-3 text-center text-sm">没有这类事件</p>;
   return (
     <ol className="py-1">
       {events.map((e, i) => {
         const l = look(e);
         return (
-          <li
-            key={i}
-            className={cn("flex items-start gap-3 border-l-4 px-3 py-1.5 text-sm", tone?.(e.ws) ?? "border-l-transparent", failed(e) && "bg-destructive/5")}
-          >
+          <li key={i} className="hover:bg-muted/40 flex items-start gap-3 px-4 py-1.5 text-sm">
             <span className="text-muted-foreground w-16 shrink-0 pt-0.5 text-xs tabular-nums">{clock(e.ts)}</span>
             <span className={cn("pt-0.5 [&_svg]:size-4", l.tone)}>{l.icon}</span>
             <span className="min-w-0 flex-1">
-              <span>{l.text}</span>
+              <span className={cn(failed(e) && "text-destructive")}>{l.text}</span>
               {e.op !== "write" && e.op !== "conflict" && e.path && e.path !== "." && (
                 <Mono className="text-muted-foreground block truncate text-xs">{e.path}</Mono>
               )}
               {(e.op === "exec" || e.op === "run") && e.cmd && <Mono className="text-muted-foreground block truncate text-xs">$ {e.cmd}</Mono>}
               {e.op === "ckpt" && e.ckpt?.evidence && <Mono className="text-muted-foreground block truncate text-xs">证据 {e.ckpt.evidence}</Mono>}
             </span>
-            <span className="text-muted-foreground shrink-0 text-xs">{e.ws}</span>
+            {showWs && <span className="text-muted-foreground shrink-0 text-xs">{e.ws}</span>}
           </li>
         );
       })}

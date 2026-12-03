@@ -12,7 +12,7 @@ const ms = (a: string, b: string) => new Date(b).getTime() - new Date(a).getTime
 
 export const problemLabels = (e: Episode) => [...new Set(e.problems.map((p) => PROBLEM[p.kind] ?? p.kind))];
 
-// One pill per task, width by duration; red ring when it has problems.
+// One pill per task, width by duration; a small red dot when it has problems.
 export function EpisodeTrack({ s, onOpen, current }: { s: Session; onOpen?: Open; current?: number }) {
   const total = Math.max(1, ...s.episodes.map((e) => Math.max(ms(e.start, e.end), 60000)));
   return (
@@ -30,13 +30,14 @@ export function EpisodeTrack({ s, onOpen, current }: { s: Session; onOpen?: Open
             width: `${Math.max(14, (Math.max(ms(e.start, e.end), 60000) / total) * 120)}px`,
           }}
           className={cn(
-            "h-3 rounded-full",
+            "relative h-2 rounded-full",
             OUTCOME[e.outcome].bar,
-            e.problems.length > 0 && "ring-destructive ring-2 ring-offset-1 ring-offset-card",
             current === i && "outline-foreground outline-2 outline-offset-2",
             onOpen && "cursor-pointer hover:opacity-80",
           )}
-        />
+        >
+          {e.problems.length > 0 && <span className="bg-destructive ring-card absolute -top-1 -right-0.5 size-2 rounded-full ring-2" />}
+        </span>
       ))}
     </div>
   );
@@ -59,8 +60,8 @@ function ConnectionRow({ s, onOpen }: { s: Session; onOpen: Open }) {
         <span className="ml-auto flex items-center gap-1.5">
           <span className="text-muted-foreground text-xs">{s.episodes.length} 个任务</span>
           {problems > 0 && (
-            <Badge variant="destructive">
-              <AlertTriangle /> {problems} 个问题
+            <Badge variant="outline" dot="destructive">
+              {problems} 个问题
             </Badge>
           )}
         </span>
@@ -90,7 +91,7 @@ function Attention({ sessions, onOpen }: { sessions: Session[]; onOpen: Open }) 
   return (
     <div className="grid gap-2">
       <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-        <AlertTriangle className="text-destructive size-4" /> 需要看一眼
+        <AlertTriangle className="text-muted-foreground size-4" /> 需要看一眼
       </h2>
       <div className="bg-card divide-y rounded-xl border">
         {rows.map(({ s, e, i }) => (
@@ -125,7 +126,7 @@ export default function Connections({ sessions, onOpen }: { sessions: Session[];
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatTile icon={<Plug />} label="活跃连接" value={active} extra={`/ ${sessions.length} 个连接`} color="var(--success)" />
         <StatTile icon={<ListChecks />} label="任务" value={eps.length} extra={`${eps.filter((e) => e.outcome !== "read_only").length} 个动过手`} />
-        <StatTile icon={<AlertTriangle />} label="有问题的任务" value={bad} color="var(--destructive)" extra={bad ? "红圈标出" : "没有"} />
+        <StatTile icon={<AlertTriangle />} label="有问题的任务" value={bad} color="var(--destructive)" extra={bad ? "红点标出" : "没有"} />
         <StatTile icon={<GitCommitHorizontal />} label="提交" value={commits} color="var(--chart-2)" />
       </div>
       <Attention sessions={sessions} onOpen={onOpen} />
@@ -142,7 +143,7 @@ export default function Connections({ sessions, onOpen }: { sessions: Session[];
               </span>
             ))}
             <span className="flex items-center gap-1">
-              <span className="ring-destructive h-2 w-4 rounded-full ring-2" />
+              <span className="bg-destructive size-2 rounded-full" />
               有问题
             </span>
           </div>

@@ -181,13 +181,13 @@ export function Strip({ steps }: { steps: FlowStep[] }) {
   });
   const total = dur.reduce((a, b) => a + b, 0);
   return (
-    <div className="flex h-5 w-full gap-px overflow-hidden rounded-md">
+    <div className="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full">
       {steps.map((s, i) => (
         <div
           key={i}
           title={stepTitle(s)}
           style={{ flexGrow: Math.max(dur[i] / total, 0.02) }}
-          className={cn("min-w-2.5 basis-0", STAGES[IDX[s.stage]].bar, "opacity-85 hover:opacity-100")}
+          className={cn("min-w-2.5 basis-0", STAGES[IDX[s.stage]].bar, "opacity-70 hover:opacity-100")}
         />
       ))}
     </div>

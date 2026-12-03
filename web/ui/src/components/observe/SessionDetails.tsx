@@ -9,7 +9,7 @@ import { base, CELL, clock, type Chain, type Session } from "./model";
 function ChainCard({ c }: { c: Chain }) {
   const first = new Date(c.first_write).getTime();
   return (
-    <div className={cn("bg-card rounded-xl border p-4", !c.ok && "border-destructive/40")}>
+    <div className="bg-card rounded-xl border p-4">
       <div className="mb-3 flex items-baseline gap-2">
         <span className="font-medium">{c.repo.name || base(c.repo.root)}</span>
         <span className="text-muted-foreground text-xs">{c.repo.area}</span>
