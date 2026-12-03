@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectAction } from "@/components/ui/select";
 import OpsTable from "@/components/OpsCard";
 import HomeLibConnections from "@/components/HomeLibConnections";
+import { PstackBadge, PstackSelect } from "@/components/PstackLevel";
 
 export default function WorkspaceView({
   ws,
@@ -116,12 +117,14 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
   const homeWs = ws.home ? all.find((w) => w.id === ws.home) : undefined;
   const homeLabel = (t: TokenView) => homeWs?.tokens.find((h) => h.id === t.home)?.label;
   const [label, setLabel] = React.useState("");
+  const [pstack, setPstack] = React.useState("");
   async function addToken() {
     const l = label.trim();
     if (!l) return;
     await run(async () => {
-      const r = await api<{ prompt: string }>("POST", `api/workspaces/${ws.id}/tokens`, { label: l });
+      const r = await api<{ prompt: string }>("POST", `api/workspaces/${ws.id}/tokens`, { label: l, pstack });
       setLabel("");
+      setPstack("");
       onPrompt(l, r.prompt);
     });
   }
@@ -134,6 +137,7 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
       }}
     >
       <Input placeholder="新身份的名字, 如 hark / claude-local" value={label} onChange={(e) => setLabel(e.target.value)} className="max-w-80" />
+      {!ws.home_lib && <PstackSelect className="w-36" value={pstack} resolved={ws.pstack_default} inherit="继承" onChange={setPstack} />}
       <Button type="submit" disabled={!label.trim()}>
         <Plus />
         新建连接
@@ -156,7 +160,14 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
       <div className="bg-card divide-y rounded-xl border">
         {ws.tokens.length === 0 && <p className="text-muted-foreground px-4 py-6 text-center text-sm">还没有连接。在下面给 AI 起个名字, 新建一个。</p>}
         {ws.tokens.map((t) => (
-          <TokenRow key={t.id} t={t} run={run} onPrompt={onPrompt} home={homeWs && t.home ? `${homeWs.name} 里的 ${homeLabel(t) ?? "?"}` : undefined} />
+          <TokenRow
+            key={t.id}
+            t={t}
+            wsDefault={ws.pstack_default}
+            run={run}
+            onPrompt={onPrompt}
+            home={homeWs && t.home ? `${homeWs.name} 里的 ${homeLabel(t) ?? "?"}` : undefined}
+          />
         ))}
         {form}
       </div>
@@ -164,7 +175,19 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
   );
 }
 
-function TokenRow({ t, run, onPrompt, home }: { t: TokenView; run: Run; onPrompt: (label: string, text: string) => void; home?: string }) {
+function TokenRow({
+  t,
+  wsDefault,
+  run,
+  onPrompt,
+  home,
+}: {
+  t: TokenView;
+  wsDefault: TokenView["pstack_level"];
+  run: Run;
+  onPrompt: (label: string, text: string) => void;
+  home?: string;
+}) {
   const confirm = useConfirm();
   const k = t.worker;
   const canMerge = !!k?.exists && (Number(k.ahead || 0) > 0 || (k.dirty ?? []).length > 0);
@@ -181,6 +204,7 @@ function TokenRow({ t, run, onPrompt, home }: { t: TokenView; run: Run; onPrompt
             {" · "}
             {t.ops} 次操作
           </span>
+          <PstackBadge level={t.pstack_level} />
         </div>
         {home && (
           <div className="mt-1 flex flex-wrap gap-1 pl-4">
@@ -213,6 +237,13 @@ function TokenRow({ t, run, onPrompt, home }: { t: TokenView; run: Run; onPrompt
         )}
       </div>
       <div className="flex gap-1">
+        <PstackSelect
+          className="h-8 w-32"
+          value={t.pstack ?? ""}
+          resolved={wsDefault}
+          inherit="继承"
+          onChange={(v) => run(() => api("PATCH", `api/tokens/${t.id}`, { pstack: v }), "已更新 pstack 级别")}
+        />
         <Button
           size="sm"
           variant="outline"
@@ -269,7 +300,7 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
   const homeOf = all.filter((w) => w.home === ws.id);
   // only registered home libraries can be linked; they are leaves
   const choices = all.filter((w) => w.home_lib && w.id !== ws.id);
-  async function setFlag(b: { workers?: boolean; exec?: boolean; home?: string; home_lib?: boolean }) {
+  async function setFlag(b: { workers?: boolean; exec?: boolean; home?: string; home_lib?: boolean; pstack?: string }) {
     if (b.workers === false) {
       const ok = await confirm({
         title: "关闭并行编辑?",
@@ -296,6 +327,14 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
         >
           <Switch checked={ws.workers} disabled={!ws.git} onCheckedChange={(v) => setFlag({ workers: v })} />
         </SettingRow>
+        {!ws.home_lib && (
+          <SettingRow
+            title="pstack 流程"
+            desc="这里连接的默认级别, 每个连接可以单独改。强制: 每个任务记 hxoa ckpt mode 之前不能写, 不能直推主分支, PR 要引用 issue。提示: 同样的规则只在 # 提示里提醒。两者都在连接提示里带上流程说明。自动: 关联的 home 库带 pstack 时强制, 否则关。"
+          >
+            <PstackSelect value={ws.pstack ?? ""} resolved={ws.pstack_default} inherit="自动" onChange={(v) => setFlag({ pstack: v })} />
+          </SettingRow>
+        )}
         {ws.home_lib ? (
           <SettingRow
             title="home 库"

@@ -1,6 +1,19 @@
 // Event rows of a session: icon, time and what happened, failures marked.
 import * as React from "react";
-import { AlertTriangle, BookOpen, FileText, Flag, GitCommitHorizontal, PenLine, Plug, ScrollText, ShieldCheck, Sparkles, SquareTerminal } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  FileText,
+  Flag,
+  GitCommitHorizontal,
+  PenLine,
+  Plug,
+  ScrollText,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  SquareTerminal,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Mono } from "@/components/ui/mono";
 import { clock, type ObsEvent } from "./model";
@@ -46,6 +59,13 @@ export function look(e: ObsEvent): {
       icon: <ShieldCheck />,
       tone: e.ok ? "text-success" : "text-destructive",
       text: e.ok ? "提交检查通过" : `提交检查未过: ${(e.failed ?? []).join(", ")}`,
+      group: "writes",
+    };
+  if (e.op === "pstack")
+    return {
+      icon: <ShieldAlert />,
+      tone: e.via === "hint" ? "text-amber-600 dark:text-amber-400" : "text-destructive",
+      text: `pstack ${e.via === "hint" ? "提示" : "拒绝"}: ${PSTACK_RULE[e.act ?? ""] ?? e.act}${e.path ? ` ${e.path}` : ""}`,
       group: "writes",
     };
   if (e.op === "conflict")
@@ -106,13 +126,19 @@ export function look(e: ObsEvent): {
   };
 }
 
+const PSTACK_RULE: Record<string, string> = {
+  mode: "记 mode 之前写入",
+  push_main: "直推主分支",
+  pr_issue: "PR 没引用 issue",
+};
+
 const RUN: Record<string, string> = {
   verify: "检查",
   ship: "推送",
   commit: "提交命令",
 };
 
-export const failed = (e: ObsEvent) => (e.code ?? 0) !== 0 || e.ok === false || e.op === "conflict";
+export const failed = (e: ObsEvent) => (e.code ?? 0) !== 0 || e.ok === false || e.op === "conflict" || e.op === "pstack";
 
 export function EventList({ events, showWs }: { events: ObsEvent[]; showWs?: boolean }) {
   if (!events.length) return <p className="text-muted-foreground px-4 py-3 text-center text-sm">没有这类事件</p>;
@@ -129,7 +155,9 @@ export function EventList({ events, showWs }: { events: ObsEvent[]; showWs?: boo
               {e.op !== "write" && e.op !== "conflict" && e.path && e.path !== "." && (
                 <Mono className="text-muted-foreground block truncate text-xs">{e.path}</Mono>
               )}
-              {(e.op === "exec" || e.op === "run") && e.cmd && <Mono className="text-muted-foreground block truncate text-xs">$ {e.cmd}</Mono>}
+              {(e.op === "exec" || e.op === "run" || e.op === "pstack") && e.cmd && (
+                <Mono className="text-muted-foreground block truncate text-xs">$ {e.cmd}</Mono>
+              )}
               {e.op === "ckpt" && e.ckpt?.evidence && <Mono className="text-muted-foreground block truncate text-xs">证据 {e.ckpt.evidence}</Mono>}
             </span>
             {showWs && <span className="text-muted-foreground shrink-0 text-xs">{e.ws}</span>}

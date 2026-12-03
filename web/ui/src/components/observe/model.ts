@@ -90,6 +90,7 @@ export interface Session {
   skills: SkillUse[];
   ckpts: (Ckpt & { at: string; ws: string })[];
   verified?: "ok" | "stale" | "none";
+  pstack?: "off" | "hint" | "enforce"; // the connection's level now
   flow?: Flow;
   episodes: Episode[];
   active: boolean;
@@ -269,6 +270,7 @@ export const PROBLEM: Record<string, string> = {
   build_before_entry: "没进 pstack 就动手",
   no_playbook: "没选 playbook 就动手",
   commit_unverified: "改完没验证就提交",
+  pstack: "pstack 门禁",
 };
 
 export const problemCount = (s: Session) => s.episodes.reduce((n, e) => n + e.problems.length, 0);

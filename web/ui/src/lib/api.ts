@@ -1,7 +1,11 @@
 // Relative URLs on purpose: the panel also runs under a sub-path
 // (HX-Webx proxies it at /proxy/<name>/), so never start with "/".
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code?: string) {
+  constructor(
+    message: string,
+    public status: number,
+    public code?: string,
+  ) {
     super(message);
   }
 }
@@ -47,6 +51,8 @@ export interface CheckState {
   failed?: string[];
 }
 
+export type PstackLevel = "off" | "hint" | "enforce";
+
 export interface TokenView {
   id: string;
   label: string;
@@ -60,6 +66,8 @@ export interface TokenView {
   check?: CheckState;
   home?: string; // paired token in the workspace's home repo
   auto?: boolean; // made by pairing
+  pstack?: PstackLevel; // own override; absent inherits the workspace
+  pstack_level: PstackLevel; // resolved
 }
 
 export interface WorkspaceView {
@@ -70,6 +78,8 @@ export interface WorkspaceView {
   exec: boolean;
   home?: string; // id of the workspace paired as home repo
   home_lib?: boolean; // registered as a home library
+  pstack?: PstackLevel; // default for its connections; absent is automatic
+  pstack_default: PstackLevel; // resolved
   git: boolean;
   branch?: string;
   online: number;
