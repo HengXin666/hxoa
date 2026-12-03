@@ -101,6 +101,24 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 	return composePrompt(s.promptTemplates(), vars, hw != nil, lvl != PstackOff, ws.Workers)
 }
 
+// tokenPrompt is what the panel copies for t. A home-side token paired to a
+// project session only stands for it (agents log in with the session's
+// secret and reach the home library with -H), so it copies that session's.
+func (s *Server) tokenPrompt(ws *Workspace, t *Token) string {
+	wss, ts := s.Store.Snapshot()
+	for _, p := range ts {
+		if p.Home != t.ID {
+			continue
+		}
+		for _, w := range wss {
+			if w.ID == p.Workspace {
+				return s.Prompt(&w, &p)
+			}
+		}
+	}
+	return s.Prompt(ws, t)
+}
+
 // promptStore says where saved templates go: the prompts/ dir of the source
 // checkout, so they travel through git, or an override dir in the data dir.
 func (s *Server) promptStore() (dir, mode string) {
