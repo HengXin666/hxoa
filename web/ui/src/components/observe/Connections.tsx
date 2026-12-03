@@ -3,7 +3,7 @@ import { AlertTriangle, CircleCheck, GitCommitHorizontal, ListChecks, Plug } fro
 import { Badge } from "@hx/ui/ui/badge";
 import { StatTile } from "@hx/ui/data";
 import { cn } from "@/lib/utils";
-import { LABEL } from "@/components/flow/FlowView";
+import { LABEL } from "@/components/flow/stages";
 import { clock, OUTCOME, PROBLEM, problemCount, span, when, type Episode, type Session } from "./model";
 
 type Open = (id: string, ep?: number) => void;
