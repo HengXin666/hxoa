@@ -31,6 +31,12 @@ os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
   aarch64|arm64) arch=arm64 ;;
+  i386|i686) arch=386 ;;
+  armv7*|armv8l) arch=arm ;;
+  armv6*) arch=armv6 ;;
+  riscv64) arch=riscv64 ;;
+  loongarch64) arch=loong64 ;;
+  ppc64le|ppc64|s390x) arch=$(uname -m) ;;
   *) die "不支持的架构 $(uname -m)" ;;
 esac
 [ "$os" = linux ] || [ "$os" = darwin ] || die "不支持的系统 $os"
