@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, Eye, Workflow, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone } from "lucide-react";
+import { Activity, Eye, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone } from "lucide-react";
 import { Button as HxButton } from "@hx/ui/ui/button";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -24,9 +24,8 @@ import PromptDialog from "@/components/PromptDialog";
 import RemoteAdminView from "@/components/RemoteAdminView";
 import UpdateButton from "@/components/UpdateButton";
 import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
-import ObserveView from "@/components/observe/ObserveView";
+import ObserveView, { TABS, type Tab } from "@/components/observe/ObserveView";
 import SessionView from "@/components/observe/SessionView";
-import { FlowView } from "@/components/flow/FlowView";
 import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import { RANGES, type Range } from "@/components/observe/model";
 
@@ -39,17 +38,10 @@ type View =
   | { kind: "remote" }
   | { kind: "update" }
   | { kind: "prompts"; section: string; preview: string }
-  | { kind: "observe"; session?: string; range: Range; agent: string }
-  | { kind: "flow"; range: Range; agent: string };
+  | { kind: "observe"; session?: string; ep?: number; tab: Tab; range: Range; agent: string };
 
 function viewHash(v: View): string {
   if (v.kind === "ws") return "ws/" + v.id;
-  if (v.kind === "flow") {
-    const q = new URLSearchParams();
-    if (v.range !== "7d") q.set("since", v.range);
-    if (v.agent) q.set("agent", v.agent);
-    return "flow" + (q.toString() ? "?" + q.toString() : "");
-  }
   if (v.kind === "prompts") {
     const q = new URLSearchParams();
     if (v.section !== PROMPT_SECTIONS[0]) q.set("s", v.section);
@@ -60,6 +52,8 @@ function viewHash(v: View): string {
   const q = new URLSearchParams();
   if (v.range !== "7d") q.set("since", v.range);
   if (v.agent) q.set("agent", v.agent);
+  if (v.tab !== "tasks" && !v.session) q.set("tab", v.tab);
+  if (v.session && v.ep !== undefined) q.set("ep", String(v.ep + 1));
   const qs = q.toString();
   return "observe" + (v.session ? "/" + v.session : "") + (qs ? "?" + qs : "");
 }
@@ -70,12 +64,22 @@ function readHash(): View | null {
     const [path, qs] = h.split("?");
     const q = new URLSearchParams(qs ?? "");
     const since = q.get("since") as Range | null;
-    return { kind: "observe", session: path.split("/")[1] || undefined, range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
+    const tab = q.get("tab") as Tab | null;
+    const ep = Number(q.get("ep"));
+    return {
+      kind: "observe",
+      session: path.split("/")[1] || undefined,
+      ep: ep > 0 ? ep - 1 : undefined,
+      tab: tab && tab in TABS ? tab : "tasks",
+      range: since && since in RANGES ? since : "7d",
+      agent: q.get("agent") ?? "",
+    };
   }
+  // the pstack page is now a tab of observe
   if (h === "flow" || h.startsWith("flow?")) {
     const q = new URLSearchParams(h.split("?")[1] ?? "");
     const since = q.get("since") as Range | null;
-    return { kind: "flow", range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
+    return { kind: "observe", tab: "flow", range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
   }
   if (h === "prompts" || h.startsWith("prompts?")) {
     const q = new URLSearchParams(h.split("?")[1] ?? "");
@@ -176,12 +180,11 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </div>
         <span className="font-semibold">hxoa</span>
         <nav className="ml-4 flex items-center gap-1">
-          <HeadTab active={current?.kind === "observe"} onClick={() => setView({ kind: "observe", range: "7d", agent: "" })} icon={<Eye />} label="观测" />
           <HeadTab
-            active={current?.kind === "flow"}
-            onClick={() => setView({ kind: "flow", range: "7d", agent: "" })}
-            icon={<Workflow />}
-            label="pstack 流程"
+            active={current?.kind === "observe"}
+            onClick={() => setView({ kind: "observe", tab: "tasks", range: "7d", agent: "" })}
+            icon={<Eye />}
+            label="观测"
           />
           <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
             {health && (
@@ -281,12 +284,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </aside>
 
         <main className="min-w-0 flex-1 overflow-y-auto">
-          <div
-            className={cn(
-              "mx-auto px-8 py-6",
-              current?.kind === "observe" || current?.kind === "flow" || current?.kind === "prompts" ? "max-w-6xl" : "max-w-4xl",
-            )}
-          >
+          <div className={cn("mx-auto px-8 py-6", current?.kind === "observe" || current?.kind === "prompts" ? "max-w-6xl" : "max-w-4xl")}>
             {auth.seeded && (
               <div className="bg-background mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 px-4 py-3 text-sm">
                 <KeyRound className="size-4 text-amber-600" />
@@ -303,21 +301,21 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
               <ObserveView
                 range={current.range}
                 agent={current.agent}
+                tab={current.tab}
                 onRange={(range) => setView({ ...current, range })}
                 onAgent={(agent) => setView({ ...current, agent })}
-                onOpen={(session) => setView({ ...current, session })}
+                onTab={(tab) => setView({ ...current, tab })}
+                onOpen={(session, ep) => setView({ ...current, session, ep })}
               />
             )}
-            {current?.kind === "flow" && (
-              <FlowView
-                range={current.range}
-                agent={current.agent}
-                onRange={(range) => setView({ ...current, range })}
-                onAgent={(agent) => setView({ ...current, agent })}
-                onOpen={(session) => setView({ kind: "observe", range: current.range, agent: current.agent, session })}
+            {current?.kind === "observe" && current.session && (
+              <SessionView
+                id={current.session}
+                ep={current.ep}
+                onBack={() => setView({ ...current, session: undefined, ep: undefined })}
+                onEpisode={(ep) => setView({ ...current, ep })}
               />
             )}
-            {current?.kind === "observe" && current.session && <SessionView id={current.session} onBack={() => setView({ ...current, session: undefined })} />}
             {current?.kind === "prompts" && (
               <PromptsView
                 section={current.section}

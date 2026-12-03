@@ -91,15 +91,64 @@ export interface Session {
   ckpts: (Ckpt & { at: string; ws: string })[];
   verified?: "ok" | "stale" | "none";
   flow?: Flow;
+  episodes: Episode[];
+  active: boolean;
   events?: ObsEvent[];
 }
 
-export const RANGES = { "1d": "24 小时", "7d": "7 天", "30d": "30 天" } as const;
+export interface Problem {
+  kind: string;
+  at: string;
+  detail?: string;
+}
+
+// One task of a session: events [from, to) of Session.events.
+export interface Episode {
+  from: number;
+  to: number;
+  start: string;
+  end: string;
+  title: string;
+  playbook?: string;
+  repos: string[];
+  counts: Record<string, number>;
+  steps: FlowStep[];
+  commits?: string[];
+  outcome: Outcome;
+  problems: Problem[];
+}
+
+export type Outcome = "shipped" | "committed" | "verified" | "unverified" | "read_only";
+
+export interface Baseline {
+  cutoff?: string;
+  locked?: boolean;
+}
+
+export const RANGES = {
+  "1d": "24 小时",
+  "7d": "7 天",
+  "30d": "30 天",
+} as const;
 export type Range = keyof typeof RANGES;
 const HOURS: Record<Range, number> = { "1d": 24, "7d": 168, "30d": 720 };
 
-export async function fetchSessions(range: Range): Promise<{ dir: string; sessions: Session[] }> {
+export interface Overview {
+  dir: string;
+  sessions: Session[];
+  baseline: Baseline;
+}
+
+export async function fetchSessions(range: Range): Promise<Overview> {
   return api("GET", `api/observe?since=${HOURS[range]}h`);
+}
+
+export async function setBaseline(action: "clear" | "show" | "lock" | "unlock"): Promise<Baseline> {
+  return (
+    await api<{ baseline: Baseline }>("POST", "api/observe/baseline", {
+      action,
+    })
+  ).baseline;
 }
 
 export async function fetchSession(id: string): Promise<Session | null> {
@@ -114,18 +163,44 @@ export const COLUMNS = [
   { key: "area", label: "分区", hint: "HX-Home/<分区>/AGENTS.md" },
   { key: "repo", label: "仓库", hint: "仓库根目录 AGENTS.md" },
   { key: "sub", label: "子目录", hint: "写入路径上更深的 AGENTS.md" },
-  { key: "rules", label: "rules", hint: ".agents/rules.md, 第一次写入前读才算" },
+  {
+    key: "rules",
+    label: "rules",
+    hint: ".agents/rules.md, 第一次写入前读才算",
+  },
 ] as const;
 
 export const CELL: Record<CellState, { label: string; dot: string; text: string }> = {
   read: { label: "读了", dot: "bg-success", text: "text-success" },
-  delivered: { label: "登录时送达", dot: "bg-sky-500", text: "text-sky-600 dark:text-sky-400" },
-  late: { label: "写入后才读", dot: "bg-amber-500", text: "text-amber-600 dark:text-amber-400" },
-  missed: { label: "写之前没读", dot: "bg-destructive", text: "text-destructive" },
-  none: { label: "不涉及", dot: "bg-muted-foreground/25", text: "text-muted-foreground" },
+  delivered: {
+    label: "登录时送达",
+    dot: "bg-sky-500",
+    text: "text-sky-600 dark:text-sky-400",
+  },
+  late: {
+    label: "写入后才读",
+    dot: "bg-amber-500",
+    text: "text-amber-600 dark:text-amber-400",
+  },
+  missed: {
+    label: "写之前没读",
+    dot: "bg-destructive",
+    text: "text-destructive",
+  },
+  none: {
+    label: "不涉及",
+    dot: "bg-muted-foreground/25",
+    text: "text-muted-foreground",
+  },
 };
 
-export const VERDICT: Record<Session["verdict"], { label: string; variant: "success" | "destructive" | "secondary" | "outline" }> = {
+export const VERDICT: Record<
+  Session["verdict"],
+  {
+    label: string;
+    variant: "success" | "destructive" | "secondary" | "outline";
+  }
+> = {
   ok: { label: "按链读完", variant: "success" },
   missed: { label: "有漏读", variant: "destructive" },
   no_agents: { label: "没读 AGENTS.md", variant: "destructive" },
@@ -135,13 +210,24 @@ export const VERDICT: Record<Session["verdict"], { label: string; variant: "succ
 export const base = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
 
 export function clock(ts: string): string {
-  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return new Date(ts).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 export function when(ts: string): string {
   const d = new Date(ts);
   const today = new Date().toDateString() === d.toDateString();
-  return today ? clock(ts) : d.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return today
+    ? clock(ts)
+    : d.toLocaleString([], {
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
 }
 
 export function span(a: string, b: string): string {
@@ -156,3 +242,33 @@ export const VERIFY: Record<string, { state: CellState; label: string }> = {
   none: { state: "missed", label: "有写入, 没有 verify 存档点" },
   "": { state: "none", label: "没有写入" },
 };
+
+export const OUTCOME: Record<
+  Outcome,
+  {
+    label: string;
+    dot: "success" | "warning" | "destructive" | "info" | "muted";
+    bar: string;
+  }
+> = {
+  shipped: { label: "已推送", dot: "success", bar: "bg-success" },
+  committed: { label: "已提交", dot: "success", bar: "bg-success/70" },
+  verified: { label: "改完已验证", dot: "info", bar: "bg-sky-500" },
+  unverified: { label: "改完没验证", dot: "warning", bar: "bg-amber-500" },
+  read_only: { label: "只读", dot: "muted", bar: "bg-muted-foreground/30" },
+};
+
+export const PROBLEM: Record<string, string> = {
+  fail: "命令失败",
+  commit_fail: "提交失败",
+  gate: "提交检查未过",
+  conflict: "写入冲突",
+  reread: "反复读同一文件",
+  loop: "重复跑同一命令",
+  missed: "漏读 AGENTS.md",
+  build_before_entry: "没进 pstack 就动手",
+  no_playbook: "没选 playbook 就动手",
+  commit_unverified: "改完没验证就提交",
+};
+
+export const problemCount = (s: Session) => s.episodes.reduce((n, e) => n + e.problems.length, 0);
