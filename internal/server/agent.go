@@ -24,6 +24,7 @@ type Server struct {
 	ops    opLog
 	remote remoteLimiter
 	collab collab
+	tasks  pstackTasks
 }
 
 func (s *Server) PublicURL() string { return s.Tunnel.URL() }
@@ -65,6 +66,7 @@ func (l *opLog) list() []opEntry {
 type reqCtx struct {
 	tok    *Token
 	ws     *Workspace
+	pstack PstackLevel // resolved for the connection that owns the session
 	root   string
 	branch string
 	base   string
@@ -124,6 +126,7 @@ func (s *Server) AgentHandler() http.Handler {
 				return
 			}
 			queues := []string{tok.ID, tok.Home}
+			owner, lvl := tok.ID, s.pstackLevel(ws, tok)
 			if r.Header.Get(proto.HomeHeader) != "" && !ws.HomeLib {
 				ht, _, err := s.Store.HomeToken(tok)
 				if err != nil || ht == nil {
@@ -136,7 +139,7 @@ func (s *Server) AgentHandler() http.Handler {
 				}
 				secret = ht.Secret
 			}
-			c := &reqCtx{tok: tok, ws: ws, secret: secret}
+			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl}
 			root, branch, base, err := ensureWorker(ws, tok)
 			if err != nil {
 				writeErr(w, err)
@@ -146,6 +149,12 @@ func (s *Server) AgentHandler() http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			s.watch(ws)
 			paths := peekPaths(r)
+			gx := newGateCtx(c, peekGate(r, op), time.Now())
+			if err := s.pstackGate(c, owner, lvl, gx); err != nil {
+				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: gx.req.path + gx.req.cmd, Note: err.Error()})
+				writeErr(w, err)
+				return
+			}
 			s.rescan(c)
 			// one login sees the notices of both its project token and its home token
 			var notes []string
@@ -157,6 +166,7 @@ func (s *Server) AgentHandler() http.Handler {
 			setNotices(w, notes)
 			target, err := fn(w, r, c)
 			if err == nil {
+				s.tasks.record(owner, gx.step)
 				s.track(c, op, paths)
 				s.observe(c, op, r, paths)
 			} else {
@@ -185,7 +195,7 @@ func (s *Server) AgentHandler() http.Handler {
 			mode = "worker"
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
-			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Home: s.homeName(c.ws)})
+			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack)})
 		return "", nil
 	})
 	// Agent 自己把 worker 分支合进用户当前分支: 与面板的合并相同, 有冲突或用户目录有未提交修改就撤销并报错

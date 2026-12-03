@@ -34,7 +34,8 @@ type Session struct {
 	Verified   string            `json:"verified,omitempty"`
 	Flow       *Flow             `json:"flow,omitempty"` // pstack stages, nil when none was touched
 	Episodes   []Episode         `json:"episodes"`
-	Active     bool              `json:"active"` // last event within the online window
+	Active     bool              `json:"active"`           // last event within the online window
+	Pstack     PstackLevel       `json:"pstack,omitempty"` // the connection's level now
 	Events     []Event           `json:"events,omitempty"`
 }
 

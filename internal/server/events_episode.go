@@ -33,7 +33,7 @@ type Episode struct {
 
 // Problem is one thing in a task worth a look.
 type Problem struct {
-	Kind   string    `json:"kind"` // fail, commit_fail, gate, conflict, reread, loop, missed, or a flow flag
+	Kind   string    `json:"kind"` // fail, commit_fail, gate, conflict, reread, loop, missed, pstack, or a flow flag
 	At     time.Time `json:"at"`
 	Detail string    `json:"detail,omitempty"`
 }
@@ -98,8 +98,7 @@ func Episodes(evs []Event, chains []Chain, flags []flagHit) []Episode {
 		if i < len(evs) && i > from {
 			e := &evs[i]
 			st, _ := stageOf(e)
-			cut := e.TS.Sub(evs[i-1].TS) > EpisodeGap || ((st == "entry" || (e.Op == "connect" && e.Via == "login")) && wrote) ||
-				(isWrite(e) && committed)
+			cut := cutsTask(e.TS.Sub(evs[i-1].TS), st == "entry" || (e.Op == "connect" && e.Via == "login"), isWrite(e), wrote, committed)
 			if !cut {
 				wrote = wrote || isWrite(e)
 				committed = committed || committedBy(e)
@@ -189,6 +188,8 @@ func newEpisode(all []Event, from, to int, chains []Chain, flags []flagHit) Epis
 			}
 		case "conflict":
 			add("conflict", e.TS, e.Path)
+		case "pstack":
+			add("pstack", e.TS, pstackProblem(e))
 		case "ckpt":
 			if e.Ckpt != nil {
 				lastCkpt = e.Ckpt.Decision

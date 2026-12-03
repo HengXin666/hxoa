@@ -57,7 +57,8 @@ type Hello struct {
 	Branch    string `json:"branch,omitempty"`
 	Base      string `json:"base_branch,omitempty"`
 	Exec      bool   `json:"exec"`
-	Home      string `json:"home,omitempty"` // paired home library, reached with hxoa -H
+	Home      string `json:"home,omitempty"`   // paired home library, reached with hxoa -H
+	Pstack    string `json:"pstack,omitempty"` // hint or enforce: how hxoad holds this connection to pstack
 }
 
 type Entry struct {

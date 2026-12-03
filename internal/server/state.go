@@ -29,8 +29,9 @@ type Workspace struct {
 	// HomeLib marks a workspace registered as a home repo. Only these can
 	// be picked as another workspace's Home; they are listed apart from the
 	// project workspaces in the panel and never have a home repo themselves.
-	HomeLib bool      `json:"home_lib,omitempty"`
-	Created time.Time `json:"created"`
+	HomeLib bool        `json:"home_lib,omitempty"`
+	Pstack  PstackLevel `json:"pstack,omitempty"` // default for its connections; "" is automatic
+	Created time.Time   `json:"created"`
 }
 
 // Token is one connection identity. Deleting it cuts that agent off at once and
@@ -44,10 +45,11 @@ type Token struct {
 	LastSeen  time.Time   `json:"last_seen,omitempty"`
 	LastIP    string      `json:"last_ip,omitempty"`
 	Ops       int64       `json:"ops"`
-	Bye       bool        `json:"bye,omitempty"`   // client logged out; next request revives it
-	Check     *CheckState `json:"check,omitempty"` // last commit gate
-	Home      string      `json:"home,omitempty"`  // paired token in the workspace's home repo
-	Auto      bool        `json:"auto,omitempty"`  // created by pairing; goes when no token points at it
+	Bye       bool        `json:"bye,omitempty"`    // client logged out; next request revives it
+	Check     *CheckState `json:"check,omitempty"`  // last commit gate
+	Home      string      `json:"home,omitempty"`   // paired token in the workspace's home repo
+	Auto      bool        `json:"auto,omitempty"`   // created by pairing; goes when no token points at it
+	Pstack    PstackLevel `json:"pstack,omitempty"` // override of the workspace level; "" inherits
 }
 
 // TunnelConfig is how hxoad exposes the agent API. The Cloudflare API token
@@ -280,6 +282,7 @@ type WorkspacePatch struct {
 	Exec    *bool
 	Home    *string // "" unpairs
 	HomeLib *bool   // register as / turn back from a home library
+	Pstack  *PstackLevel
 }
 
 func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, home *string) (*Workspace, error) {
@@ -346,6 +349,9 @@ func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) 
 		w.Exec = *exec
 	}
 	w.HomeLib = lib
+	if p.Pstack != nil {
+		w.Pstack = *p.Pstack
+	}
 	if home != nil && *home != w.Home {
 		w.Home = *home
 		// pairings to the old home repo go; new ones are made on demand
