@@ -71,6 +71,7 @@ type stateFile struct {
 	Tunnel     *TunnelConfig `json:"tunnel,omitempty"`
 	Admins     []*AdminToken `json:"admin_tokens,omitempty"`
 	Update     *UpdateConfig `json:"update,omitempty"`
+	Observe    *Baseline     `json:"observe,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -82,6 +83,7 @@ type Store struct {
 	tunnel    TunnelConfig
 	admins    map[string]*AdminToken // by secret hash
 	update    UpdateConfig
+	baseline  Baseline
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -117,6 +119,9 @@ func OpenStore(dir string) (*Store, error) {
 		}
 		if f.Update != nil {
 			s.update = *f.Update
+		}
+		if f.Observe != nil {
+			s.baseline = *f.Observe
 		}
 		if s.migrateHomeLibsLocked() {
 			if err := s.saveLocked(); err != nil {
@@ -160,6 +165,10 @@ func (s *Store) saveLocked() error {
 	if s.update != (UpdateConfig{}) {
 		uc := s.update
 		f.Update = &uc
+	}
+	if s.baseline.Cutoff != nil || s.baseline.Locked {
+		b := s.baseline
+		f.Observe = &b
 	}
 	for _, w := range s.ws {
 		f.Workspaces = append(f.Workspaces, w)

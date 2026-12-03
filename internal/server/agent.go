@@ -159,6 +159,8 @@ func (s *Server) AgentHandler() http.Handler {
 			if err == nil {
 				s.track(c, op, paths)
 				s.observe(c, op, r, paths)
+			} else {
+				s.conflictEvent(c, op, err, paths)
 			}
 			e := opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: target, OK: err == nil}
 			if err != nil {

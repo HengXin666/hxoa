@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -288,4 +289,23 @@ func (s *Server) ckptEvent(c *reqCtx, req *proto.CkptReq) time.Time {
 		Evidence: clip(req.Evidence, 300), Result: clip(req.Result, 300)}
 	s.Events.Add(func() []Event { return []Event{e} })
 	return now
+}
+
+// conflictEvent records a write refused because the file changed since the
+// agent read it.
+func (s *Server) conflictEvent(c *reqCtx, op string, err error, paths []string) {
+	var ae *apiErr
+	if s.Events == nil || !writeOps[op] || !errors.As(err, &ae) || ae.code != proto.CodeConflict {
+		return
+	}
+	base := s.eventBase(c, time.Now())
+	for _, p := range paths {
+		abs := p
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(base.Root, filepath.FromSlash(cleanRel(p)))
+		}
+		e := base
+		e.Op, e.Act, e.Path = "conflict", op, relOrAbs(base.Root, abs)
+		s.Events.Add(func() []Event { return []Event{e} })
+	}
 }

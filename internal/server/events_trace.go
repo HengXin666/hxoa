@@ -42,6 +42,11 @@ func WriteTrace(b *strings.Builder, ss []Session, loc *time.Location) {
 			if i >= skipFrom && i < skipTo {
 				continue
 			}
+			for k, ep := range s.Episodes {
+				if ep.From == i {
+					fmt.Fprintf(b, "### task %d %s [%s] problems=%d\n", k+1, ep.Title, ep.Outcome, len(ep.Problems))
+				}
+			}
 			e := &evs[i]
 			st, _ := stageOf(e)
 			mark := "  "
@@ -93,7 +98,7 @@ func traceWhat(e *Event) string {
 	return w
 }
 
-// traceRoute: GET /api/observe/trace?since=<duration>&session=<id>&label=<label>, text/plain.
+// traceRoute: GET /api/observe/trace?since=<duration>&session=<id>&label=<label>&all=1, text/plain.
 func (s *Server) traceRoute(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/observe/trace", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -102,13 +107,9 @@ func (s *Server) traceRoute(mux *http.ServeMux) {
 			return
 		}
 		s.Events.Flush()
-		since := 24 * time.Hour
-		if d, err := time.ParseDuration(r.URL.Query().Get("since")); err == nil && d > 0 {
-			since = d
-		}
 		q := r.URL.Query()
 		var out []Session
-		for _, ss := range Sessionize(ReadEvents(s.Events.Dir(), time.Now().Add(-since)), SessionGap) {
+		for _, ss := range Sessionize(ReadEvents(s.Events.Dir(), s.observeSince(r, 24*time.Hour)), SessionGap) {
 			if (q.Get("session") == "" || ss.ID == q.Get("session")) && (q.Get("label") == "" || ss.Label == q.Get("label")) {
 				out = append(out, ss)
 			}

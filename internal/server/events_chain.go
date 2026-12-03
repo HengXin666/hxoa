@@ -33,6 +33,8 @@ type Session struct {
 	Ckpts      []CkptAt          `json:"ckpts"`
 	Verified   string            `json:"verified,omitempty"`
 	Flow       *Flow             `json:"flow,omitempty"` // pstack stages, nil when none was touched
+	Episodes   []Episode         `json:"episodes"`
+	Active     bool              `json:"active"` // last event within the online window
 	Events     []Event           `json:"events,omitempty"`
 }
 
@@ -120,7 +122,9 @@ func newSession(evs []Event) Session {
 	s.Skills = SkillsOf(evs)
 	s.Ckpts = ckptsOf(evs)
 	s.Verified = Verified(evs)
-	s.Flow = FlowOf(evs)
+	var hits []flagHit
+	s.Flow, hits = flowOf(evs)
+	s.Episodes = Episodes(evs, s.Chains, hits)
 	return s
 }
 

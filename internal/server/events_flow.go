@@ -107,6 +107,12 @@ func filepath2slash(p string) string { return strings.ReplaceAll(p, "\\", "/") }
 
 // FlowOf builds the walk; nil when no event is a pstack step.
 func FlowOf(evs []Event) *Flow {
+	f, _ := flowOf(evs)
+	return f
+}
+
+// flowOf also returns when each flag was first raised.
+func flowOf(evs []Event) (*Flow, []flagHit) {
 	list := make([]Event, len(evs))
 	copy(list, evs)
 	sort.SliceStable(list, func(i, j int) bool { return list[i].TS.Before(list[j].TS) })
@@ -119,7 +125,7 @@ func FlowOf(evs []Event) *Flow {
 			continue
 		}
 		failed := list[i].Code != nil && *list[i].Code != 0
-		g.see(st, failed)
+		g.see(st, failed, list[i].TS)
 		n := len(f.Steps)
 		if n > 0 && f.Steps[n-1].Stage == st {
 			s := &f.Steps[n-1]
@@ -147,10 +153,10 @@ func FlowOf(evs []Event) *Flow {
 		f.Steps = append(f.Steps, step)
 	}
 	if len(f.Steps) == 0 {
-		return nil
+		return nil, nil
 	}
 	f.Flags = g.done()
-	return f
+	return f, g.hits
 }
 
 // flagger collects the record-only rule breaks of one walk, event by event:
@@ -158,15 +164,25 @@ func FlowOf(evs []Event) *Flow {
 type flagger struct {
 	entered, playbook, built, dirty bool
 	flags                           []string
+	hits                            []flagHit
+	at                              time.Time
+}
+
+// flagHit is a flag and the event that raised it.
+type flagHit struct {
+	Flag string
+	At   time.Time
 }
 
 func (g *flagger) add(s string) {
 	if !hasStr(g.flags, s) {
 		g.flags = append(g.flags, s)
+		g.hits = append(g.hits, flagHit{s, g.at})
 	}
 }
 
-func (g *flagger) see(stage string, failed bool) {
+func (g *flagger) see(stage string, failed bool, at time.Time) {
+	g.at = at
 	switch stage {
 	case "entry":
 		g.entered = true
