@@ -1,173 +1,9 @@
-// pstack 统计: 所有会话在 pstack 状态机里走过的节点与转换, 汇总成一张状态图
+// pstack 统计: where every session is in the pstack state machine now, plus aggregate counts.
 import { AlertTriangle, BookOpen, GitBranch } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { clock, type FlowStep, type Session, type Stage } from "@/components/observe/model";
-
-export const STAGES: {
-  key: Stage;
-  label: string;
-  hint: string;
-  bar: string;
-  dot: string;
-}[] = [
-  {
-    key: "entry",
-    label: "进入",
-    hint: "读了 poteto-mode 的 SKILL.md 或 worker.md",
-    bar: "bg-violet-500",
-    dot: "fill-violet-500",
-  },
-  {
-    key: "playbook",
-    label: "选 playbook",
-    hint: "读了 poteto-mode/playbooks/<名>.md",
-    bar: "bg-indigo-500",
-    dot: "fill-indigo-500",
-  },
-  {
-    key: "design",
-    label: "设计 / 原则",
-    hint: "读了别的 pstack skill (architect, arena, principle-* ...), 或非 verify 的存档点",
-    bar: "bg-sky-500",
-    dot: "fill-sky-500",
-  },
-  {
-    key: "build",
-    label: "实现",
-    hint: "写入文件",
-    bar: "bg-amber-500",
-    dot: "fill-amber-500",
-  },
-  {
-    key: "verify",
-    label: "验证",
-    hint: "跑了测试 / 构建 / 类型检查, 或 verify 存档点",
-    bar: "bg-emerald-500",
-    dot: "fill-emerald-500",
-  },
-  {
-    key: "commit",
-    label: "提交",
-    hint: "git commit 成功",
-    bar: "bg-teal-600",
-    dot: "fill-teal-600",
-  },
-  {
-    key: "ship",
-    label: "推送 / PR",
-    hint: "git push, gh pr create / merge",
-    bar: "bg-primary",
-    dot: "fill-primary",
-  },
-];
-const IDX: Record<string, number> = Object.fromEntries(STAGES.map((s, i) => [s.key, i]));
-IDX.start = -1;
-export const LABEL: Record<string, string> = Object.fromEntries(STAGES.map((s) => [s.key, s.label]));
-
-const FLAGS: Record<string, string> = {
-  build_before_entry: "没进 pstack 就动手",
-  no_playbook: "没选 playbook 就动手",
-  commit_unverified: "改完没验证就提交",
-  unverified_end: "最后的改动没验证",
-};
-
-// Aggregate edges and how many sessions reached each stage.
-function aggregate(ss: Session[]) {
-  const edges: Record<string, number> = {};
-  const reach: Record<string, number> = {};
-  for (const s of ss) {
-    if (!s.flow) continue;
-    for (const [k, n] of Object.entries(s.flow.edges)) edges[k] = (edges[k] ?? 0) + n;
-    for (const st of new Set(s.flow.steps.map((x) => x.stage))) reach[st] = (reach[st] ?? 0) + 1;
-  }
-  return {
-    edges,
-    reach,
-    started: Object.entries(edges)
-      .filter(([k]) => k.startsWith("start>"))
-      .reduce((a, [, n]) => a + n, 0),
-  };
-}
-
-const W = 1000,
-  Y = 125,
-  NW = 104,
-  NH = 46;
-const xOf = (i: number) => (i < 0 ? 46 : 150 + i * 122);
-
-function Diagram({ ss }: { ss: Session[] }) {
-  const { edges, reach, started } = aggregate(ss);
-  const max = Math.max(1, ...Object.values(edges));
-  const paths = Object.entries(edges).map(([k, n]) => {
-    const [a, b] = k.split(">");
-    const i = IDX[a],
-      j = IDX[b];
-    const w = 1.5 + (5 * n) / max;
-    const x1 = xOf(i),
-      x2 = xOf(j);
-    const back = j < i;
-    const skipVerify = i <= IDX.build && j >= IDX.commit && i >= 0;
-    const tone = back ? "stroke-amber-500" : skipVerify ? "stroke-destructive" : "stroke-muted-foreground/60";
-    const text = back ? "fill-amber-600 dark:fill-amber-400" : skipVerify ? "fill-destructive" : "fill-muted-foreground";
-    let d: string, lx: number, ly: number;
-    if (j === i + 1) {
-      d = `M ${x1 + (i < 0 ? 18 : NW / 2)} ${Y} L ${x2 - NW / 2 - 6} ${Y}`;
-      lx = (x1 + x2) / 2;
-      ly = Y - 7;
-    } else if (!back) {
-      const h = Math.min(30 + 12 * (j - i), 96);
-      d = `M ${x1} ${Y - NH / 2} C ${x1} ${Y - NH / 2 - h}, ${x2} ${Y - NH / 2 - h}, ${x2} ${Y - NH / 2 - 6}`;
-      lx = (x1 + x2) / 2;
-      ly = Y - NH / 2 - h * 0.75 - 4;
-    } else {
-      const h = 28 + 14 * (i - j);
-      d = `M ${x1} ${Y + NH / 2} C ${x1} ${Y + NH / 2 + h}, ${x2} ${Y + NH / 2 + h}, ${x2} ${Y + NH / 2 + 6}`;
-      lx = (x1 + x2) / 2;
-      ly = Y + NH / 2 + h * 0.75 + 12;
-    }
-    return { k, d, w, tone, text, lx, ly, n, back, a, b };
-  });
-  return (
-    <svg viewBox={`0 0 ${W} 240`} className="w-full" role="img" aria-label="pstack 状态图">
-      <defs>
-        <marker id="arr" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 0 0 L 10 5 L 0 10 z" className="fill-muted-foreground" />
-        </marker>
-      </defs>
-      {paths.map((p) => (
-        <g key={p.k}>
-          <title>{`${p.a === "start" ? "开始" : LABEL[p.a]} → ${LABEL[p.b]}: ${p.n} 次${p.back ? " (返工)" : ""}`}</title>
-          <path d={p.d} fill="none" strokeWidth={p.w} strokeLinecap="round" className={p.tone} markerEnd="url(#arr)" />
-          <text x={p.lx} y={p.ly} textAnchor="middle" className={cn("text-[11px] tabular-nums", p.text)}>
-            {p.n}
-          </text>
-        </g>
-      ))}
-      <g>
-        <circle cx={xOf(-1)} cy={Y} r={16} className="fill-muted stroke-border" />
-        <text x={xOf(-1)} y={Y + 4} textAnchor="middle" className="fill-muted-foreground text-[11px]">
-          开始
-        </text>
-        <text x={xOf(-1)} y={Y + 32} textAnchor="middle" className="fill-muted-foreground text-[10px] tabular-nums">
-          {started} 会话
-        </text>
-      </g>
-      {STAGES.map((s, i) => (
-        <g key={s.key}>
-          <title>{s.hint}</title>
-          <rect x={xOf(i) - NW / 2} y={Y - NH / 2} width={NW} height={NH} rx={10} className="fill-card stroke-border" strokeWidth={1} />
-          <circle cx={xOf(i) - NW / 2 + 12} cy={Y - 6} r={4} className={s.dot} />
-          <text x={xOf(i) - NW / 2 + 22} y={Y - 2} className="fill-foreground text-[12px] font-medium">
-            {s.label}
-          </text>
-          <text x={xOf(i) - NW / 2 + 12} y={Y + 15} className="fill-muted-foreground text-[10px] tabular-nums">
-            {reach[s.key] ?? 0} 个会话到过
-          </text>
-        </g>
-      ))}
-    </svg>
-  );
-}
+import { clock, type FlowStep, type Session } from "@/components/observe/model";
+import { LiveDiagram } from "./LiveDiagram";
+import { FLAGS, IDX, LABEL, STAGES } from "./stages";
 
 function stepTitle(s: FlowStep) {
   const d = s.detail?.length ? "\n" + s.detail.join("\n") : "";
@@ -236,11 +72,11 @@ export function FlowStats({ sessions }: { sessions: Session[] }) {
         <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">状态图</h2>
           <span className="text-muted-foreground text-xs">
-            {writers.length ? `${inPstack} / ${writers.length} 个写入会话先进了 pstack 再动手` : "还没有写入会话"} · 线粗 = 转换次数, 上方弧 = 跳步, 红 =
-            跳过验证, 下方黄弧 = 返工
+            每种颜色是一个会话最近一次任务走过的路, 圆点是它现在的位置 · 上方弧 = 跳步, 下方弧 = 返工 ·{" "}
+            {writers.length ? `${inPstack} / ${writers.length} 个写入会话先进了 pstack 再动手` : "还没有写入会话"}
           </span>
         </div>
-        <Diagram ss={ss} />
+        <LiveDiagram sessions={ss} />
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         <div className="bg-card rounded-xl border p-4">
