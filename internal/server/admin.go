@@ -203,7 +203,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			writeJSON(w, 404, map[string]any{"ok": false, "error": "令牌不存在"})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "prompt": s.Prompt(ws, t)})
+		writeJSON(w, 200, map[string]any{"ok": true, "prompt": s.tokenPrompt(ws, t)})
 	})
 
 	mux.HandleFunc("PATCH /api/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
