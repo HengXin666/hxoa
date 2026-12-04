@@ -21,6 +21,7 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	s.updateRoutes(mux)  // panel only: never reachable through /v1/admin/*
 	s.observeRoutes(mux) // panel only
 	s.promptRoutes(mux)  // panel only
+	s.tunnelRoutes(mux)  // panel only
 	s.traceRoute(mux)
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)
@@ -113,7 +114,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			}
 			out = append(out, v)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "workspaces": out, "server": ServerVersion})
+		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "reach": s.reachBrief(), "workspaces": out, "server": ServerVersion})
 	})
 
 	mux.HandleFunc("GET /api/ops", func(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +195,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			return
 		}
 		ws := s.Store.Workspace(t.Workspace)
-		writeJSON(w, 200, map[string]any{"ok": true, "token": t, "prompt": s.Prompt(ws, t)})
+		writeJSON(w, 200, map[string]any{"ok": true, "token": t, "prompt": s.Prompt(ws, t), "reach": s.reachBrief()})
 	})
 
 	mux.HandleFunc("GET /api/tokens/{id}/prompt", func(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +204,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			writeJSON(w, 404, map[string]any{"ok": false, "error": "令牌不存在"})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "prompt": s.tokenPrompt(ws, t)})
+		writeJSON(w, 200, map[string]any{"ok": true, "prompt": s.tokenPrompt(ws, t), "reach": s.reachBrief()})
 	})
 
 	mux.HandleFunc("PATCH /api/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {

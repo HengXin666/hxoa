@@ -1,33 +1,38 @@
 import * as React from "react";
-import { CheckCircle2, ChevronDown, Cloud, Copy, Loader2, Power, Stethoscope, XCircle, Zap } from "lucide-react";
+import { CheckCircle2, ChevronDown, Cloud, Copy, Loader2, Network, Power, Stethoscope, Terminal, Waypoints, XCircle, Zap } from "lucide-react";
 import { toast } from "sonner";
-import { api, type CheckStep, type Tunnel } from "@/lib/api";
+import { api, type CheckStep, type ReachBrief, type Tunnel } from "@/lib/api";
+import { unreachable, VIA_TEXT } from "@/lib/reach";
 import { cn, copyText } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Mono } from "@/components/ui/mono";
+import DoctorCard from "@/components/net/DoctorCard";
+import ReachStats from "@/components/net/ReachStats";
+import { CustomForm, FixedDomainForm, LineSelect, NgrokForm } from "@/components/net/ProviderForms";
 
 export type Health = { tone: "ok" | "wait" | "bad" | "off"; title: string };
 
-export function tunnelHealth(t: Tunnel, publicUrl: string): Health {
+export function tunnelHealth(t: Tunnel, publicUrl: string, reach?: ReachBrief | null): Health {
+  if (publicUrl && unreachable(reach)) return { tone: "bad", title: "公网不通" };
   if (t.fixed || t.mode === "external") return publicUrl ? { tone: "ok", title: "固定地址" } : { tone: "bad", title: "未配置" };
   if (t.mode === "off") return { tone: "off", title: "未开启" };
   if (t.state === "running" && publicUrl) return { tone: "ok", title: "已连通" };
   if (t.state === "error") return { tone: "bad", title: "连接出错" };
-  if (t.state === "downloading") return { tone: "wait", title: "正在下载 cloudflared" };
-  return { tone: "wait", title: "正在连接 Cloudflare" };
+  if (t.state === "downloading") return { tone: "wait", title: "正在下载" };
+  return { tone: "wait", title: "正在连接" };
 }
 
-const MODE_TEXT: Record<string, string> = { quick: "快速隧道", token: "固定域名 (Cloudflare 隧道)", external: "外部 cloudflared", off: "未开启" };
+type Form = "" | "token" | "ngrok" | "custom";
 
-export default function NetworkView({ tunnel: t, publicUrl, run }: { tunnel: Tunnel; publicUrl: string; run: Run }) {
-  const h = tunnelHealth(t, publicUrl);
-  const fixed = !!t.fixed || t.mode === "external";
+export default function NetworkView({ tunnel: t, publicUrl, reach, run }: { tunnel: Tunnel; publicUrl: string; reach: ReachBrief; run: Run }) {
+  const h = tunnelHealth(t, publicUrl, reach);
   const [check, setCheck] = React.useState<{ healthy: boolean; steps: CheckStep[] } | null>(null);
   const [checking, setChecking] = React.useState(false);
-  const [setup, setSetup] = React.useState(false);
+  const [form, setForm] = React.useState<Form>("");
   const [logs, setLogs] = React.useState(false);
+  const bad = unreachable(reach);
+  const s = t.settings;
 
   async function runCheck() {
     setChecking(true);
@@ -40,13 +45,17 @@ export default function NetworkView({ tunnel: t, publicUrl, run }: { tunnel: Tun
     }
   }
 
-  const sub = fixed
-    ? "地址由部署配置固定 (反向代理或命名隧道), AI 用它连进来, 重启也不会变。"
+  const pick = (mode: string, ok: string) => () => {
+    setForm("");
+    run(() => api("POST", "api/tunnel/mode", { mode }), ok);
+  };
+  const sub = t.fixed
+    ? "地址由部署配置固定 (反向代理或外部隧道), hxoad 管不到它的进程。连不上时先做下面的网络体检, 或在下面换成 hxoad 自己管的方式。"
     : t.mode === "off"
-      ? "还没开启。开一个隧道, AI 就能从外面连到这台机器。cloudflared 不用自己装。"
+      ? "还没开启。开一个隧道, AI 就能从外面连到这台机器, 需要的程序 hxoad 会自己下载。"
       : t.mode === "quick"
         ? "快速隧道免账号, 但 hxoad 每次重启地址都会变, 连接提示要重发。长期用请换固定域名。"
-        : "固定域名, 重启不变。";
+        : `正在用 ${VIA_TEXT[t.mode] ?? t.mode}。选择会保存, hxoad 重启后还是这种方式。`;
 
   return (
     <section className="grid gap-6">
@@ -82,7 +91,11 @@ export default function NetworkView({ tunnel: t, publicUrl, run }: { tunnel: Tun
           </Button>
         </div>
 
-        {t.hint ? (
+        {bad ? (
+          <p role="alert" className="bg-destructive/10 text-destructive rounded-md px-3 py-2 text-sm">
+            公网现在连不进来{reach.down_since ? ` (从 ${new Date(reach.down_since).toLocaleTimeString()} 起)` : ""}: {bad.detail}。这时复制的连接提示 AI 也用不了, 先做下面的网络体检。
+          </p>
+        ) : t.hint ? (
           <p className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">{t.hint}</p>
         ) : t.error && h.tone === "bad" ? (
           <p className="text-destructive text-sm">{t.error}</p>
@@ -92,12 +105,12 @@ export default function NetworkView({ tunnel: t, publicUrl, run }: { tunnel: Tun
 
         {check && (
           <ol className="grid gap-2 border-t pt-4">
-            {check.steps.map((s) => (
-              <li key={s.name} className="flex items-start gap-2.5 text-sm">
-                {s.ok ? <CheckCircle2 className="text-success mt-0.5 size-4 shrink-0" /> : <XCircle className="text-destructive mt-0.5 size-4 shrink-0" />}
-                <span className="w-20 shrink-0 font-medium">{s.name}</span>
-                <span className={cn("min-w-0 flex-1", !s.ok && "text-destructive")}>{s.detail}</span>
-                {s.ok && s.ms ? <span className="text-muted-foreground text-xs tabular-nums">{s.ms} ms</span> : null}
+            {check.steps.map((st) => (
+              <li key={st.name} className="flex items-start gap-2.5 text-sm">
+                {st.ok ? <CheckCircle2 className="text-success mt-0.5 size-4 shrink-0" /> : <XCircle className="text-destructive mt-0.5 size-4 shrink-0" />}
+                <span className="w-20 shrink-0 font-medium">{st.name}</span>
+                <span className={cn("min-w-0 flex-1", !st.ok && "text-destructive")}>{st.detail}</span>
+                {st.ok && st.ms ? <span className="text-muted-foreground text-xs tabular-nums">{st.ms} ms</span> : null}
               </li>
             ))}
             {check.healthy && <li className="text-success pl-6 text-sm">一切正常, AI 可以用连接提示连进来。</li>}
@@ -106,43 +119,70 @@ export default function NetworkView({ tunnel: t, publicUrl, run }: { tunnel: Tun
 
         <dl className="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 border-t pt-4 text-sm">
           <dt>方式</dt>
-          <dd className="text-foreground">{fixed ? "固定地址" : (MODE_TEXT[t.mode] ?? t.mode)}</dd>
+          <dd className="text-foreground">{VIA_TEXT[t.via] ?? t.mode}</dd>
           {t.network && (
             <>
               <dt>线路</dt>
               <dd className="text-foreground">{t.network}</dd>
             </>
           )}
+          {t.fixed_url && !t.fixed && (
+            <>
+              <dt>备用</dt>
+              <dd>关闭 hxoad 管的隧道后回到 {t.fixed_url}</dd>
+            </>
+          )}
         </dl>
       </div>
 
-      {!fixed && (
+      <DoctorCard run={run} />
+      <ReachStats />
+
+      {t.mode !== "external" && (
         <div className="grid gap-3">
           <h2 className="text-sm font-medium">换一种方式</h2>
           <div className="grid gap-3 sm:grid-cols-3">
+            <ModeCard active={t.mode === "quick"} icon={<Zap />} title="Cloudflare 快速隧道" desc="免账号, 一键开。地址随重启变化。走 7844 端口。" onClick={pick("quick", "已开启快速隧道")} />
             <ModeCard
-              active={t.mode === "quick"}
-              icon={<Zap />}
-              title="快速隧道"
-              desc="免账号, 一键开。地址随重启变化。"
-              onClick={() => run(() => api("POST", "api/tunnel/mode", { mode: "quick" }), "已开启快速隧道")}
+              active={t.mode === "token" || form === "token"}
+              icon={<Cloud />}
+              title="Cloudflare 固定域名"
+              desc="用你托管在 Cloudflare 的域名, 地址永久不变。走 7844 端口。"
+              onClick={() => setForm(form === "token" ? "" : "token")}
             />
             <ModeCard
-              active={t.mode === "token" || setup}
-              icon={<Cloud />}
-              title="固定域名"
-              desc="用你在 Cloudflare 的域名, 地址永久不变。"
-              onClick={() => setSetup(!setup)}
+              active={t.mode === "tailscale"}
+              icon={<Network />}
+              title="Tailscale Funnel"
+              desc={s.tools.tailscale ? "走 443, TLS 在本机结束, 最安全; 地址固定为 *.ts.net。" : "需先安装 Tailscale 并 tailscale up。走 443, TLS 在本机结束。"}
+              onClick={pick("tailscale", "已切换到 Tailscale Funnel")}
+            />
+            <ModeCard
+              active={t.mode === "ngrok" || form === "ngrok"}
+              icon={<Waypoints />}
+              title="ngrok"
+              desc="免费账号送一个固定域名, 走 443, 校园网一般能通。"
+              onClick={() => setForm(form === "ngrok" ? "" : "ngrok")}
+            />
+            <ModeCard
+              active={t.mode === "custom" || form === "custom"}
+              icon={<Terminal />}
+              title="自定义命令"
+              desc="frp, ssh -R (localhost.run) 等, hxoad 负责常驻重启。"
+              onClick={() => setForm(form === "custom" ? "" : "custom")}
             />
             <ModeCard
               active={t.mode === "off"}
               icon={<Power />}
-              title="关闭"
-              desc="只在本机或局域网用。"
-              onClick={() => run(() => api("POST", "api/tunnel/mode", { mode: "off" }), "隧道已关闭")}
+              title={t.fixed_url ? "只用固定地址" : "关闭"}
+              desc={t.fixed_url ? "hxoad 不管隧道, AI 用启动参数给的地址。" : "只在本机或局域网用。"}
+              onClick={pick("off", "隧道已关闭")}
             />
           </div>
-          {setup && <FixedDomainForm run={run} onDone={() => setSetup(false)} />}
+          {form === "token" && <FixedDomainForm run={run} onDone={() => setForm("")} />}
+          {form === "ngrok" && <NgrokForm s={s} run={run} onDone={() => setForm("")} />}
+          {form === "custom" && <CustomForm s={s} run={run} onDone={() => setForm("")} />}
+          {(t.mode === "quick" || t.mode === "token") && <LineSelect mode={t.mode} value={s.protocol ?? ""} run={run} />}
         </div>
       )}
 
@@ -150,7 +190,7 @@ export default function NetworkView({ tunnel: t, publicUrl, run }: { tunnel: Tun
         <div className="grid gap-2">
           <button onClick={() => setLogs(!logs)} className="text-muted-foreground hover:text-foreground flex w-fit cursor-pointer items-center gap-1 text-xs">
             <ChevronDown className={cn("size-3.5 transition-transform", !logs && "-rotate-90")} />
-            cloudflared 原始日志 (排查用, 平时不用看)
+            隧道程序原始日志 (排查用, 平时不用看)
           </button>
           {logs && (
             <pre className="bg-muted max-h-80 overflow-auto rounded-lg p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">{t.logs.join("\n")}</pre>
@@ -184,52 +224,5 @@ function ModeCard({ active, icon, title, desc, onClick }: { active: boolean; ico
       </span>
       <span className="text-muted-foreground text-xs leading-relaxed">{desc}</span>
     </button>
-  );
-}
-
-function FixedDomainForm({ run, onDone }: { run: Run; onDone: () => void }) {
-  const [how, setHow] = React.useState<"auto" | "paste">("auto");
-  const [host, setHost] = React.useState("");
-  const [tok, setTok] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  async function submit() {
-    setBusy(true);
-    await run(async () => {
-      if (how === "auto") await api("POST", "api/tunnel/auto", { hostname: host, api_token: tok });
-      else await api("POST", "api/tunnel/token", { hostname: host, token: tok });
-      setTok("");
-      onDone();
-    }, "固定域名已配置");
-    setBusy(false);
-  }
-  return (
-    <div className="bg-card grid gap-4 rounded-xl border p-5">
-      <div className="flex gap-1">
-        <Button size="sm" variant={how === "auto" ? "secondary" : "ghost"} onClick={() => setHow("auto")}>
-          用 API 令牌自动配置
-        </Button>
-        <Button size="sm" variant={how === "paste" ? "secondary" : "ghost"} onClick={() => setHow("paste")}>
-          我已有隧道 token
-        </Button>
-      </div>
-      <p className="text-muted-foreground text-sm leading-relaxed">
-        {how === "auto"
-          ? "在 Cloudflare 的 My Profile → API Tokens 建一个令牌, 权限给 Cloudflare Tunnel 编辑、DNS 编辑、Zone 读取。hxoad 自动建隧道、写 DNS, 令牌只用这一次, 不保存。"
-          : "在 Zero Trust → Networks → Tunnels 新建隧道, Public hostname 指向 http://127.0.0.1:7070, 把安装命令或其中的 token 粘贴进来。"}
-      </p>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <Input placeholder="域名, 如 oa.example.com" value={host} onChange={(e) => setHost(e.target.value)} className="sm:max-w-64" />
-        <Input
-          type={how === "auto" ? "password" : "text"}
-          placeholder={how === "auto" ? "Cloudflare API 令牌" : "cloudflared ... --token eyJ... 或只粘 token"}
-          value={tok}
-          onChange={(e) => setTok(e.target.value)}
-        />
-        <Button onClick={submit} disabled={busy || !tok || (how === "auto" && !host)}>
-          {busy && <Loader2 className="animate-spin" />}
-          {how === "auto" ? "一键配置" : "保存并启动"}
-        </Button>
-      </div>
-    </div>
   );
 }

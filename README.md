@@ -33,6 +33,12 @@ docker compose up -d --build
 
 默认用免账号的 quick tunnel, 重启后地址会变 (面板和连接提示会自动用新地址)。要固定域名见 `docker-compose.named.yml`。
 
+穿透方式在面板「公网访问」里选, 选择会保存, 重启后不变: Cloudflare 快速隧道, Cloudflare 固定域名, Tailscale Funnel, ngrok, 或任意自定义命令 (frp, `ssh -R` 到 localhost.run 等)。Cloudflare 走 7844 端口, 校园网和公司网常被挡, 这时换走 443 的 Tailscale Funnel 或 ngrok。
+
+- 网络体检: 实测 DNS 是否被 TUN 代理改写, 443 与 7844 能否完成 TLS 握手 (分走系统路由和绕过代理从网卡直连两条), ngrok 和 Tailscale 是否可用, 给出结论和一键改法。隧道连续三次不通时自动体检, 只自动切换 Cloudflare 线路 (地址不变), 换提供商要你点。
+- 稳定性: 每分钟从公网地址回连自己一次 (和 AI 同一条路), 按方式统计 1 小时到 30 天的可用率, 延迟和断线次数, 存在数据目录的 `reach.json`。
+- 复制连接提示时会当场验证公网能连进来, 不通就红字提示, 免得粘给 AI 白粘。
+
 > Docker 模式下, AI 执行的命令跑在容器里 (镜像自带 git, gcc, python, node 等)。
 > 如果需要你本机的完整工具链和环境, 用下面的原生方式。
 

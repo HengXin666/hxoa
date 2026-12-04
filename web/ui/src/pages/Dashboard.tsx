@@ -170,7 +170,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   const ws = current?.kind === "ws" ? workspaces.find((w) => w.id === current.id) : undefined;
   const projects = workspaces.filter((w) => !w.home_lib);
   const libs = workspaces.filter((w) => w.home_lib);
-  const health = state ? tunnelHealth(state.tunnel, state.public_url) : null;
+  const health = state ? tunnelHealth(state.tunnel, state.public_url, state.reach) : null;
 
   return (
     <div className="flex h-svh flex-col">
@@ -294,7 +294,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
                 </Button>
               </div>
             )}
-            {state && current?.kind === "net" && <NetworkView tunnel={state.tunnel} publicUrl={state.public_url} run={run} />}
+            {state && current?.kind === "net" && <NetworkView tunnel={state.tunnel} publicUrl={state.public_url} reach={state.reach} run={run} />}
             {state && current?.kind === "remote" && <RemoteAdminView run={run} publicUrl={state.public_url} />}
             {state && current?.kind === "update" && <UpdateView server={state.server} upd={upd} />}
             {current?.kind === "observe" && !current.session && (
@@ -358,7 +358,15 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           if (id) setView({ kind: "ws", id });
         }}
       />
-      <PromptDialog value={prompt} onClose={() => setPrompt(null)} />
+      <PromptDialog
+        value={prompt}
+        reach={state?.reach}
+        onClose={() => setPrompt(null)}
+        onFix={() => {
+          setPrompt(null);
+          setView({ kind: "net" });
+        }}
+      />
       <AccountDialog open={account} onOpenChange={setAccount} auth={auth} onSaved={onAuthChange} />
     </div>
   );

@@ -86,16 +86,61 @@ export interface WorkspaceView {
   tokens: TokenView[];
 }
 
+export interface TunnelSettings {
+  protocol?: "" | "http2" | "quic";
+  ngrok_token: boolean;
+  ngrok_domain?: string;
+  command?: string;
+  custom_url?: string;
+  url_match?: string;
+  tools: Record<string, boolean>;
+}
+
 export interface Tunnel {
   mode: string;
   state: string;
   url?: string;
   error?: string;
   fixed?: boolean;
+  fixed_url?: string;
   hostname?: string;
   logs?: string[];
   hint?: string;
   network?: string;
+  via: string;
+  settings: TunnelSettings;
+}
+
+export interface ReachSample {
+  at: string;
+  via: string;
+  ok: boolean;
+  ms: number;
+  detail?: string;
+}
+
+export interface ReachBrief {
+  last?: ReachSample | null;
+  down_since?: string | null;
+  url: string;
+}
+
+export interface ReachWindow {
+  n: number;
+  ok: number;
+  avail: number;
+  avg_ms: number;
+  p50_ms: number;
+  p95_ms: number;
+  drops: number;
+}
+
+export interface ReachReport {
+  last?: ReachSample;
+  down_since?: string;
+  recent: ReachSample[];
+  paths: { via: string; windows: Record<string, ReachWindow>; last_at: string }[];
+  every_s: number;
 }
 
 export interface CheckStep {
@@ -108,6 +153,7 @@ export interface CheckStep {
 export interface State {
   public_url: string;
   tunnel: Tunnel;
+  reach: ReachBrief;
   workspaces: WorkspaceView[];
   server: string;
 }

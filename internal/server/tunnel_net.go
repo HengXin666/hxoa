@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -56,29 +55,37 @@ func probeNetwork(ctx context.Context) netEnv {
 	return e
 }
 
-// env returns cloudflared environment for this network. HTTP/2 always:
-// it passes through proxies and firewalls that drop UDP 7844.
-func (e netEnv) env() []string {
-	out := []string{"TUNNEL_TRANSPORT_PROTOCOL=http2"}
+// env returns cloudflared environment for this network. proto "" picks
+// HTTP/2 from the physical NIC, which passes firewalls that drop UDP 7844;
+// a forced protocol follows the system route, so a TUN proxy can carry it.
+func (e netEnv) env(proto string) []string {
+	p := proto
+	if p == "" {
+		p = "http2"
+	}
+	out := []string{"TUNNEL_TRANSPORT_PROTOCOL=" + p}
 	if e.FakeIP {
 		out = append(out, "TUNNEL_NO_PRECHECKS=true")
 		if len(e.Edges) > 0 {
 			out = append(out, "TUNNEL_EDGE="+strings.Join(e.Edges, ","))
 		}
-		if e.Bind != "" {
+		if e.Bind != "" && proto == "" {
 			out = append(out, "TUNNEL_EDGE_BIND_ADDRESS="+e.Bind)
 		}
 	}
 	return out
 }
 
-func (e netEnv) describe() string {
+func (e netEnv) describe(proto string) string {
+	name := map[string]string{"": "HTTP/2", "http2": "HTTP/2 (指定)", "quic": "QUIC (指定)"}[proto]
 	if !e.FakeIP {
-		return "HTTP/2 直连"
+		return name + " 直连"
 	}
-	s := "检测到本机代理的 fake-ip, 已绕开: HTTP/2"
-	if e.Bind != "" {
+	s := "检测到本机代理的 fake-ip, 已绕开 DNS: " + name
+	if e.Bind != "" && proto == "" {
 		s += ", 从网卡 " + e.Bind + " 直连"
+	} else {
+		s += ", 按系统路由 (可经代理)"
 	}
 	return s
 }
@@ -169,87 +176,31 @@ func diagnose(logs []string, state string) string {
 	case has("198.18."):
 		return "本机代理 (TUN fake-ip) 拦住了到 Cloudflare 的连接。hxoad 会自动改用 HTTP/2 和网卡直连, 重启隧道即可。"
 	case has("failed to dial to edge with quic"), has("UDP Connectivity"):
-		return "网络挡住了 UDP (QUIC), 正在改用 HTTP/2 重试。"
+		return "网络挡住了 UDP (QUIC)。在线路里改用 HTTP/2, 或换走 443 的 Tailscale Funnel / ngrok。"
 	case has("TLS handshake with edge"):
 		return "连得上 Cloudflare 但握手失败, 多半是代理或防火墙在中间截断, 稍后会自动重试。"
 	case has("Unauthorized"), has("invalid token"), has("Invalid tunnel secret"):
 		return "隧道 token 无效或隧道已被删除, 重新配置固定域名。"
 	case has("status 429"), has("429 Too Many Requests"), has("rate limit"):
 		return "Cloudflare 限流了快速隧道, 等几分钟再试, 或改用固定域名。"
+	case has("ERR_NGROK_4018"), has("ERR_NGROK_105"), has("authentication failed"):
+		return "ngrok authtoken 无效, 到 dashboard.ngrok.com 复制 Your Authtoken 重新填。"
+	case has("ERR_NGROK_108"):
+		return "这个 ngrok 账号已有一个会话在别处运行, 免费版只能同时开一个。"
+	case has("ERR_NGROK_"):
+		return "ngrok 报错, 展开原始日志看 ERR_NGROK 编号。"
+	case has("Funnel not available"), has("funnel is not enabled"), has("HTTPS is not enabled"):
+		return "这个 Tailscale 节点还没开 Funnel: 在管理台 Access controls 给它加 funnel 属性并开启 HTTPS 证书。"
+	case has("Access denied"), has("--operator"):
+		return "当前用户不能操作 tailscale, 执行一次 sudo tailscale set --operator=$USER 。"
+	case has("command not found"):
+		return "自定义命令里的程序没装, 或不在 PATH 里。"
+	case has("i/o timeout"), has("no recent network activity"):
+		return "连隧道服务器超时: 网络可能挡住了它的端口 (Cloudflare 用 7844)。可以改用走 443 的 Tailscale Funnel 或 ngrok, 或让代理转发这段流量。"
 	case has("no such host"), has("lookup "):
 		return "DNS 解析失败, 这台机器现在可能没联网。"
 	}
 	return ""
-}
-
-type CheckStep struct {
-	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail"`
-	MS     int64  `json:"ms,omitempty"`
-}
-
-// Check verifies the path an AI client takes: the local agent API, then
-// the public URL end to end. A healthy agent answers /v1/hello without a
-// token with 401 and code "auth".
-func (m *TunnelManager) Check(ctx context.Context, public string) []CheckStep {
-	steps := []CheckStep{}
-	probe := func(url string) (int, string, int64, error) {
-		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-		req.Header.Set("User-Agent", "hxoa/2") // the client's UA; some zones block others
-		t0 := time.Now()
-		r, err := http.DefaultClient.Do(req)
-		ms := time.Since(t0).Milliseconds()
-		if err != nil {
-			return 0, "", ms, err
-		}
-		defer r.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
-		return r.StatusCode, string(b), ms, nil
-	}
-	isAgent := func(code int, body string) bool {
-		return code == 401 && strings.Contains(body, `"code"`) && strings.Contains(body, "令牌")
-	}
-
-	code, body, ms, err := probe(m.target + "/v1/hello")
-	switch {
-	case err != nil:
-		steps = append(steps, CheckStep{Name: "本机 agent", Detail: "连不上 " + m.target + ": " + shortErr(err)})
-		return steps
-	case !isAgent(code, body):
-		steps = append(steps, CheckStep{Name: "本机 agent", Detail: fmt.Sprintf("%s 返回 %d, 不像 hxoad", m.target, code)})
-		return steps
-	default:
-		steps = append(steps, CheckStep{Name: "本机 agent", OK: true, Detail: m.target + " 正常", MS: ms})
-	}
-
-	if public == "" {
-		steps = append(steps, CheckStep{Name: "公网地址", Detail: "还没有公网地址, 先开启隧道或配置固定域名"})
-		return steps
-	}
-	code, body, ms, err = probe(strings.TrimRight(public, "/") + "/v1/hello")
-	s := CheckStep{Name: "公网访问", MS: ms}
-	switch {
-	case err != nil:
-		s.Detail = "访问 " + public + " 失败: " + shortErr(err)
-	case isAgent(code, body):
-		s.OK, s.Detail = true, "从公网能连到这台 hxoad"
-	case code == 530 || strings.Contains(body, "1033"):
-		s.Detail = "Cloudflare 找不到在线的隧道 (530/1033): cloudflared 没连上或已退出"
-	case code == 404:
-		s.Detail = "域名通了, 但 /v1/ 没转到 agent (" + strings.TrimPrefix(m.target, "http://") + ")"
-	case code == 403 && (strings.Contains(body, "Just a moment") || strings.Contains(body, "challenge-platform")):
-		s.Detail = "被 Cloudflare 质询拦截 (403): 关闭该域名的 Bot Fight 模式, 或在安全事件里找到拦截规则给 /v1/ 加跳过"
-	case code == 403:
-		s.Detail = "被防火墙或 WAF 拦截 (403), 给 hxoa 客户端放行 /v1/"
-	case code == 502 || code == 503 || code == 504:
-		s.Detail = fmt.Sprintf("反代或隧道连不上本机 agent (%d)", code)
-	default:
-		s.Detail = fmt.Sprintf("返回 %d, 不是 hxoad", code)
-	}
-	return append(steps, s)
 }
 
 func shortErr(err error) string {
