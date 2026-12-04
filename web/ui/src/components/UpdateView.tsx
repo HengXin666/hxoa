@@ -123,12 +123,15 @@ export default function UpdateView({
             ? `拉取 ${src.behind} 个提交, 构建并重启?`
             : "按当前源码重新构建并重启?"
           : `升级到 ${info?.latest} 并重启?`;
+    const swap = info?.hot
+      ? "热切换: 正在处理的请求先做完, 运行中的命令和隧道不中断, AI 那边无感。"
+      : "正在运行的命令会中断, 连接会断开几秒, 之后自动恢复。";
     const description =
       kind === "restart"
-        ? "正在运行的命令会中断, 连接会断开几秒, 之后自动恢复。"
+        ? swap
         : src
-          ? `在 ${src.dir} 里 git pull --ff-only, 构建面板和 hxoad, 校验通过才重启; 任何一步失败, 正在运行的版本都不受影响。`
-          : "从 GitHub 下载新版, 校验通过才重启; 正在运行的命令会中断, 连接会断开几秒。";
+          ? `在 ${src.dir} 里 git pull --ff-only, 构建面板和 hxoad, 校验通过才切换; 任何一步失败, 正在运行的版本都不受影响。${info?.hot ? swap : ""}`
+          : `从 GitHub 下载新版, 校验通过才切换。${swap}`;
     if (!(await confirm({ title, description, confirm: kind === "restart" ? "重启" : "开始" }))) return;
     try {
       const r = await api<{ job: UpdateJob }>("POST", kind === "restart" ? "api/restart" : "api/update");

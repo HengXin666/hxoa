@@ -42,6 +42,9 @@ func main() {
 		return
 	}
 	server.ExecStaged(*data)
+	if from := server.LoadHandoff(); from != "" {
+		log.Printf("从 %s 热切换到 %s", from, server.ServerVersion)
+	}
 
 	store, err := server.OpenStore(*data)
 	if err != nil {
@@ -81,14 +84,25 @@ func main() {
 	srv.Events = server.NewEventLog(filepath.Join(*data, "events"), store)
 	srv.Conns = conns
 
-	go func() {
-		log.Printf("agent API on %s", *agentAddr)
-		s := &http.Server{Addr: *agentAddr, Handler: srv.AgentHandler(), ReadHeaderTimeout: 10 * time.Second}
-		log.Fatal(s.ListenAndServe())
-	}()
+	agentL, err := server.Listen("agent", *agentAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	adminL, err := server.Listen("admin", *adminAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	agent := &server.Served{Name: "agent", L: agentL, Grace: 20 * time.Second,
+		Srv: &http.Server{Handler: srv.AgentHandler(), ReadHeaderTimeout: 10 * time.Second}}
+	admin := &server.Served{Name: "admin", L: adminL, Grace: 3 * time.Second,
+		Srv: &http.Server{Handler: srv.AdminHandler(web.FS()), ReadHeaderTimeout: 10 * time.Second}}
+	if os.Getenv("HXOA_COLD_UPGRADE") != "1" {
+		upd.Hot = &server.Handoff{DataDir: *data, Servers: []*server.Served{agent, admin}, Tunnel: tun, Flush: conns.Flush}
+	}
+	log.Printf("agent API on %s", *agentAddr)
+	go agent.Serve()
 	log.Printf("panel on http://%s", *adminAddr)
-	s := &http.Server{Addr: *adminAddr, Handler: srv.AdminHandler(web.FS()), ReadHeaderTimeout: 10 * time.Second}
-	log.Fatal(s.ListenAndServe())
+	admin.Serve()
 }
 
 func isLoopback(host string) bool {

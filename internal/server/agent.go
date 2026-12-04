@@ -117,6 +117,7 @@ func bearer(r *http.Request) string {
 
 // AgentHandler is the API exposed through the tunnel.
 func (s *Server) AgentHandler() http.Handler {
+	jobNotify = s.jobEnded
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
 		mux.HandleFunc(path, func(rw http.ResponseWriter, r *http.Request) {
@@ -329,13 +330,7 @@ func (s *Server) AgentHandler() http.Handler {
 		gated := done != nil
 		done = s.commitHook(c, done)
 		tokID := c.tok.ID
-		detached := func(j *job) {
-			msg := fmt.Sprintf("后台 job %s 已结束: 退出码 %d, 用时 %ds", j.id, j.code, int(j.ended.Sub(j.started).Seconds()))
-			if j.timedOut {
-				msg = fmt.Sprintf("后台 job %s 超时被终止 (%ds)", j.id, int(j.ended.Sub(j.started).Seconds()))
-			}
-			s.collab.push(tokID, msg+"; hxoa job "+j.id+" 看输出")
-		}
+		detached := func(j *job) { s.jobEnded(tokID, j) }
 		out, err := doExec(c.root, tokID, &req, done, detached)
 		if err != nil {
 			return req.Cmd, err
@@ -430,4 +425,13 @@ func (s *Server) gate(c *reqCtx, req *proto.ExecReq) func(*job) {
 		s.Store.SetCheck(id, st)
 		s.gateEvent(c, st)
 	}
+}
+
+// jobEnded tells the token that started a background job how it ended, on its next call.
+func (s *Server) jobEnded(tokID string, j *job) {
+	msg := fmt.Sprintf("后台 job %s 已结束: 退出码 %d, 用时 %ds", j.id, j.code, int(j.ended.Sub(j.started).Seconds()))
+	if j.timedOut {
+		msg = fmt.Sprintf("后台 job %s 超时被终止 (%ds)", j.id, int(j.ended.Sub(j.started).Seconds()))
+	}
+	s.collab.push(tokID, msg+"; hxoa job "+j.id+" 看输出")
 }

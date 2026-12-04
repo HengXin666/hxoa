@@ -266,6 +266,7 @@ export interface UpdateInfo {
   running: string;
   error?: string;
   mode: "release" | "source";
+  hot?: boolean;
   build: BuildInfo;
   source?: SourceInfo;
   candidates?: string[];

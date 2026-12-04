@@ -183,7 +183,11 @@ func (u *Updater) Start(kind string) (*UpdateJob, error) {
 // restartSoon marks the job restarting, gives the panel a moment to see it,
 // then execs; only a failed exec returns.
 func (u *Updater) restartSoon(to string, exec func() error) error {
-	u.logf("重启中, 连接会断开几秒")
+	if u.Hot != nil {
+		u.logf("热切换中: 正在处理的请求先做完, 运行中的命令和隧道不中断")
+	} else {
+		u.logf("重启中, 连接会断开几秒")
+	}
 	u.finish("restarting", to, nil)
 	time.Sleep(1500 * time.Millisecond)
 	if err := exec(); err != nil {

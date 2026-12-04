@@ -23,7 +23,8 @@ import (
 // the source checkout hxoad came from (update_source.go), is staged in the
 // data dir (always writable, whatever the install: systemd with a root-owned
 // binary, docker with a volume, a plain user binary) and the process execs
-// into it, keeping its PID so any supervisor sees no restart. On later starts
+// into it, keeping its PID so any supervisor sees no restart, and handing
+// over sockets, jobs and the tunnel (handoff.go). On later starts
 // the installed binary hands over to the staged one while it is newer.
 // Progress runs as one background job at a time (update_job.go).
 
@@ -37,7 +38,8 @@ type UpdateInfo struct {
 	Notes     string      `json:"notes,omitempty"`
 	Running   string      `json:"running"`
 	Error     string      `json:"error,omitempty"`
-	Mode      string      `json:"mode"` // release | source
+	Mode      string      `json:"mode"`          // release | source
+	Hot       bool        `json:"hot,omitempty"` // restarts hand over connections, jobs and the tunnel
 	Build     BuildInfo   `json:"build"`
 	Source    *SourceInfo `json:"source,omitempty"`
 	// Candidates are workspaces that are hxoa checkouts, offered as the
@@ -50,8 +52,9 @@ type UpdateInfo struct {
 // it was built from) and installs it.
 type Updater struct {
 	DataDir string
-	Before  func() // stop children (the tunnel) before exec
-	Store   *Store // update settings and workspaces; may be nil
+	Before  func()   // stop children (the tunnel) before a cold exec
+	Hot     *Handoff // set: upgrade without dropping connections, jobs or the tunnel
+	Store   *Store   // update settings and workspaces; may be nil
 	mu      sync.Mutex
 
 	jobMu   sync.Mutex
@@ -179,7 +182,7 @@ func latestFromAPI(ctx context.Context) (*release, error) {
 // upstream of the source checkout when hxoad has one. fetch runs git fetch
 // first (at most every 20 seconds per checkout).
 func (u *Updater) Check(ctx context.Context, fetch bool) UpdateInfo {
-	info := UpdateInfo{Current: ServerVersion, Running: startExe, Mode: "release", Build: readBuildInfo(), Job: u.Job()}
+	info := UpdateInfo{Current: ServerVersion, Running: startExe, Mode: "release", Build: readBuildInfo(), Job: u.Job(), Hot: u.Hot != nil}
 	if dir, from := u.sourceDir(); dir != "" {
 		info.Mode = "source"
 		src := u.sourceStatus(ctx, dir, from, fetch)
@@ -284,6 +287,9 @@ func (u *Updater) RestartSelf() error {
 func (u *Updater) execInto(p string) error {
 	if _, err := os.Stat(p); err != nil {
 		return err
+	}
+	if u.Hot != nil {
+		return u.Hot.Exec(p)
 	}
 	if u.Before != nil {
 		u.Before()

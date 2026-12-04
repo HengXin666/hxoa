@@ -42,6 +42,7 @@ type TunnelManager struct {
 	gen     int
 	netdesc string
 	doctor  *Doctor
+	proc    *tunProc // the running program, for a hot upgrade to hand over
 }
 
 func NewTunnelManager(store *Store, agentAddr, fixed, metrics string) *TunnelManager {
@@ -63,7 +64,9 @@ func (m *TunnelManager) Start() {
 	cfg := m.store.Tunnel()
 	m.halt()
 	if spec, ok := m.spec(cfg); ok {
-		go m.supervise(cfg, spec)
+		go m.supervise(cfg, spec, m.takeOver(spec))
+	} else {
+		m.takeOver(runSpec{})
 	}
 	m.reach.Soon()
 }
@@ -205,7 +208,8 @@ func (m *TunnelManager) halt() {
 }
 
 // supervise keeps one tunnel program running, restarting it with backoff.
-func (m *TunnelManager) supervise(cfg TunnelConfig, sp runSpec) {
+// adopt is a program the previous hxoad image left running, watched first.
+func (m *TunnelManager) supervise(cfg TunnelConfig, sp runSpec, adopt *tunnelSnap) {
 	m.mu.Lock()
 	gen := m.gen
 	ctx, cancel := context.WithCancel(context.Background())
@@ -218,6 +222,20 @@ func (m *TunnelManager) supervise(cfg TunnelConfig, sp runSpec) {
 	}
 	backoff := 3 * time.Second
 	for alive() {
+		if adopt != nil {
+			start, err := m.runAdopted(ctx, sp, adopt)
+			adopt = nil
+			if !alive() {
+				return
+			}
+			backoff = m.exited(sp, start, err, backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			continue
+		}
 		bin, err := sp.binary(ctx)
 		if err != nil {
 			m.setState("error", err.Error())
@@ -254,25 +272,14 @@ func (m *TunnelManager) supervise(cfg TunnelConfig, sp runSpec) {
 		if sp.fixedURL != "" {
 			m.setURL(sp.fixedURL)
 		}
+		m.setProc(&tunProc{pid: cmd.Process.Pid, out: out.(*os.File), sig: sp.sig(), since: start})
 		m.watch(sp, out)
 		err = cmd.Wait()
+		m.setProc(nil)
 		if !alive() {
 			return
 		}
-		msg := sp.name + " 退出"
-		if err != nil {
-			msg += ": " + err.Error()
-		}
-		m.setState("error", msg)
-		if sp.fixedURL == "" {
-			m.setURL("")
-		}
-		m.reach.Soon()
-		if time.Since(start) > time.Minute {
-			backoff = 3 * time.Second
-		} else if backoff < time.Minute {
-			backoff *= 2
-		}
+		backoff = m.exited(sp, start, err, backoff)
 		select {
 		case <-ctx.Done():
 			return
@@ -281,8 +288,28 @@ func (m *TunnelManager) supervise(cfg TunnelConfig, sp runSpec) {
 	}
 }
 
+// exited records that the program stopped and returns the next backoff.
+func (m *TunnelManager) exited(sp runSpec, start time.Time, err error, backoff time.Duration) time.Duration {
+	msg := sp.name + " 退出"
+	if err != nil {
+		msg += ": " + err.Error()
+	}
+	m.setState("error", msg)
+	if sp.fixedURL == "" {
+		m.setURL("")
+	}
+	m.reach.Soon()
+	if time.Since(start) > time.Minute {
+		return 3 * time.Second
+	} else if backoff < time.Minute {
+		return backoff * 2
+	}
+	return backoff
+}
+
 // watch reads the program's output, picking up its public URL and readiness.
 func (m *TunnelManager) watch(sp runSpec, out interface{ Read([]byte) (int, error) }) {
+	defer m.watchDone()
 	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {

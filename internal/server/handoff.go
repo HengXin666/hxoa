@@ -1,0 +1,207 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Hot upgrade. hxoad execs into the new binary in place (same PID, so a
+// supervisor sees nothing) and hands over what an agent would notice:
+//   - listening sockets: the kernel socket stays open across exec, so a
+//     connection arriving meanwhile waits in the backlog instead of failing;
+//   - requests in flight: drained first, long polls answer early and a
+//     foreground exec becomes a background job;
+//   - exec jobs and the managed tunnel program: still our children after
+//     exec, so the new image keeps reading their pipes and waits by pid.
+// The old image describes all this in handoff.json and names it in
+// HXOA_HANDOFF; the new one reads it once at start.
+
+const handoffEnv = "HXOA_HANDOFF"
+
+type handoffState struct {
+	From      string         `json:"from"`
+	At        time.Time      `json:"at"`
+	Listeners map[string]int `json:"listeners"`
+	Jobs      []jobSnap      `json:"jobs,omitempty"`
+	Tunnel    *tunnelSnap    `json:"tunnel,omitempty"`
+}
+
+var (
+	inherited handoffState
+	drainMu   sync.Mutex
+	drainCh   = make(chan struct{})
+)
+
+// draining is closed while a handoff drains requests.
+func draining() <-chan struct{} {
+	drainMu.Lock()
+	defer drainMu.Unlock()
+	return drainCh
+}
+
+func startDrain() {
+	drainMu.Lock()
+	defer drainMu.Unlock()
+	select {
+	case <-drainCh:
+	default:
+		close(drainCh)
+	}
+}
+
+// LoadHandoff reads what the previous image handed over, if this process
+// was started by a hot upgrade. Call it once, early, before Listen.
+func LoadHandoff() (from string) {
+	p := os.Getenv(handoffEnv)
+	if p == "" {
+		return ""
+	}
+	os.Unsetenv(handoffEnv)
+	b, err := os.ReadFile(p)
+	os.Remove(p)
+	if err != nil || json.Unmarshal(b, &inherited) != nil {
+		log.Printf("热升级交接文件读不了, 按冷启动处理: %v", err)
+		return ""
+	}
+	adoptJobs(inherited.Jobs)
+	log.Printf("热升级: 接手 %s 的 %d 个监听, %d 个 job", inherited.From, len(inherited.Listeners), len(inherited.Jobs))
+	return inherited.From
+}
+
+// Listen opens addr, or takes over the socket the previous image left under name.
+func Listen(name, addr string) (net.Listener, error) {
+	if fd, ok := inherited.Listeners[name]; ok {
+		delete(inherited.Listeners, name)
+		syscall.CloseOnExec(fd)
+		f := os.NewFile(uintptr(fd), name)
+		l, err := net.FileListener(f)
+		f.Close()
+		if err == nil {
+			return l, nil
+		}
+		log.Printf("接手 %s 监听失败, 重新监听: %v", name, err)
+	}
+	return net.Listen("tcp", addr)
+}
+
+// Served is one HTTP server hxoad runs, with what a handoff needs to drain it.
+type Served struct {
+	Name  string
+	Srv   *http.Server
+	L     net.Listener
+	Grace time.Duration // how long requests in flight may take to finish
+}
+
+// Serve runs until a handoff shuts the server down; other errors are fatal.
+func (s *Served) Serve() {
+	if err := s.Srv.Serve(s.L); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	select {} // the handoff execs this process away
+}
+
+// Handoff upgrades in place to the binary at path. Flush runs after
+// requests have drained, to save what is still in memory.
+type Handoff struct {
+	DataDir string
+	Servers []*Served
+	Tunnel  *TunnelManager
+	Flush   func()
+}
+
+func (h *Handoff) Exec(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	st := handoffState{From: ServerVersion, At: time.Now(), Listeners: map[string]int{}}
+	var fds []int
+	for _, s := range h.Servers {
+		tl, ok := s.L.(*net.TCPListener)
+		if !ok {
+			return errors.New(s.Name + " 不是 TCP 监听, 不能热升级")
+		}
+		f, err := tl.File() // a dup: the socket outlives Shutdown closing s.L
+		if err != nil {
+			return err
+		}
+		fd := rawFD(f) // not f.Fd(): that would make the shared socket blocking under Serve
+		st.Listeners[s.Name] = fd
+		fds = append(fds, fd)
+	}
+	startDrain()
+	var wg sync.WaitGroup
+	for _, s := range h.Servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), s.Grace)
+			defer cancel()
+			if err := s.Srv.Shutdown(ctx); err != nil {
+				log.Printf("%s 还有请求没结束, 强制关闭: %v", s.Name, err)
+				s.Srv.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	st.Jobs, fds = appendJobs(st.Jobs, fds)
+	if h.Tunnel != nil {
+		if t := h.Tunnel.snapshot(); t != nil {
+			st.Tunnel = t
+			fds = append(fds, t.FD)
+		}
+	}
+	if h.Flush != nil {
+		h.Flush()
+	}
+	b, _ := json.Marshal(st)
+	p := filepath.Join(h.DataDir, "handoff.json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		return h.fail(err)
+	}
+	for _, fd := range fds {
+		keepOnExec(fd)
+	}
+	env := append(os.Environ(), handoffEnv+"="+p)
+	log.Printf("热升级到 %s: %d 个 job, 隧道%s交接", path, len(st.Jobs), map[bool]string{true: "", false: "不"}[st.Tunnel != nil])
+	err := syscall.Exec(path, append([]string{path}, os.Args[1:]...), env)
+	if self := startExe; self != "" && self != path {
+		log.Printf("切换到 %s 失败 (%v), 用原程序接手", path, err)
+		err = syscall.Exec(self, append([]string{self}, os.Args[1:]...), env)
+	}
+	return h.fail(err)
+}
+
+func appendJobs(js []jobSnap, fds []int) ([]jobSnap, []int) {
+	s, f := snapshotJobs()
+	return append(js, s...), append(fds, f...)
+}
+
+// fail is past the point of return: servers are shut and readers stopped.
+// Exiting lets a supervisor restart hxoad; still better than hanging.
+func (h *Handoff) fail(err error) error {
+	log.Printf("热升级失败, 退出: %v", err)
+	os.Exit(1)
+	return err
+}
+
+func keepOnExec(fd int) {
+	syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0)
+}
+
+// rawFD is f's descriptor without switching it to blocking mode.
+func rawFD(f *os.File) int {
+	fd := -1
+	if rc, err := f.SyscallConn(); err == nil {
+		rc.Control(func(u uintptr) { fd = int(u) })
+	}
+	return fd
+}
