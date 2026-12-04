@@ -1,4 +1,5 @@
 // pstack 统计: where every session is in the pstack state machine now, plus aggregate counts.
+import * as React from "react";
 import { AlertTriangle, BookOpen, GitBranch } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { clock, type FlowStep, type Session } from "@/components/observe/model";
@@ -56,8 +57,30 @@ function count<T>(list: T[], key: (t: T) => string[]): [string, number][] {
   return Object.entries(m).sort((a, b) => b[1] - a[1]);
 }
 
+const PICK_KEY = "hxoa.pstack.pick";
+
+// usePick keeps the picked sessions across polls and reloads, forgetting sessions that are gone.
+function usePick(all: Session[]): [Set<string>, (p: Set<string>) => void] {
+  const [pick, setPick] = React.useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(PICK_KEY) ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const ids = new Set(all.map((s) => s.id));
+  const live = new Set([...pick].filter((id) => ids.has(id)));
+  const set = (p: Set<string>) => {
+    setPick(p);
+    localStorage.setItem(PICK_KEY, JSON.stringify([...p]));
+  };
+  return [all.length ? live : pick, set];
+}
+
 export function FlowStats({ sessions }: { sessions: Session[] }) {
-  const ss = sessions.filter((s) => s.flow || (s.counts.write ?? 0) > 0);
+  const every = sessions.filter((s) => s.flow || (s.counts.write ?? 0) > 0);
+  const [pick, setPick] = usePick(every);
+  const ss = pick.size ? every.filter((s) => pick.has(s.id)) : every;
   const writers = ss.filter((s) => (s.counts.write ?? 0) > 0);
   const inPstack = writers.filter((s) => s.flow?.steps.some((x) => x.stage === "entry") && !s.flow.flags?.includes("build_before_entry")).length;
   const playbooks = count(ss, (s) => [...new Set((s.flow?.steps ?? []).filter((x) => x.stage === "playbook").flatMap((x) => x.detail ?? []))]);
@@ -73,10 +96,10 @@ export function FlowStats({ sessions }: { sessions: Session[] }) {
           <h2 className="text-sm font-semibold">状态图</h2>
           <span className="text-muted-foreground text-xs">
             每种颜色是一个会话最近一次任务走过的路, 圆点是它现在的位置 · 上方弧 = 跳步, 下方弧 = 返工 ·{" "}
-            {writers.length ? `${inPstack} / ${writers.length} 个写入会话先进了 pstack 再动手` : "还没有写入会话"}
+            {writers.length ? `${inPstack} / ${writers.length} 个${pick.size ? "选中的" : ""}写入会话先进了 pstack 再动手` : "还没有写入会话"}
           </span>
         </div>
-        <LiveDiagram sessions={ss} />
+        <LiveDiagram sessions={every} pick={pick} onPick={setPick} />
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         <div className="bg-card rounded-xl border p-4">

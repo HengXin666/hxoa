@@ -4,6 +4,7 @@ import { Badge } from "@hx/ui/ui/badge";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@hx/ui/ui/hover-card";
 import { cn } from "@/lib/utils";
 import { when, type Session, type Stage } from "@/components/observe/model";
+import { SessionTags } from "./SessionTags";
 import { bounds, edgePath, lanes, NH, NW, PALETTE, W, xOf, Y, type Lane } from "./lanes";
 import { LABEL, STAGES } from "./stages";
 
@@ -105,15 +106,15 @@ function NodeCard({ stage, here }: { stage: (typeof STAGES)[number]; here: Lane[
   );
 }
 
-export function LiveDiagram({ sessions }: { sessions: Session[] }) {
-  const { lanes: ls, hidden } = lanes(sessions);
+export function LiveDiagram({ sessions, pick, onPick }: { sessions: Session[]; pick: Set<string>; onPick: (p: Set<string>) => void }) {
+  const { lanes: ls, hidden } = lanes(sessions, pick);
   const moved = useMoved(ls);
   const [hover, setHover] = React.useState<string | null>(null);
   const n = ls.length;
   const [y0, h] = bounds(ls);
   const onPath = (st: Stage) => !hover || ls.some((l) => l.label === hover && l.stages.includes(st));
 
-  if (!n) return <p className="text-muted-foreground py-8 text-center text-sm">还没有会话走进 pstack</p>;
+  if (!n && !pick.size) return <p className="text-muted-foreground py-8 text-center text-sm">还没有会话走进 pstack</p>;
   return (
     <div className="grid gap-3">
       <svg viewBox={`0 ${y0} ${W} ${h}`} className="w-full" role="img" aria-label="pstack 实时状态图">
@@ -201,23 +202,7 @@ export function LiveDiagram({ sessions }: { sessions: Session[] }) {
           );
         })}
       </svg>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {ls.map((l) => (
-          <Badge
-            key={l.id}
-            variant="outline"
-            className={cn("cursor-pointer gap-1.5 transition-opacity", hover && hover !== l.label && "opacity-40")}
-            onMouseEnter={() => setHover(l.label)}
-            onMouseLeave={() => setHover(null)}
-            title={l.title}
-          >
-            <span className="size-2 rounded-full" style={{ background: PALETTE[l.color] }} />
-            {l.label}
-            <span className="text-muted-foreground">{LABEL[l.at]}</span>
-          </Badge>
-        ))}
-        {hidden > 0 && <span className="text-muted-foreground text-xs">另有 {hidden} 个较早的会话没画出</span>}
-      </div>
+      <SessionTags sessions={sessions} lanes={ls} hidden={hidden} pick={pick} onPick={onPick} hover={hover} onHover={setHover} />
     </div>
   );
 }

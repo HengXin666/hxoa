@@ -24,12 +24,17 @@ function hash(s: string) {
   return Math.abs(h);
 }
 
-// Latest task with steps of each session; online sessions first, then the most recent.
-export function lanes(ss: Session[]): { lanes: Lane[]; hidden: number } {
-  const all = ss
+// Sessions that have a task with steps: online first, then the most recent.
+export function drawable(ss: Session[]) {
+  return ss
     .map((s) => ({ s, ep: [...s.episodes].reverse().find((e) => e.steps.length > 0) }))
     .filter((x) => x.ep)
     .sort((a, b) => Number(b.s.active) - Number(a.s.active) || b.ep!.end.localeCompare(a.ep!.end));
+}
+
+// Latest task of each session as a lane; with pick, only the picked sessions.
+export function lanes(ss: Session[], pick?: Set<string>): { lanes: Lane[]; hidden: number } {
+  const all = drawable(ss).filter((x) => !pick?.size || pick.has(x.s.id));
   const shown = all.slice(0, MAX_LANES).sort((a, b) => a.s.start.localeCompare(b.s.start));
   const used = new Set<number>();
   const out = shown.map(({ s, ep }) => {
