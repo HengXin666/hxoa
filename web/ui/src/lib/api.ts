@@ -135,6 +135,46 @@ export interface ReachWindow {
   drops: number;
 }
 
+export interface ReachHour {
+  at: string;
+  via: string;
+  n: number;
+  ok: number;
+  avg_ms: number;
+  p95_ms: number;
+}
+
+export interface ConnHour {
+  at: string;
+  n: number;
+  bad: number;
+  net_avg: number;
+  net_p95: number;
+}
+
+export interface ConnView {
+  id: string;
+  label: string;
+  ws: string;
+  client?: string;
+  online: boolean;
+  gone?: boolean;
+  n: number;
+  err: number;
+  abort: number;
+  fail: number;
+  ok_rate: number;
+  srv_p50: number;
+  srv_p95: number;
+  net_n: number;
+  net_avg: number;
+  net_p50: number;
+  net_p95: number;
+  last_fail?: string;
+  fail_at?: string;
+  hours: ConnHour[];
+}
+
 export interface ReachReport {
   last?: ReachSample;
   down_since?: string;

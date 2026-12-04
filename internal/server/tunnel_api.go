@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -11,6 +12,13 @@ import (
 func (s *Server) tunnelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tunnel/reach", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "reach": s.Tunnel.reach.Report()})
+	})
+	mux.HandleFunc("GET /api/tunnel/hours", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "hours": s.Tunnel.reach.Hours()})
+	})
+	mux.HandleFunc("GET /api/conns/stats", func(w http.ResponseWriter, r *http.Request) {
+		h, _ := strconv.Atoi(r.URL.Query().Get("hours"))
+		writeJSON(w, 200, map[string]any{"ok": true, "conns": s.Conns.Report(s.Store, h)})
 	})
 	mux.HandleFunc("GET /api/tunnel/doctor", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "doctor": s.Tunnel.LastDoctor()})

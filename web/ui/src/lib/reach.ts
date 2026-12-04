@@ -27,3 +27,9 @@ export function ms(v: number): string {
   if (!v) return "-";
   return v >= 1000 ? (v / 1000).toFixed(1) + " s" : v + " ms";
 }
+
+// axisMs is a short latency label for chart axes and tooltips.
+export function axisMs(v: number): string {
+  if (!v) return "0";
+  return v >= 1000 ? (v / 1000).toFixed(1).replace(/\.0$/, "") + "s" : Math.round(v) + "ms";
+}

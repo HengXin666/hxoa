@@ -3,6 +3,7 @@ import { Activity } from "lucide-react";
 import { api, type ReachReport } from "@/lib/api";
 import { ms, pct, VIA_TEXT } from "@/lib/reach";
 import { cn } from "@/lib/utils";
+import ReachTrend from "./ReachTrend";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 const WINDOWS = ["1h", "24h", "7d", "30d"];
@@ -52,6 +53,7 @@ export default function ReachStats() {
           </div>
         </div>
       )}
+      <ReachTrend current={r.last?.via ?? ""} />
       {r.paths.length === 0 ? (
         <p className="text-muted-foreground text-sm">还没有数据, 有公网地址后一分钟内出第一条。</p>
       ) : (

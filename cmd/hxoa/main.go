@@ -185,7 +185,7 @@ func call(c *config, method, path string, q url.Values, body any, out any) error
 			timeout = time.Duration(m.Timeout+30) * time.Second
 		}
 	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := doTracked(&http.Client{Timeout: timeout}, req)
 	if err != nil {
 		return err
 	}

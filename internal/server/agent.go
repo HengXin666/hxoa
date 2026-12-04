@@ -20,7 +20,8 @@ type Server struct {
 	Tunnel *TunnelManager
 	Auth   *Auth // panel login
 	Update *Updater
-	Events *EventLog // observability log; nil records nothing
+	Events *EventLog  // observability log; nil records nothing
+	Conns  *ConnStats // per connection request quality; nil records nothing
 	ops    opLog
 	remote remoteLimiter
 	collab collab
@@ -118,13 +119,18 @@ func bearer(r *http.Request) string {
 func (s *Server) AgentHandler() http.Handler {
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc(path, func(rw http.ResponseWriter, r *http.Request) {
+			w := &tookWriter{ResponseWriter: rw, start: time.Now()}
 			secret := bearer(r)
 			tok, ws := s.Store.Auth(secret, clientIP(r))
 			if tok == nil {
 				writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
 				return
 			}
+			who, whoWS := tok, ws // the login, even when -H switches to its home token
+			defer func() {
+				s.Conns.Record(who, whoWS, op, r.UserAgent(), time.Since(w.start), w.status, r.Context().Err() != nil, parseNet(r.Header.Get(proto.NetHeader)))
+			}()
 			queues := []string{tok.ID, tok.Home}
 			owner, lvl := tok.ID, s.pstackLevel(ws, tok)
 			if r.Header.Get(proto.HomeHeader) != "" && !ws.HomeLib {

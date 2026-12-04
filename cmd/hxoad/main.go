@@ -65,18 +65,21 @@ func main() {
 		tun.Start()
 	}
 	go tun.Monitor()
+	conns := server.NewConnStats(*data)
 	go func() {
 		// the tunnel runs in its own process group, so stop it before exiting
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
 		tun.Halt()
+		conns.Flush()
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(0)
 	}()
-	upd := &server.Updater{DataDir: *data, Store: store, Before: func() { tun.Halt(); time.Sleep(500 * time.Millisecond) }}
+	upd := &server.Updater{DataDir: *data, Store: store, Before: func() { tun.Halt(); conns.Flush(); time.Sleep(500 * time.Millisecond) }}
 	srv := &server.Server{Store: store, Tunnel: tun, Auth: auth, Update: upd}
 	srv.Events = server.NewEventLog(filepath.Join(*data, "events"), store)
+	srv.Conns = conns
 
 	go func() {
 		log.Printf("agent API on %s", *agentAddr)

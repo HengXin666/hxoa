@@ -2,8 +2,8 @@
 @import "@hx/ui/tailwind.css";
 /* Generate classes only for the HX-UI modules the panel imports, plus the modules they import */
 @source not "../node_modules/@hx/ui/dist";
-@source "../node_modules/@hx/ui/dist/components/ui/{alert,badge,button,card,chip-group,chip-group-model,collapsible,hover-card,confirm-dialog,copy-field,copy-field-model,dialog,empty,field,input,item,label,skeleton,spin,tabs,tree,tree-model}.js";
-@source "../node_modules/@hx/ui/dist/{data/charts/stat-tile,effects/live-dot,lib/utils,motion/unfold,motion/use-unfold,motion/use-reduced-motion}.js";
+@source "../node_modules/@hx/ui/dist/components/ui/{alert,badge,button,card,chip-group,chip-group-model,chart,collapsible,hover-card,confirm-dialog,copy-field,copy-field-model,dialog,empty,field,input,item,label,skeleton,spin,tabs,tree,tree-model}.js";
+@source "../node_modules/@hx/ui/dist/{data/charts/stat-tile,data/charts/combo-chart,data/charts/sparkline,effects/live-dot,lib/utils,motion/unfold,motion/use-unfold,motion/use-reduced-motion}.js";
 
 @custom-variant dark (&:is(.dark *));
 

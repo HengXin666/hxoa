@@ -209,6 +209,14 @@ const NoticeHeader = "X-Hxoa-Notice"
 // caller in its workspace's home library, so one login reaches both.
 const HomeHeader = "X-Hxoa-Home"
 
+// TookHeader on every agent response is how many ms hxoad spent on the
+// request, so the client can tell network and tunnel time from server time.
+const TookHeader = "X-Hxoa-Took"
+
+// NetHeader is the client's report on its previous request, sent with the
+// next one: "rtt=<ms outside hxoad>;fail=<requests that got no answer>;why=<kind>".
+const NetHeader = "X-Hxoa-Net"
+
 // CheckResult is one entry of the workspace's checks.yml run before a commit.
 type CheckResult struct {
 	Name   string `json:"name"`

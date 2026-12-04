@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Mono } from "@/components/ui/mono";
 import DoctorCard from "@/components/net/DoctorCard";
 import ReachStats from "@/components/net/ReachStats";
+import ConnQuality from "@/components/net/ConnQuality";
 import { CustomForm, FixedDomainForm, LineSelect, NgrokForm } from "@/components/net/ProviderForms";
 
 export type Health = { tone: "ok" | "wait" | "bad" | "off"; title: string };
@@ -137,6 +138,7 @@ export default function NetworkView({ tunnel: t, publicUrl, reach, run }: { tunn
 
       <DoctorCard run={run} />
       <ReachStats />
+      <ConnQuality />
 
       {t.mode !== "external" && (
         <div className="grid gap-3">
