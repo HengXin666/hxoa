@@ -64,6 +64,7 @@
 |---|---|
 | `ts` | RFC 3339 时间 |
 | `tok`, `label` | 令牌 id 和身份名, 从不写密钥。经 home 库自动连接的请求记在项目令牌下, `link` 是 home 令牌 id |
+| `agent` | 子 Agent 名, 来自请求头 `X-Hxoa-Agent`; 没有或不合法时省略 |
 | `ws`, `root` | 工作区名和根目录 (worker 模式是工作树) |
 | `op` | `connect`, `read` (文件 API), `exec` (命令行里读到的文件), `write`, `commit`, `gate`, `ckpt` |
 | `act` | write 的具体操作: write, patch, rm, mv, mkdir |
@@ -74,7 +75,7 @@
 | `need` | write: 这个文件的 AGENTS.md 链上存在的文件 `[{layer, real}]` |
 | `cmd`, `code`, `sha` | exec / commit: 打码截断的命令, 退出码, 提交后的 HEAD |
 | `ok`, `skipped`, `failed` | gate: checks.yml 是否通过, 是否 `--skip-check`, 没过的检查 |
-| `ckpt` | `{phase, decision, why, evidence, result}` |
+| `ckpt` | `{phase, decision, why, evidence, result, steps, step}`, `steps` 只在 phase 为 plan 时有 |
 
 只记有分类的读取 (kind 不是 other), 以及全部写入, 提交, 检查和检查点。分类: home 库 (登记为 home 库, 或根目录有 `repos.tsv`) 的根目录是 home 层, 其下含 AGENTS.md 的子目录是分区, 分区里的目录 (多为软链接) 是仓库; 不在分区里的仓库按最近的 `.git` 认, 它所在工作区关联了 home 库时 home 层同样适用。
 
@@ -83,6 +84,55 @@ AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间�
 链提醒: 一个连接第一次在某个仓库里读, 写或 exec (exec 的目录, 每个 cd, 读命令点名的路径都算), 而它所在会话还没读过那里链上的某份 AGENTS.md 时, 服务端往这个连接的变更提示队列里放一条 "你在 <仓库> 里动手了, 但还没读 ...", 下一次调用的 stderr 就会出现, 不管客户端版本。每个连接每个仓库只提醒一次; 记录只在内存里, hxoad 重启后从头算。
 
 每个会话还带: `repos` (写入或提交过的仓库, `area/name`), `cells` (覆盖矩阵的一行: `home` `area` `repo` `sub` 各为 read / delivered / missed / none, `rules` 在第一次写入前读为 read, 之后才读为 late, 有写入没读为 missed), `skills` (打开过的 skill, 每个带首次读的文件和 `order`: SKILL.md 最先读为 ok, 引用文件先于它为 late, 没读 SKILL.md 为 none), `ckpts` (检查点和时间), `verified` (只记录不拦截的规则: 最后一次写入之后有 phase 含 verify 或 验证 的检查点为 ok, verify 之后又写过为 stale, 有写入没有 verify 为 none, 没写入时省略)。`.agents/pstack/skills/<名>/` 下的文件也按 skill 记。
+
+## 实时活动
+
+让用户看到每个 Agent 和它的子 Agent 此刻在干什么, 哪些在并行。
+
+子 Agent 标识:
+
+- 客户端: 环境变量 `HXOA_AGENT=<名>` 或全局参数 `--as <名>` (参数优先, 写在命令前, 可与 `-H` 任意顺序)。名字规则同身份名 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`, 不合法时客户端报错退出 (退出码 2)。
+- 每个请求带头 `X-Hxoa-Agent: <名>`; 没设时不带。服务端把它记进每个事件的 `agent`, 不合法的头当作没有。
+- 同一令牌没带 agent 的请求归到 agent `""` (面板显示为令牌身份名本身, 如 `hark`)。
+
+计划与进度:
+
+- `hxoa ckpt plan "步骤一; 步骤二; 步骤三"`: phase 为 plan, 按 `;` 或 `；` 切成 `steps` (去空白, 丢空项, 最多 20 步, 每步最多 80 字符)。新 plan 覆盖旧 plan, 进度归零。旧客户端发来的 plan 没有 `steps` 但 decision 含分隔符时, 服务端按同样规则切分。
+- 任意 ckpt 加 `--step N` (1 起) 表示第 N 步完成; `done` 是收到过的最大 N, 不超过步数。没有计划时 step 不生效。
+
+注册表在服务端内存里, key 是 (令牌 id, agent), 和事件一样, 经 home 库自动连接的请求记在项目令牌下。每个成功的请求都算一次操作 (`hxoa job` 轮询不算)。exec 开始时记为 `current`, 结束 (前台返回, `--bg` 任务结束, 或前台超过 60 秒转后台后结束) 时清掉, 并在 `recent` 那一条上记 `dur` 和 `ok`。启动时回放当天和前一天的 events jsonl, 重启不丢计划, 检查点, 写入和仓库; 日志只记有分类的读取和点名了文件的命令, 所以回放出的 `ops` 是下限, 重启前在跑的命令不会出现在 `current`。超过 24 小时没活动 (且没有在跑的命令) 的条目删掉。
+
+接口: 本机面板 `GET /api/activity` (面板登录保护), 远程 `GET /v1/admin/activity` (管理令牌)。两者返回同一形状:
+
+```ts
+type Activity = { now: string /* 服务器时间 RFC3339 */; agents: AgentActivity[] };
+type AgentActivity = {
+  id: string;            // `${tok}:${agent}`, 稳定
+  ws: string;            // 工作区名 (最近一次请求的)
+  home: boolean;         // 这个工作区是 home 库
+  tok: string;           // 令牌 id
+  label: string;         // 令牌身份名
+  agent: string;         // 子 Agent 名, 可为 ""
+  state: "working" | "idle" | "quiet";
+                         // working: 有正在跑的 exec, 或 2 分钟内有操作
+                         // idle: 2 到 30 分钟没操作; quiet: 超过 30 分钟
+  current?: { op: string; target: string; since: string };
+                         // 正在跑的 exec, 有多个时取最新开始的 (target 是脱敏截断的命令, 最多 200 字); 没有则省略
+  plan?: { steps: string[]; done: number; at: string };     // at: 计划或进度最后一次变化
+  ckpt?: { phase: string; decision: string; result?: string; at: string };  // 最近一个检查点
+  ops: number;           // 本条目累计操作数
+  writes: number;        // 写入次数 (文件 API 的写入, 加上命令里点名写入仓库内的文件)
+  files: string[];       // 最近写过的文件 (相对路径, 去重, 新的在前, 最多 30)
+  repos: string[];       // 动过的仓库 "area/name"
+  started: string;       // 第一次操作
+  last: string;          // 最后一次操作
+  recent: { at: string; op: string; act?: string; target: string; dur?: number /* ms, exec */ ; ok?: boolean }[];
+                         // 最近 40 条, 新的在前; target 是路径或脱敏命令或 ckpt 的 decision
+  spark: number[];       // 最近 30 分钟每分钟的操作数, 30 个, 最旧在前
+};
+```
+
+`recent` 的 `op` 为 `connect`, `read`, `ls`, `grep`, `tar`, `write` (`act` 为 write / patch / rm / mv / mkdir), `exec` (`--bg` 时 `act` 为 `bg`), `ckpt` (`act` 为阶段), `merge`, `bye`; 回放出来的还有 `commit`。排序: working 在前, 然后按 `last` 倒序。
 
 ## 面板 API (只在 127.0.0.1:7071)
 
@@ -115,7 +165,7 @@ AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间�
 
 - `GET /v1/admin/hello` → `{server, admin, public_url}`
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
-  `GET state`, `GET ops`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
+  `GET state`, `GET ops`, `GET activity`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
   `GET tokens/{id}/prompt`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。

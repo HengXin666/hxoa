@@ -113,6 +113,18 @@ hxoad 把每个连接读过的 AGENTS.md, `.agents/rules.md`, skill 文件 (`.ag
 
 字段和 AGENTS.md 链的判定见 [docs/PROTOCOL.md](docs/PROTOCOL.md#观测日志)。面板左下角 **观测** 是所有工作区, 所有连接合在一起的总览: 每个会话一行的规则覆盖矩阵 (home 库, 分区, 仓库, 子目录 AGENTS.md 和 rules 读了, 登录时送达, 写之前没读), skill 使用排行, 写之前漏读的仓库; 点进会话看每个仓库写入前的 AGENTS.md 链, 打开的 skill (有没有先读 SKILL.md), 检查点和完整时间线。另有一列 verify: 最后一次写入之后有没有 `hxoa ckpt verify ...`, 先只标红不拦截, 看一两周数据再决定要不要进提交闸门。深链接 `#observe/<会话 id>?since=30d&agent=hark`。数据来自 `GET /api/observe?since=168h`。
 
+## 实时活动 (谁在干什么, 哪些在并行)
+
+一个 Agent 常常开几个子 Agent 共用一个令牌并行干活。给每个子 Agent 起个名字, 面板就能分开显示:
+
+```bash
+hxoa --as w1 exec 'go test ./...'          # 或 HXOA_AGENT=w1 hxoa ...
+hxoa ckpt plan "读契约; 写注册表; 测试"      # 开工先报计划
+hxoa ckpt impl "注册表写完" --step 2        # 第 2 步完成
+```
+
+hxoad 在内存里按 (令牌, 子 Agent) 记: 正在跑的命令和跑了多久, 计划进度, 最近检查点, 写过的文件和仓库, 最近 40 条操作, 30 分钟的每分钟操作数。启动时从观测日志回放。数据来自本机 `GET /api/activity`, 远程 `GET /v1/admin/activity`, 形状见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。
+
 ## 防止编辑冲突
 
 - 每次读取都返回文件的 `version` (内容哈希); 按行读取还会返回这几行的 `range_version`。
