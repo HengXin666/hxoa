@@ -153,6 +153,9 @@ func setAuth(req *http.Request, c *config) {
 	if homeMode {
 		req.Header.Set(proto.HomeHeader, "1")
 	}
+	if agentName != "" {
+		req.Header.Set(proto.AgentHeader, agentName)
+	}
 }
 
 // call does one request and decodes into out; protocol errors become exitErr.
@@ -314,11 +317,13 @@ func run(args []string) error {
 		fmt.Print(guide)
 		return nil
 	}
-	if args[0] == "-H" || args[0] == "--home" {
-		homeMode = true
-		if args = args[1:]; len(args) == 0 {
-			return usage("-H 后面接命令, 如 hxoa -H cat AGENTS.md")
-		}
+	args, home, agent, err := globals(args, os.Getenv("HXOA_AGENT"))
+	if err != nil {
+		return err
+	}
+	homeMode, agentName = homeMode || home, agent
+	if len(args) == 0 {
+		return usage("-H / --as 后面接命令, 如 hxoa -H cat AGENTS.md")
 	}
 	// Accept the older one-line form: hxoa --base URL --login TOKEN
 	if strings.HasPrefix(args[0], "-") {
