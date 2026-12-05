@@ -26,6 +26,8 @@ type Server struct {
 	remote remoteLimiter
 	collab collab
 	tasks  pstackTasks
+	// activity is what each token and sub-agent is doing, for the panel
+	activity activity
 }
 
 func (s *Server) PublicURL() string { return s.Tunnel.URL() }
@@ -72,6 +74,7 @@ type reqCtx struct {
 	branch string
 	base   string
 	secret string
+	agent  string // sub-agent from X-Hxoa-Agent, "" when none
 	obs    *obsCtx
 }
 
@@ -118,6 +121,7 @@ func bearer(r *http.Request) string {
 // AgentHandler is the API exposed through the tunnel.
 func (s *Server) AgentHandler() http.Handler {
 	jobNotify = s.jobEnded
+	s.startActivity()
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
 		mux.HandleFunc(path, func(rw http.ResponseWriter, r *http.Request) {
@@ -146,7 +150,7 @@ func (s *Server) AgentHandler() http.Handler {
 				}
 				secret = ht.Secret
 			}
-			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl}
+			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl, agent: agentOf(r)}
 			root, branch, base, err := ensureWorker(ws, tok)
 			if err != nil {
 				writeErr(w, err)
@@ -175,6 +179,7 @@ func (s *Server) AgentHandler() http.Handler {
 			if err == nil {
 				s.tasks.record(owner, gx.step)
 				s.track(c, op, paths)
+				s.actOp(c, op, target, paths)
 				s.observe(c, op, r, paths)
 			} else {
 				s.conflictEvent(c, op, err, paths)
@@ -326,13 +331,16 @@ func (s *Server) AgentHandler() http.Handler {
 			return "", err
 		}
 		c.obs = &obsCtx{cmd: req.Cmd, stdin: req.Stdin, dir: req.Dir}
+		cmd := req.Cmd
 		done := s.gate(c, &req)
 		gated := done != nil
 		done = s.commitHook(c, done)
+		done, failed := s.actExec(c, cmd, req.Bg, done)
 		tokID := c.tok.ID
 		detached := func(j *job) { s.jobEnded(tokID, j) }
 		out, err := doExec(c.root, tokID, &req, done, detached)
 		if err != nil {
+			failed()
 			return req.Cmd, err
 		}
 		out.Gated = gated
