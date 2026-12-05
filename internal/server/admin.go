@@ -34,6 +34,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	fail := func(w http.ResponseWriter, err error) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 	}
+	s.activityRoute(mux)
 	mux.HandleFunc("GET /api/tunnel", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "tunnel": s.Tunnel.Status()})
 	})
