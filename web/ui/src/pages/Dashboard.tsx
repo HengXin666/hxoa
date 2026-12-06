@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, Eye, BookOpen, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone } from "lucide-react";
+import { Activity, Eye, BookOpen, Radar, CircleUser, FolderGit2, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone } from "lucide-react";
 import { Button as HxButton } from "@hx/ui/ui/button";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -28,6 +28,8 @@ import ObserveView, { TABS, type Tab } from "@/components/observe/ObserveView";
 import SessionView from "@/components/observe/SessionView";
 import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import { RANGES, type Range } from "@/components/observe/model";
+import ActivityView from "@/components/activity/ActivityView";
+import { AlertToggle, ReachBanner, useAlertPref, useReachAlert } from "@/components/ReachAlert";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
 
@@ -37,6 +39,7 @@ type View =
   | { kind: "ops" }
   | { kind: "remote" }
   | { kind: "update" }
+  | { kind: "activity" }
   | { kind: "prompts"; section: string; preview: string }
   | { kind: "observe"; session?: string; ep?: number; tab: Tab; range: Range; agent: string };
 
@@ -87,6 +90,7 @@ function readHash(): View | null {
     const p = q.get("p") ?? "";
     return { kind: "prompts", section: PROMPT_SECTIONS.includes(s) ? s : PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS.includes(p) ? p : PROMPT_PREVIEWS[0] };
   }
+  if (h === "activity") return { kind: "activity" };
   if (h === "net") return { kind: "net" };
   if (h === "ops") return { kind: "ops" };
   if (h === "remote") return { kind: "remote" };
@@ -171,6 +175,8 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   const projects = workspaces.filter((w) => !w.home_lib);
   const libs = workspaces.filter((w) => w.home_lib);
   const health = state ? tunnelHealth(state.tunnel, state.public_url, state.reach) : null;
+  const alertPref = useAlertPref();
+  const reachWatch = useReachAlert(state?.reach, state?.public_url ?? "", alertPref.on);
 
   return (
     <div className="flex h-svh flex-col">
@@ -178,14 +184,15 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         <div className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md">
           <FolderGit2 className="size-4" />
         </div>
-        <span className="font-semibold">hxoa</span>
-        <nav className="ml-4 flex items-center gap-1">
+        <span className="hidden font-semibold sm:inline">hxoa</span>
+        <nav className="scrollbar-none flex min-w-0 items-center gap-1 overflow-x-auto sm:ml-4">
           <HeadTab
             active={current?.kind === "observe"}
             onClick={() => setView({ kind: "observe", tab: "tasks", range: "7d", agent: "" })}
             icon={<Eye />}
             label="观测"
           />
+          <HeadTab active={current?.kind === "activity"} onClick={() => setView({ kind: "activity" })} icon={<Radar />} label="实时活动" />
           <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
             {health && (
               <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
@@ -200,20 +207,21 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           />
           <HeadTab active={current?.kind === "ops"} onClick={() => setView({ kind: "ops" })} icon={<Activity />} label="操作记录" />
         </nav>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           {down && <Badge variant="destructive">后端不可用</Badge>}
+          <AlertToggle on={alertPref.on} onChange={alertPref.set} />
           {state && <UpdateButton server={state.server} info={upd.info} onOpen={() => setView({ kind: "update" })} />}
           {auth.mode === "none" ? (
             <Badge variant="outline" className="gap-1">
               <ShieldCheck />
-              上游认证
+              <span className="hidden sm:inline">上游认证</span>
             </Badge>
           ) : (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="sm">
                   <CircleUser />
-                  {auth.username || "未设置账号"}
+                  <span className="hidden sm:inline">{auth.username || "未设置账号"}</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
@@ -237,8 +245,11 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </div>
       </header>
 
+      <ReachBanner w={reachWatch} now={Date.now()} onOpen={() => setView({ kind: "net" })} />
+
       <div className="flex min-h-0 flex-1">
-        <aside className="bg-muted/30 flex w-72 shrink-0 flex-col border-r">
+        {/* the activity view needs no workspace list, so narrow screens give it the full width */}
+        <aside className={cn("bg-muted/30 w-72 shrink-0 flex-col border-r", current?.kind === "activity" ? "hidden md:flex" : "flex")}>
           <div className="flex items-center justify-between px-4 pt-4 pb-2">
             <span className="text-muted-foreground text-xs font-medium">工作区</span>
             <Button size="icon-sm" variant="ghost" onClick={() => setAdding("ws")} title="添加工作区">
@@ -284,7 +295,13 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </aside>
 
         <main className="min-w-0 flex-1 overflow-y-auto">
-          <div className={cn("mx-auto px-8 py-6", current?.kind === "observe" || current?.kind === "prompts" ? "max-w-6xl" : "max-w-4xl")}>
+          <div
+            className={cn(
+              "mx-auto py-6",
+              current?.kind === "activity" ? "px-4 sm:px-8" : "px-8",
+              current?.kind === "observe" || current?.kind === "prompts" || current?.kind === "activity" ? "max-w-6xl" : "max-w-4xl",
+            )}
+          >
             {auth.seeded && (
               <div className="bg-background mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 px-4 py-3 text-sm">
                 <KeyRound className="size-4 text-amber-600" />
@@ -324,6 +341,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
                 onPreview={(preview) => setView({ ...current, preview })}
               />
             )}
+            {current?.kind === "activity" && <ActivityView onLogin={onAuthChange} />}
             {state && current?.kind === "ops" && (
               <section className="grid gap-4">
                 <h1 className="text-xl font-semibold">操作记录</h1>

@@ -22,6 +22,7 @@ type Event struct {
 	TS      time.Time `json:"ts"`
 	Tok     string    `json:"tok"`             // token id, never the secret
 	Label   string    `json:"label"`           // token label: "hark", "codex"
+	Agent   string    `json:"agent,omitempty"` // sub-agent from X-Hxoa-Agent
 	Link    string    `json:"link,omitempty"`  // paired home-repo token the request came through
 	WS      string    `json:"ws"`              // workspace name
 	Root    string    `json:"root"`            // workspace root (worktree in worker mode)
@@ -68,11 +69,13 @@ type Need struct {
 
 // Ckpt mirrors the TSV columns of pstack show-me-your-work.
 type Ckpt struct {
-	Phase    string `json:"phase"`
-	Decision string `json:"decision"`
-	Why      string `json:"why,omitempty"`
-	Evidence string `json:"evidence,omitempty"`
-	Result   string `json:"result,omitempty"`
+	Phase    string   `json:"phase"`
+	Decision string   `json:"decision"`
+	Why      string   `json:"why,omitempty"`
+	Evidence string   `json:"evidence,omitempty"`
+	Result   string   `json:"result,omitempty"`
+	Steps    []string `json:"steps,omitempty"` // phase plan: the plan's steps
+	Step     int      `json:"step,omitempty"`  // step N of the plan is done
 }
 
 const (
@@ -93,6 +96,7 @@ type EventLog struct {
 
 	day string
 	f   *os.File
+	tap func(Event) // sees every event written; only touched on the writer goroutine
 }
 
 func NewEventLog(dir string, store *Store) *EventLog {
@@ -115,6 +119,11 @@ func (l *EventLog) Add(fn func() []Event) {
 	case l.ch <- fn:
 	default:
 	}
+}
+
+// setTap hands every event written from now on to fn as well.
+func (l *EventLog) setTap(fn func(Event)) {
+	l.ch <- func() []Event { l.tap = fn; return nil }
 }
 
 // Flush waits until everything queued so far is written (tests, shutdown).
@@ -143,6 +152,9 @@ func (l *EventLog) apply(fn func() []Event) {
 func (l *EventLog) write(e Event) {
 	if e.TS.IsZero() {
 		e.TS = time.Now()
+	}
+	if l.tap != nil {
+		l.tap(e)
 	}
 	day := e.TS.Format("2006-01-02")
 	if l.f == nil || day != l.day {

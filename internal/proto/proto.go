@@ -177,6 +177,10 @@ type CkptReq struct {
 	Why      string `json:"why,omitempty"`
 	Evidence string `json:"evidence,omitempty"` // sha, file:line or command
 	Result   string `json:"result,omitempty"`
+	// Steps: phase "plan" lists the plan's steps; a new plan resets progress.
+	Steps []string `json:"steps,omitempty"`
+	// Step N (1 based) marks step N of the current plan done.
+	Step int `json:"step,omitempty"`
 }
 
 type ExecReply struct {
