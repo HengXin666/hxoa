@@ -29,6 +29,7 @@ import SessionView from "@/components/observe/SessionView";
 import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import { RANGES, type Range } from "@/components/observe/model";
 import ActivityView from "@/components/activity/ActivityView";
+import { AlertToggle, ReachBanner, useAlertPref, useReachAlert } from "@/components/ReachAlert";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
 
@@ -174,6 +175,8 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   const projects = workspaces.filter((w) => !w.home_lib);
   const libs = workspaces.filter((w) => w.home_lib);
   const health = state ? tunnelHealth(state.tunnel, state.public_url, state.reach) : null;
+  const alertPref = useAlertPref();
+  const reachWatch = useReachAlert(state?.reach, state?.public_url ?? "", alertPref.on);
 
   return (
     <div className="flex h-svh flex-col">
@@ -206,6 +209,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {down && <Badge variant="destructive">后端不可用</Badge>}
+          <AlertToggle on={alertPref.on} onChange={alertPref.set} />
           {state && <UpdateButton server={state.server} info={upd.info} onOpen={() => setView({ kind: "update" })} />}
           {auth.mode === "none" ? (
             <Badge variant="outline" className="gap-1">
@@ -240,6 +244,8 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           )}
         </div>
       </header>
+
+      <ReachBanner w={reachWatch} now={Date.now()} onOpen={() => setView({ kind: "net" })} />
 
       <div className="flex min-h-0 flex-1">
         {/* the activity view needs no workspace list, so narrow screens give it the full width */}
