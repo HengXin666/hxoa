@@ -6,6 +6,7 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa login <token> --base <url>   连接 (令牌即身份, 由用户在面板上创建)
   hxoa -H <命令> ...                 读写关联的 home 库 (共享的架构说明与契约), 路径相对 home 库根目录; 同一个登录
   HXOA_PROFILE=<名字> hxoa ...       同时连多个不相关的工作区时, 每个用一个 profile
+  hxoa --as <名> <命令> ...          以子 Agent 身份发请求 (或 HXOA_AGENT=<名>, --as 优先), 面板的实时活动按它分开显示
   hxoa status                       看工作区, 身份, 模式 (direct / worker)
   hxoa logout                       断开
 
@@ -55,6 +56,8 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
 检查点 (用户在面板上看你读了哪些 AGENTS.md / rules / skill, 是否按步骤做)
   hxoa ckpt <阶段> <决定> [--why 原因] [--evidence <sha|file:line|命令>] [--result 结果]
       按 skill 或任务的步骤, 每完成一步记一条, 如 hxoa ckpt verify "go test 通过" --evidence "go test ./..."
+  hxoa ckpt plan "步骤一; 步骤二; 步骤三"   开工先报计划 (按 ; 或 ； 分步, 最多 20 步), 新计划覆盖旧的
+  任意 ckpt 加 --step N                  表示计划第 N 步完成, 面板显示进度
 
 规则
   1. 改文件前先读; 冲突 (退出码 3) 就重新读, 在新内容上重做修改, 不要 --force.
@@ -69,4 +72,3 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   6. direct 模式: 你直接改用户的文件, 用户和本地工具可能同时在改, 尊重冲突.
   7. 不要动 .git 和 .hxoa (服务端也会拒绝写入).
   8. login 时会打印工作区根目录的 AGENTS.md, 按它做; 进子目录或别的仓库前先读那里的 AGENTS.md.
-

@@ -119,3 +119,13 @@
     transform: scale(1);
   }
 }
+
+@keyframes reach-flash {
+  0%,
+  100% {
+    filter: none;
+  }
+  50% {
+    filter: brightness(0.82);
+  }
+}

@@ -1,0 +1,321 @@
+package server
+
+import (
+	"sort"
+	"sync"
+	"time"
+)
+
+// Live view of what each (token, sub-agent) is doing, served as /api/activity.
+
+const (
+	actWorkingFor = 2 * time.Minute  // an op this recent means working
+	actQuietAfter = 30 * time.Minute // no op for this long means quiet
+	actForget     = 24 * time.Hour   // entries idle this long are dropped
+	actRecentMax  = 40
+	actFilesMax   = 30
+	actSparkMins  = 30
+	actCmdMax     = 200
+)
+
+type actState string
+
+const (
+	stateWorking actState = "working"
+	stateIdle    actState = "idle"
+	stateQuiet   actState = "quiet"
+)
+
+type actKey struct{ tok, agent string }
+
+// actWho is the connection an op belongs to.
+type actWho struct {
+	Tok, Label, Agent, WS string
+	Home                  bool
+}
+
+func (w actWho) key() actKey { return actKey{w.Tok, w.Agent} }
+
+// Activity is the reply of GET /api/activity and /v1/admin/activity.
+type Activity struct {
+	Now    time.Time       `json:"now"`
+	Agents []AgentActivity `json:"agents"`
+}
+
+type AgentActivity struct {
+	ID      string      `json:"id"`
+	WS      string      `json:"ws"`
+	Home    bool        `json:"home"`
+	Tok     string      `json:"tok"`
+	Label   string      `json:"label"`
+	Agent   string      `json:"agent"`
+	State   actState    `json:"state"`
+	Current *ActCurrent `json:"current,omitempty"`
+	Plan    *ActPlan    `json:"plan,omitempty"`
+	Ckpt    *ActCkpt    `json:"ckpt,omitempty"`
+	Ops     int         `json:"ops"`
+	Writes  int         `json:"writes"`
+	Files   []string    `json:"files"`
+	Repos   []string    `json:"repos"`
+	Started time.Time   `json:"started"`
+	Last    time.Time   `json:"last"`
+	Recent  []ActItem   `json:"recent"`
+	Spark   []int       `json:"spark"`
+}
+
+type ActCurrent struct {
+	Op     string    `json:"op"`
+	Target string    `json:"target"`
+	Since  time.Time `json:"since"`
+}
+
+type ActPlan struct {
+	Steps []string  `json:"steps"`
+	Done  int       `json:"done"`
+	At    time.Time `json:"at"`
+}
+
+type ActCkpt struct {
+	Phase    string    `json:"phase"`
+	Decision string    `json:"decision"`
+	Result   string    `json:"result,omitempty"`
+	At       time.Time `json:"at"`
+}
+
+type ActItem struct {
+	At     time.Time `json:"at"`
+	Op     string    `json:"op"`
+	Act    string    `json:"act,omitempty"`
+	Target string    `json:"target"`
+	Dur    *int64    `json:"dur,omitempty"` // ms, exec only
+	OK     *bool     `json:"ok,omitempty"`
+	seq    int       // exec: matches execEnd to its start
+}
+
+type actExec struct {
+	seq    int
+	op     string
+	target string
+	since  time.Time
+}
+
+type actEntry struct {
+	who     actWho
+	ops     int
+	writes  int
+	files   []string // newest first
+	repos   []string
+	started time.Time
+	last    time.Time
+	plan    *ActPlan
+	ckpt    *ActCkpt
+	running []actExec
+	recent  []ActItem     // newest first
+	perMin  map[int64]int // unix minute -> ops
+}
+
+func (e *actEntry) state(now time.Time) actState {
+	switch idle := now.Sub(e.last); {
+	case len(e.running) > 0 || idle < actWorkingFor:
+		return stateWorking
+	case idle < actQuietAfter:
+		return stateIdle
+	}
+	return stateQuiet
+}
+
+// activity is the registry. The zero value is ready to use.
+type activity struct {
+	mu       sync.Mutex
+	m        map[actKey]*actEntry
+	seq      int
+	replayed sync.Once
+}
+
+// entry finds or creates the entry; the caller holds a.mu.
+func (a *activity) entry(w actWho, at time.Time) *actEntry {
+	if a.m == nil {
+		a.m = map[actKey]*actEntry{}
+	}
+	e := a.m[w.key()]
+	if e == nil {
+		e = &actEntry{started: at, perMin: map[int64]int{}}
+		a.m[w.key()] = e
+	}
+	e.who = w
+	if at.Before(e.started) {
+		e.started = at
+	}
+	return e
+}
+
+// count records one op at at.
+func (e *actEntry) count(at time.Time, it ActItem) {
+	e.ops++
+	if at.After(e.last) {
+		e.last = at
+	}
+	m := at.Unix() / 60
+	e.perMin[m]++
+	if len(e.perMin) > 2*actSparkMins {
+		for k := range e.perMin {
+			if k <= m-actSparkMins {
+				delete(e.perMin, k)
+			}
+		}
+	}
+	e.recent = append([]ActItem{it}, e.recent...)
+	if len(e.recent) > actRecentMax {
+		e.recent = e.recent[:actRecentMax]
+	}
+}
+
+func (e *actEntry) wrote(path string) {
+	if path == "" {
+		return
+	}
+	e.files = pushFront(e.files, path, actFilesMax)
+}
+
+func (e *actEntry) touchedRepo(repo string) {
+	if repo != "" && !hasStr(e.repos, repo) {
+		e.repos = append(e.repos, repo)
+	}
+}
+
+// pushFront moves s to the front, keeping at most max entries.
+func pushFront(list []string, s string, max int) []string {
+	out := []string{s}
+	for _, x := range list {
+		if x != s && len(out) < max {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// op records anything but exec and ckpt. file is the written path, if any.
+func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.entry(w, at)
+	e.count(at, ActItem{At: at, Op: op, Act: act, Target: target})
+	if op == "write" {
+		e.writes++
+		e.wrote(file)
+	}
+}
+
+// execStart records a command starting; the returned id goes to execEnd.
+func (a *activity) execStart(w actWho, at time.Time, cmd string, bg bool) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.seq++
+	e := a.entry(w, at)
+	act := ""
+	if bg {
+		act = "bg"
+	}
+	e.count(at, ActItem{At: at, Op: "exec", Act: act, Target: cmd, seq: a.seq})
+	e.running = append(e.running, actExec{seq: a.seq, op: "exec", target: cmd, since: at})
+	return a.seq
+}
+
+// execEnd clears a running command and stamps its duration on the recent list.
+func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.m[k]
+	if e == nil {
+		return
+	}
+	for i, x := range e.running {
+		if x.seq == id {
+			e.running = append(e.running[:i:i], e.running[i+1:]...)
+			break
+		}
+	}
+	if at.After(e.last) {
+		e.last = at
+	}
+	for i := range e.recent {
+		if e.recent[i].seq == id {
+			ms := dur.Milliseconds()
+			e.recent[i].Dur, e.recent[i].OK = &ms, &ok
+			break
+		}
+	}
+}
+
+// ckpt records a checkpoint: plan steps replace the plan, Step advances it.
+func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.entry(w, at)
+	e.count(at, ActItem{At: at, Op: "ckpt", Act: c.Phase, Target: c.Decision})
+	e.ckpt = &ActCkpt{Phase: c.Phase, Decision: c.Decision, Result: c.Result, At: at}
+	if len(c.Steps) > 0 {
+		e.plan = &ActPlan{Steps: append([]string(nil), c.Steps...), At: at}
+	}
+	if c.Step > 0 && e.plan != nil {
+		if d := min(c.Step, len(e.plan.Steps)); d > e.plan.Done {
+			e.plan.Done = d
+		}
+		e.plan.At = at
+	}
+}
+
+// snapshot drops stale entries and returns the rest, working first, then
+// by last op, newest first.
+func (a *activity) snapshot(now time.Time) Activity {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := Activity{Now: now, Agents: []AgentActivity{}}
+	for k, e := range a.m {
+		if len(e.running) == 0 && now.Sub(e.last) > actForget {
+			delete(a.m, k)
+			continue
+		}
+		out.Agents = append(out.Agents, e.view(now))
+	}
+	sort.Slice(out.Agents, func(i, j int) bool {
+		x, y := out.Agents[i], out.Agents[j]
+		if (x.State == stateWorking) != (y.State == stateWorking) {
+			return x.State == stateWorking
+		}
+		if !x.Last.Equal(y.Last) {
+			return x.Last.After(y.Last)
+		}
+		return x.ID < y.ID
+	})
+	return out
+}
+
+func (e *actEntry) view(now time.Time) AgentActivity {
+	v := AgentActivity{
+		ID: e.who.Tok + ":" + e.who.Agent, WS: e.who.WS, Home: e.who.Home, Tok: e.who.Tok, Label: e.who.Label, Agent: e.who.Agent,
+		State: e.state(now), Ops: e.ops, Writes: e.writes, Started: e.started, Last: e.last,
+		Files: append([]string{}, e.files...), Repos: append([]string{}, e.repos...),
+		Recent: make([]ActItem, len(e.recent)), Spark: make([]int, actSparkMins),
+	}
+	copy(v.Recent, e.recent)
+	// the newest running command is what it is doing now
+	if n := len(e.running); n > 0 {
+		x := e.running[n-1]
+		v.Current = &ActCurrent{Op: x.op, Target: x.target, Since: x.since}
+	}
+	if e.plan != nil {
+		p := *e.plan
+		p.Steps = append([]string(nil), p.Steps...)
+		v.Plan = &p
+	}
+	if e.ckpt != nil {
+		c := *e.ckpt
+		v.Ckpt = &c
+	}
+	m := now.Unix() / 60
+	for i := range v.Spark {
+		v.Spark[i] = e.perMin[m-int64(actSparkMins-1-i)]
+	}
+	return v
+}

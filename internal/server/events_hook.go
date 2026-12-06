@@ -23,7 +23,7 @@ type obsCtx struct {
 // is logged under the token that owns the pairing, so both workspaces of one
 // agent end up in one session.
 func (s *Server) eventBase(c *reqCtx, now time.Time) Event {
-	e := Event{TS: now, Tok: c.tok.ID, Label: c.tok.Label, WS: c.ws.Name, Root: c.root}
+	e := Event{TS: now, Tok: c.tok.ID, Label: c.tok.Label, Agent: c.agent, WS: c.ws.Name, Root: c.root}
 	if c.tok.Auto {
 		_, ts := s.Store.Snapshot()
 		for _, t := range ts {
@@ -277,16 +277,17 @@ func (s *Server) gateEvent(c *reqCtx, st *CheckState) {
 	s.Events.Add(func() []Event { return []Event{e} })
 }
 
-// ckptEvent records an agent checkpoint.
+// ckptEvent records an agent checkpoint in the event log and the activity registry.
 func (s *Server) ckptEvent(c *reqCtx, req *proto.CkptReq) time.Time {
 	now := time.Now()
+	ck := ckptFrom(req)
+	s.activity.ckpt(s.actWhoOf(c), now, ck)
 	if s.Events == nil {
 		return now
 	}
 	e := s.eventBase(c, now)
 	e.Op = "ckpt"
-	e.Ckpt = &Ckpt{Phase: clip(req.Phase, 80), Decision: clip(req.Decision, 500), Why: clip(req.Why, 500),
-		Evidence: clip(req.Evidence, 300), Result: clip(req.Result, 300)}
+	e.Ckpt = &ck
 	s.Events.Add(func() []Event { return []Event{e} })
 	return now
 }

@@ -272,3 +272,35 @@ export interface UpdateInfo {
   candidates?: string[];
   job?: UpdateJob;
 }
+
+/** GET /api/activity: what every agent connected through hxoa is doing (contract section 4). */
+export type Activity = { now: string; agents: AgentActivity[] };
+
+export type AgentActivity = {
+  /** `${tok}:${agent}`, stable */
+  id: string;
+  ws: string;
+  home: boolean;
+  tok: string;
+  /** token identity name */
+  label: string;
+  /** sub-agent name from HXOA_AGENT / --as, may be "" */
+  agent: string;
+  /** working: running exec or an op within 2 min; idle: 2 to 30 min; quiet: over 30 min */
+  state: "working" | "idle" | "quiet";
+  current?: { op: string; target: string; since: string };
+  plan?: { steps: string[]; done: number; at: string };
+  ckpt?: { phase: string; decision: string; result?: string; at: string };
+  ops: number;
+  writes: number;
+  /** recently written files, newest first, at most 30 */
+  files: string[];
+  /** "area/name" */
+  repos: string[];
+  started: string;
+  last: string;
+  /** last 40, newest first; dur is ms for exec */
+  recent: { at: string; op: string; act?: string; target: string; dur?: number; ok?: boolean }[];
+  /** ops per minute over the last 30 minutes, oldest first */
+  spark: number[];
+};

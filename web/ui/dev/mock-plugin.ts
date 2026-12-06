@@ -1,0 +1,74 @@
+// Dev-only vite plugin: HXOA_MOCK=1|empty|down answers the panel's API from fixtures instead of hxoad.
+import type { Plugin } from "vite";
+import { activityFixture } from "./activity-fixture";
+
+const PROBE = 5000;
+
+/** Returns null unless HXOA_MOCK is set; `apply: "serve"` keeps it out of `vite build` either way. */
+export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
+  if (!mode) return null;
+  const t0 = Date.now();
+  const json = (body: unknown) => JSON.stringify(body);
+  const routes: Record<string, () => unknown> = {
+    "/api/auth": () => ({ mode: "none", logged_in: true, user: "dev", username: "dev", has_account: false, seeded: false }),
+    "/api/ops": () => ({ ops: [] }),
+    "/api/update": () => ({ update: null }),
+    "/api/activity": () => (mode === "empty" ? { now: new Date().toISOString(), agents: [] } : activityFixture(t0, Date.now())),
+    "/api/state": () => {
+      // a new probe every PROBE ms, failing in "down" mode, so the disconnect alert can be exercised
+      const at = new Date(Math.floor(Date.now() / PROBE) * PROBE).toISOString();
+      const ok = mode !== "down";
+      return {
+        public_url: "https://fs.example.com",
+        server: "dev",
+        workspaces: [
+          {
+            id: "w1",
+            name: "hxoa",
+            path: "/home/dev/code/hxoa",
+            workers: true,
+            exec: true,
+            pstack_default: "hint",
+            git: true,
+            branch: "main",
+            online: 3,
+            tokens: [],
+          },
+          {
+            id: "w2",
+            name: "HX-Home",
+            path: "/home/dev/code/HX-Home",
+            workers: false,
+            exec: true,
+            home_lib: true,
+            pstack_default: "hint",
+            git: true,
+            branch: "main",
+            online: 2,
+            tokens: [],
+          },
+        ],
+        tunnel: { mode: "token", state: "running", via: "token", url: "https://fs.example.com", settings: { ngrok_token: false, tools: {} } },
+        reach: {
+          url: "https://fs.example.com",
+          last: { at, via: "token", ok, ms: ok ? 180 : 0, detail: ok ? "" : "HTTP 530" },
+          down_since: ok ? null : new Date(t0).toISOString(),
+        },
+      };
+    },
+  };
+  return {
+    name: "hxoa-panel-mock",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const route = routes[(req.url ?? "").split("?")[0]];
+        if (!route) return next();
+        res.setHeader("Content-Type", "application/json");
+        const body = route() as object;
+        // /api/activity mirrors hxoad: the bare shape, no `ok` wrapper
+        res.end(json(req.url?.startsWith("/api/activity") ? body : { ok: true, ...body }));
+      });
+    },
+  };
+}
