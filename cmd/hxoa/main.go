@@ -164,18 +164,24 @@ func call(c *config, method, path string, q url.Values, body any, out any) error
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	var rd io.Reader
+	var payload []byte
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+		payload, _ = json.Marshal(body)
 	}
-	req, err := http.NewRequest(method, u, rd)
-	if err != nil {
-		return err
-	}
-	setAuth(req, c)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	newReq := func() (*http.Request, error) {
+		var rd io.Reader
+		if payload != nil {
+			rd = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequest(method, u, rd)
+		if err != nil {
+			return nil, err
+		}
+		setAuth(req, c)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		return req, nil
 	}
 	timeout := 200 * time.Second
 	if t := os.Getenv("HXOA_HTTP_TIMEOUT"); t != "" {
@@ -188,13 +194,11 @@ func call(c *config, method, path string, q url.Values, body any, out any) error
 			timeout = time.Duration(m.Timeout+30) * time.Second
 		}
 	}
-	resp, err := doTracked(&http.Client{Timeout: timeout}, req)
+	resp, raw, err := sendRetry(&http.Client{Timeout: timeout}, newReq, retryable(method, path))
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	printNotices(resp.Header.Get(proto.NoticeHeader))
-	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
 		if err := edgeBlocked(resp, raw); err != nil {
 			return err
