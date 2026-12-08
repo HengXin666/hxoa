@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -217,5 +218,51 @@ func TestActivityEndpoint(t *testing.T) {
 	w2 = findAgent(t, get(), tok.ID+":w2")
 	if w2.Current != nil || w2.Recent[0].Dur == nil || *w2.Recent[0].Dur < 900 {
 		t.Fatalf("w2 after the job: %+v", w2)
+	}
+}
+
+// Idle lanes go after 2h, finished execs leave recent 30m after they end, a
+// running exec stays until its job must be gone (past the exec time limit).
+func TestActivityReclaim(t *testing.T) {
+	var a activity
+	idle := actWho{Tok: "t1", Agent: "idle"}
+	ran := actWho{Tok: "t1", Agent: "ran"}
+	long := actWho{Tok: "t1", Agent: "long"}
+	a.op(idle, t0, "read", "", "a.go", "")
+	id := a.execStart(ran, t0, "make", false)
+	a.execEnd(ran.key(), id, t0.Add(time.Minute), time.Minute, true)
+	a.op(ran, t0.Add(90*time.Minute), "read", "", "b.go", "")
+	a.execStart(long, t0.Add(100*time.Minute), "sleep 1700", true)
+
+	ids := func(s Activity) (out []string) {
+		for _, x := range s.Agents {
+			out = append(out, x.Agent)
+		}
+		sort.Strings(out)
+		return out
+	}
+	s := a.snapshot(t0.Add(119 * time.Minute))
+	if got := ids(s); !reflect.DeepEqual(got, []string{"idle", "long", "ran"}) {
+		t.Fatalf("before the lane ttl: %v", got)
+	}
+	r := findAgent(t, s, "t1:ran").Recent
+	if len(r) != 1 || r[0].Op != "read" {
+		t.Fatalf("finished exec kept past 30m: %+v", r)
+	}
+	if l := findAgent(t, s, "t1:long"); l.Current == nil || len(l.Recent) != 1 {
+		t.Fatalf("running exec dropped: %+v", l)
+	}
+	if got := ids(a.snapshot(t0.Add(150 * time.Minute))); !reflect.DeepEqual(got, []string{"long", "ran"}) {
+		t.Fatalf("after the lane ttl: %v", got)
+	}
+	// its job hit the 30m limit over 30m ago, so it is gone; the lane then idles out
+	for range 2 {
+		s = a.snapshot(t0.Add(3 * time.Hour))
+		if l := findAgent(t, s, "t1:long"); l.Current != nil || len(l.Recent) != 0 || len(s.Agents) != 2 {
+			t.Fatalf("exec past its time limit kept: %+v", s.Agents)
+		}
+	}
+	if got := ids(a.snapshot(t0.Add(4 * time.Hour))); len(got) != 0 {
+		t.Fatalf("all idle: %v", got)
 	}
 }
