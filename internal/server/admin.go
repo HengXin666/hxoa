@@ -334,30 +334,6 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
-// spa serves the built panel; unknown non-API paths fall back to index.html.
-func spa(static fs.FS) http.Handler {
-	files := http.FileServer(http.FS(static))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := strings.TrimPrefix(r.URL.Path, "/")
-		if strings.HasPrefix(p, "api/") {
-			writeJSON(w, 404, map[string]any{"ok": false, "error": "not found"})
-			return
-		}
-		if p != "" {
-			if _, err := fs.Stat(static, p); err != nil {
-				r = r.Clone(r.Context())
-				r.URL.Path = "/"
-			}
-		}
-		if strings.HasPrefix(p, "assets/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
-		files.ServeHTTP(w, r)
-	})
-}
-
 func homeDir() string {
 	if h := os.Getenv("HXOA_HOME"); h != "" {
 		return h
