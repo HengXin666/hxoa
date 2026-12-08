@@ -291,8 +291,8 @@ func (a *activity) sweep(now time.Time) {
 	}
 }
 
-// snapshot sweeps, then returns the lanes, working first, then by last op,
-// newest first.
+// snapshot sweeps, then returns the lanes in the order they first appeared,
+// so a lane keeps its place however often its state or last op changes.
 func (a *activity) snapshot(now time.Time) Activity {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -303,11 +303,8 @@ func (a *activity) snapshot(now time.Time) Activity {
 	}
 	sort.Slice(out.Agents, func(i, j int) bool {
 		x, y := out.Agents[i], out.Agents[j]
-		if (x.State == stateWorking) != (y.State == stateWorking) {
-			return x.State == stateWorking
-		}
-		if !x.Last.Equal(y.Last) {
-			return x.Last.After(y.Last)
+		if !x.Started.Equal(y.Started) {
+			return x.Started.Before(y.Started)
 		}
 		return x.ID < y.ID
 	})

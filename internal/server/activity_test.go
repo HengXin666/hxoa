@@ -99,15 +99,24 @@ func TestActivityOrderFilesSpark(t *testing.T) {
 	for _, x := range a.snapshot(t0).Agents {
 		ids = append(ids, x.ID)
 	}
-	if want := []string{"t1:w1", "t2:", "t1:w2"}; !reflect.DeepEqual(ids, want) {
+	if want := []string{"t1:w1", "t1:w2", "t2:"}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("order %v, want %v", ids, want)
+	}
+	// new ops and state changes leave the order alone
+	a.op(other, t0.Add(time.Minute), "read", "", "y", "")
+	ids = ids[:0]
+	for _, x := range a.snapshot(t0.Add(10 * time.Minute)).Agents {
+		ids = append(ids, x.ID)
+	}
+	if want := []string{"t1:w1", "t1:w2", "t2:"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("order after more ops %v, want %v", ids, want)
 	}
 
 	for _, f := range []string{"a.go", "b.go", "a.go"} {
 		a.op(other, t0, "write", "patch", f, f)
 	}
 	x := findAgent(t, a.snapshot(t0), "t2:")
-	if !reflect.DeepEqual(x.Files, []string{"a.go", "b.go"}) || x.Writes != 3 || x.Ops != 4 {
+	if !reflect.DeepEqual(x.Files, []string{"a.go", "b.go"}) || x.Writes != 3 || x.Ops != 5 {
 		t.Fatalf("files %v writes %d ops %d", x.Files, x.Writes, x.Ops)
 	}
 	if len(x.Spark) != actSparkMins || x.Spark[actSparkMins-1] != 3 || x.Spark[actSparkMins-6] != 1 {
