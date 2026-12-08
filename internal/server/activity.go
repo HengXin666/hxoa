@@ -18,6 +18,8 @@ const (
 	actFilesMax   = 30
 	actSparkMins  = 30
 	actCmdMax     = 200
+	actLongExec   = 5 * time.Minute  // a command running this long needs a look
+	actStallAfter = 10 * time.Minute // no op for this long with the plan unfinished needs a look
 )
 
 type actState string
@@ -63,6 +65,11 @@ type AgentActivity struct {
 	Last    time.Time   `json:"last"`
 	Recent  []ActItem   `json:"recent"`
 	Spark   []int       `json:"spark"`
+	// Ckpts and Fails count since the lane began, so the panel can diff them against what the owner last saw
+	Ckpts     int       `json:"ckpts"`
+	Fails     int       `json:"fails"`
+	Attention []ActAttn `json:"attention"`
+	LastErr   *ActAttn  `json:"last_err,omitempty"`
 }
 
 type ActCurrent struct {
@@ -85,13 +92,13 @@ type ActCkpt struct {
 }
 
 type ActItem struct {
+	ID     int       `json:"id"` // unique across lanes, stable for the item's life
 	At     time.Time `json:"at"`
 	Op     string    `json:"op"`
 	Act    string    `json:"act,omitempty"`
 	Target string    `json:"target"`
 	Dur    *int64    `json:"dur,omitempty"` // ms, exec only
 	OK     *bool     `json:"ok,omitempty"`
-	seq    int       // exec: matches execEnd to its start
 }
 
 type actExec struct {
@@ -114,6 +121,10 @@ type actEntry struct {
 	running []actExec
 	recent  []ActItem     // newest first
 	perMin  map[int64]int // unix minute -> ops
+	ckpts   int
+	fails   int
+	faults  map[attnKind]ActAttn // event-borne reasons still open
+	lastErr *ActAttn
 }
 
 func (e *actEntry) state(now time.Time) actState {
@@ -151,8 +162,10 @@ func (a *activity) entry(w actWho, at time.Time) *actEntry {
 	return e
 }
 
-// count records one op at at.
-func (e *actEntry) count(at time.Time, it ActItem) {
+// count records one op at at and returns the id it gave the item; the caller holds a.mu.
+func (a *activity) count(e *actEntry, at time.Time, it ActItem) int {
+	a.seq++
+	it.ID = a.seq
 	e.ops++
 	if at.After(e.last) {
 		e.last = at
@@ -170,6 +183,7 @@ func (e *actEntry) count(at time.Time, it ActItem) {
 	if len(e.recent) > actRecentMax {
 		e.recent = e.recent[:actRecentMax]
 	}
+	return it.ID
 }
 
 func (e *actEntry) wrote(path string) {
@@ -201,10 +215,13 @@ func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
-	e.count(at, ActItem{At: at, Op: op, Act: act, Target: target})
+	a.count(e, at, ActItem{At: at, Op: op, Act: act, Target: target})
 	if op == "write" {
 		e.writes++
 		e.wrote(file)
+	}
+	if op == "write" || op == "commit" {
+		e.clear(attnDenied)
 	}
 }
 
@@ -212,15 +229,14 @@ func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
 func (a *activity) execStart(w actWho, at time.Time, cmd string, bg bool) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.seq++
 	e := a.entry(w, at)
 	act := ""
 	if bg {
 		act = "bg"
 	}
-	e.count(at, ActItem{At: at, Op: "exec", Act: act, Target: cmd, seq: a.seq})
-	e.running = append(e.running, actExec{seq: a.seq, op: "exec", target: cmd, since: at})
-	return a.seq
+	id := a.count(e, at, ActItem{At: at, Op: "exec", Act: act, Target: cmd})
+	e.running = append(e.running, actExec{seq: id, op: "exec", target: cmd, since: at})
+	return id
 }
 
 // execEnd clears a running command and stamps its duration on the recent list.
@@ -234,6 +250,11 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, ok
 	for i, x := range e.running {
 		if x.seq == id {
 			e.running = append(e.running[:i:i], e.running[i+1:]...)
+			if ok {
+				e.clear(attnExecFailed)
+			} else {
+				e.fault(ActAttn{Kind: attnExecFailed, At: at, Text: x.target})
+			}
 			break
 		}
 	}
@@ -241,7 +262,7 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, ok
 		e.last = at
 	}
 	for i := range e.recent {
-		if e.recent[i].seq == id {
+		if e.recent[i].ID == id {
 			ms := dur.Milliseconds()
 			e.recent[i].Dur, e.recent[i].OK = &ms, &ok
 			break
@@ -254,7 +275,8 @@ func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
-	e.count(at, ActItem{At: at, Op: "ckpt", Act: c.Phase, Target: c.Decision})
+	a.count(e, at, ActItem{At: at, Op: "ckpt", Act: c.Phase, Target: c.Decision})
+	e.ckpts++
 	e.ckpt = &ActCkpt{Phase: c.Phase, Decision: c.Decision, Result: c.Result, At: at}
 	if len(c.Steps) > 0 {
 		e.plan = &ActPlan{Steps: append([]string(nil), c.Steps...), At: at}
@@ -276,7 +298,7 @@ func (a *activity) sweep(now time.Time) {
 			return now.Sub(x.since) > maxTimeout*time.Second+actExecTTL
 		})
 		e.recent = slices.DeleteFunc(e.recent, func(it ActItem) bool {
-			if it.Op != "exec" || slices.ContainsFunc(e.running, func(x actExec) bool { return x.seq == it.seq }) {
+			if it.Op != "exec" || slices.ContainsFunc(e.running, func(x actExec) bool { return x.seq == it.ID }) {
 				return false
 			}
 			end := it.At
@@ -291,8 +313,8 @@ func (a *activity) sweep(now time.Time) {
 	}
 }
 
-// snapshot sweeps, then returns the lanes, working first, then by last op,
-// newest first.
+// snapshot sweeps, then returns the lanes in the order they first appeared,
+// so a lane keeps its place however often its state or last op changes.
 func (a *activity) snapshot(now time.Time) Activity {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -303,11 +325,8 @@ func (a *activity) snapshot(now time.Time) Activity {
 	}
 	sort.Slice(out.Agents, func(i, j int) bool {
 		x, y := out.Agents[i], out.Agents[j]
-		if (x.State == stateWorking) != (y.State == stateWorking) {
-			return x.State == stateWorking
-		}
-		if !x.Last.Equal(y.Last) {
-			return x.Last.After(y.Last)
+		if !x.Started.Equal(y.Started) {
+			return x.Started.Before(y.Started)
 		}
 		return x.ID < y.ID
 	})
@@ -320,6 +339,11 @@ func (e *actEntry) view(now time.Time) AgentActivity {
 		State: e.state(now), Ops: e.ops, Writes: e.writes, Started: e.started, Last: e.last,
 		Files: append([]string{}, e.files...), Repos: append([]string{}, e.repos...),
 		Recent: make([]ActItem, len(e.recent)), Spark: make([]int, actSparkMins),
+		Ckpts: e.ckpts, Fails: e.fails, Attention: e.attention(now),
+	}
+	if e.lastErr != nil {
+		x := *e.lastErr
+		v.LastErr = &x
 	}
 	copy(v.Recent, e.recent)
 	// the newest running command is what it is doing now

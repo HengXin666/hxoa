@@ -101,6 +101,7 @@ func (a *activity) enrich(e Event) {
 		x.writes++
 		x.wrote(e.Path)
 	}
+	x.gateOutcome(e)
 }
 
 // replay rebuilds the registry from today's and yesterday's event files.
@@ -130,7 +131,7 @@ func (a *activity) replay(dir string, store *Store, now time.Time) {
 			if !seen[id] {
 				seen[id] = true
 				a.mu.Lock()
-				a.entry(w, e.TS).count(e.TS, ActItem{At: e.TS, Op: "exec", Target: clip(e.Cmd, actCmdMax)})
+				a.count(a.entry(w, e.TS), e.TS, ActItem{At: e.TS, Op: "exec", Target: clip(e.Cmd, actCmdMax)})
 				a.mu.Unlock()
 			}
 		}

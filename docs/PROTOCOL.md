@@ -126,13 +126,24 @@ type AgentActivity = {
   repos: string[];       // 动过的仓库 "area/name"
   started: string;       // 第一次操作
   last: string;          // 最后一次操作
-  recent: { at: string; op: string; act?: string; target: string; dur?: number /* ms, exec */ ; ok?: boolean }[];
-                         // 最近 40 条, 新的在前; target 是路径或脱敏命令或 ckpt 的 decision
+  recent: { id: number; at: string; op: string; act?: string; target: string; dur?: number /* ms, exec */ ; ok?: boolean }[];
+                         // 最近 40 条, 新的在前; id 跨条目唯一, 同一条一直不变; target 是路径或脱敏命令或 ckpt 的 decision
   spark: number[];       // 最近 30 分钟每分钟的操作数, 30 个, 最旧在前
+  ckpts: number;         // 本条目累计检查点数
+  fails: number;         // 本条目累计失败数 (命令失败, 提交检查未过或跳过, pstack 拒绝)
+  attention: Attn[];     // 需要人看的原因, 最早的在前; 没有时为 []
+  last_err?: Attn;       // 最近一次失败, 解决后也保留
+};
+type Attn = {
+  kind: "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled";
+  at: string;            // 开始的时间
+  text: string;          // 命令, 失败的检查, 被拒的规则, 或卡住的计划步骤
 };
 ```
 
-`recent` 的 `op` 为 `connect`, `read`, `ls`, `grep`, `tar`, `write` (`act` 为 write / patch / rm / mv / mkdir), `exec` (`--bg` 时 `act` 为 `bg`), `ckpt` (`act` 为阶段), `merge`, `bye`; 回放出来的还有 `commit`。排序: working 在前, 然后按 `last` 倒序。
+`attention` 的来源: `exec_failed` 最近一次结束的命令失败, 之后有命令成功就消失; `gate_failed` 提交检查未过, `skip_check` 用了 `--skip-check`, 之后检查通过的提交让两者消失; `denied` pstack 强制拒绝了请求, 之后有写入或提交成功就消失; `long_exec` 有命令跑了超过 5 分钟; `stalled` 计划没做完, 没有在跑的命令, 超过 10 分钟没操作。
+
+`recent` 的 `op` 为 `connect`, `read`, `ls`, `grep`, `tar`, `write` (`act` 为 write / patch / rm / mv / mkdir), `exec` (`--bg` 时 `act` 为 `bg`), `ckpt` (`act` 为阶段), `merge`, `bye`; 回放出来的还有 `commit`。排序: 按 `started` 正序 (先出现的在前), 状态变化和新操作都不改变顺序。
 
 ## 面板 API (只在 127.0.0.1:7071)
 
