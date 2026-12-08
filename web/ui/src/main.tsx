@@ -4,8 +4,10 @@ import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ConfirmProvider } from "@/components/confirm";
 import App from "./App";
+import { migrateHashRoute } from "@/lib/routes";
 import "./index.css";
 
+migrateHashRoute();
 if (window.matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
 
 createRoot(document.getElementById("root")!).render(
