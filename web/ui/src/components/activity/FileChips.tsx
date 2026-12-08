@@ -1,7 +1,7 @@
 // Changed files as chips (basename up front, directory dimmed), folded after the first few.
 import * as React from "react";
 import { FileDiff } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Button } from "@hx/ui/ui/button";
 
 const FOLD = 6;
 
@@ -28,13 +28,9 @@ export default function FileChips({ files }: { files: string[] }) {
           );
         })}
         {(rest > 0 || open) && files.length > FOLD && (
-          <button
-            type="button"
-            onClick={() => setOpen((o) => !o)}
-            className={cn("rounded-md px-1.5 py-0.5 text-[11px] ring-1 ring-inset ring-border", "text-muted-foreground hover:bg-muted hover:text-foreground")}
-          >
+          <Button variant="outline" size="xs" onClick={() => setOpen((o) => !o)} className="h-5 px-1.5 text-[11px] text-muted-foreground">
             {open ? "收起" : `+${rest}`}
-          </button>
+          </Button>
         )}
       </div>
     </div>

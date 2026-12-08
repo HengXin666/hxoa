@@ -28,7 +28,7 @@ import ObserveView, { TABS, type Tab } from "@/components/observe/ObserveView";
 import SessionView from "@/components/observe/SessionView";
 import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import { RANGES, type Range } from "@/components/observe/model";
-import ActivityView from "@/components/activity/ActivityView";
+import ActivityView, { type ActivityRoute } from "@/components/activity/ActivityView";
 import { AlertToggle, ReachBanner, useAlertPref, useReachAlert } from "@/components/ReachAlert";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -39,7 +39,7 @@ type View =
   | { kind: "ops" }
   | { kind: "remote" }
   | { kind: "update" }
-  | { kind: "activity" }
+  | ({ kind: "activity" } & ActivityRoute)
   | { kind: "prompts"; section: string; preview: string }
   | { kind: "observe"; session?: string; ep?: number; tab: Tab; range: Range; agent: string };
 
@@ -50,6 +50,13 @@ function viewHash(v: View): string {
     if (v.section !== PROMPT_SECTIONS[0]) q.set("s", v.section);
     if (v.preview !== PROMPT_PREVIEWS[0]) q.set("p", v.preview);
     return "prompts" + (q.toString() ? "?" + q.toString() : "");
+  }
+  if (v.kind === "activity") {
+    const q = new URLSearchParams();
+    if (v.open.length) q.set("open", v.open.join(","));
+    if (v.timeline) q.set("timeline", "1");
+    const qs = q.toString();
+    return "activity" + (v.agent ? "/" + encodeURIComponent(v.agent) : "") + (qs ? "?" + qs : "");
   }
   if (v.kind !== "observe") return v.kind;
   const q = new URLSearchParams();
@@ -90,7 +97,16 @@ function readHash(): View | null {
     const p = q.get("p") ?? "";
     return { kind: "prompts", section: PROMPT_SECTIONS.includes(s) ? s : PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS.includes(p) ? p : PROMPT_PREVIEWS[0] };
   }
-  if (h === "activity") return { kind: "activity" };
+  if (h === "activity" || h.startsWith("activity/") || h.startsWith("activity?")) {
+    const [path, qs] = h.split("?");
+    const q = new URLSearchParams(qs ?? "");
+    return {
+      kind: "activity",
+      agent: path.slice("activity/".length) || undefined,
+      open: (q.get("open") ?? "").split(",").filter(Boolean),
+      timeline: q.get("timeline") === "1",
+    };
+  }
   if (h === "net") return { kind: "net" };
   if (h === "ops") return { kind: "ops" };
   if (h === "remote") return { kind: "remote" };
@@ -114,15 +130,20 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   const setView = (v: View) => {
     setViewRaw(v);
     const next = "#" + viewHash(v);
-    // Opening and leaving a session is a step the back button should undo.
-    if (v.kind === "observe" && location.hash.startsWith("#observe") && next.split("?")[0] !== location.hash.split("?")[0]) history.pushState(null, "", next);
+    // Opening and leaving a session or an agent is a step the back button should undo.
+    const step = (v.kind === "observe" || v.kind === "activity") && location.hash.startsWith("#" + v.kind);
+    if (step && next.split("?")[0] !== location.hash.split("?")[0]) history.pushState(null, "", next);
     else history.replaceState(null, "", next);
   };
 
   React.useEffect(() => {
     const onPop = () => setViewRaw(readHash());
     window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    window.addEventListener("hashchange", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("hashchange", onPop);
+    };
   }, []);
 
   const load = React.useCallback(async () => {
@@ -192,7 +213,12 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             icon={<Eye />}
             label="观测"
           />
-          <HeadTab active={current?.kind === "activity"} onClick={() => setView({ kind: "activity" })} icon={<Radar />} label="实时活动" />
+          <HeadTab
+            active={current?.kind === "activity"}
+            onClick={() => setView({ kind: "activity", open: [], timeline: false })}
+            icon={<Radar />}
+            label="实时活动"
+          />
           <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
             {health && (
               <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
@@ -341,7 +367,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
                 onPreview={(preview) => setView({ ...current, preview })}
               />
             )}
-            {current?.kind === "activity" && <ActivityView onLogin={onAuthChange} />}
+            {current?.kind === "activity" && <ActivityView route={current} onRoute={(r) => setView({ kind: "activity", ...r })} onLogin={onAuthChange} />}
             {state && current?.kind === "ops" && (
               <section className="grid gap-4">
                 <h1 className="text-xl font-semibold">操作记录</h1>

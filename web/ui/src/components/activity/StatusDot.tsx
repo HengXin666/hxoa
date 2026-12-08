@@ -1,22 +1,27 @@
-// Agent state dot; working pulses unless the user asked for reduced motion.
+// Lane status as words with a static dot; no pulse, the word carries the state.
+import { Badge } from "@hx/ui/ui/badge";
 import { cn } from "@/lib/utils";
-import type { AgentActivity } from "@/lib/api";
+import { STATUS, type Status } from "./model";
+import Flash from "./Flash";
 
-type State = AgentActivity["state"];
-
-export const STATE_LABEL: Record<State, string> = { working: "工作中", idle: "空闲", quiet: "沉寂" };
-
-const DOT: Record<State, string> = {
-  working: "bg-success",
-  idle: "bg-warning",
-  quiet: "bg-zinc-400 dark:bg-zinc-500",
+const DOT: Record<Status, string> = {
+  doing: "bg-success",
+  waiting: "bg-warning",
+  idle: "bg-muted-foreground/50",
+  done: "bg-sky-500",
 };
 
-export default function StatusDot({ state, className }: { state: State; className?: string }) {
+export function StatusBadge({ status }: { status: Status }) {
+  const s = STATUS[status];
   return (
-    <span className={cn("relative inline-flex size-2.5 shrink-0", className)} title={STATE_LABEL[state]}>
-      {state === "working" && <span className="absolute inset-0 rounded-full bg-success/60 motion-safe:animate-ping" />}
-      <span className={cn("relative inline-flex size-2.5 rounded-full", DOT[state])} />
-    </span>
+    <Flash value={status} className="mx-0 px-0">
+      <Badge variant="outline" dot={s.tone} title={s.hint} className="font-normal">
+        {s.label}
+      </Badge>
+    </Flash>
   );
+}
+
+export default function StatusDot({ status, className }: { status: Status; className?: string }) {
+  return <span className={cn("inline-flex size-2 shrink-0 rounded-full", DOT[status], className)} title={STATUS[status].label} />;
 }
