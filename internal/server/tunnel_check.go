@@ -16,6 +16,14 @@ type CheckStep struct {
 	MS     int64  `json:"ms,omitempty"`
 }
 
+// probeClient opens a new connection per probe like a hxoa client process does;
+// a pooled one left idle between probes is often already cut by a proxy on the path.
+var probeClient = func() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	return &http.Client{Transport: t}
+}()
+
 // probeHello fetches url as the hxoa client would and returns status, body head and latency.
 func probeHello(ctx context.Context, url string) (int, string, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -24,7 +32,7 @@ func probeHello(ctx context.Context, url string) (int, string, int64, error) {
 	req.Header.Set("User-Agent", "hxoa/2") // the client's UA; some zones block others
 	req.Header.Set("Cache-Control", "no-cache")
 	t0 := time.Now()
-	r, err := http.DefaultClient.Do(req)
+	r, err := probeClient.Do(req)
 	ms := time.Since(t0).Milliseconds()
 	if err != nil {
 		return 0, "", ms, err
