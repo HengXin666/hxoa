@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -11,7 +12,8 @@ import (
 const (
 	actWorkingFor = 2 * time.Minute  // an op this recent means working
 	actQuietAfter = 30 * time.Minute // no op for this long means quiet
-	actForget     = 24 * time.Hour   // entries idle this long are dropped
+	actLaneTTL    = 2 * time.Hour    // a lane with nothing running and no op for this long is dropped
+	actExecTTL    = 30 * time.Minute // a finished exec leaves recent this long after it ends, as its job does
 	actRecentMax  = 40
 	actFilesMax   = 30
 	actSparkMins  = 30
@@ -265,17 +267,38 @@ func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
 	}
 }
 
-// snapshot drops stale entries and returns the rest, working first, then
-// by last op, newest first.
+// sweep drops expired execs and idle lanes; the caller holds a.mu.
+// A running exec goes only once its job must be gone: jobs are killed at
+// maxTimeout and forgotten actExecTTL after they end.
+func (a *activity) sweep(now time.Time) {
+	for k, e := range a.m {
+		e.running = slices.DeleteFunc(e.running, func(x actExec) bool {
+			return now.Sub(x.since) > maxTimeout*time.Second+actExecTTL
+		})
+		e.recent = slices.DeleteFunc(e.recent, func(it ActItem) bool {
+			if it.Op != "exec" || slices.ContainsFunc(e.running, func(x actExec) bool { return x.seq == it.seq }) {
+				return false
+			}
+			end := it.At
+			if it.Dur != nil {
+				end = end.Add(time.Duration(*it.Dur) * time.Millisecond)
+			}
+			return now.Sub(end) > actExecTTL
+		})
+		if len(e.running) == 0 && now.Sub(e.last) > actLaneTTL {
+			delete(a.m, k)
+		}
+	}
+}
+
+// snapshot sweeps, then returns the lanes, working first, then by last op,
+// newest first.
 func (a *activity) snapshot(now time.Time) Activity {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.sweep(now)
 	out := Activity{Now: now, Agents: []AgentActivity{}}
-	for k, e := range a.m {
-		if len(e.running) == 0 && now.Sub(e.last) > actForget {
-			delete(a.m, k)
-			continue
-		}
+	for _, e := range a.m {
 		out.Agents = append(out.Agents, e.view(now))
 	}
 	sort.Slice(out.Agents, func(i, j int) bool {
