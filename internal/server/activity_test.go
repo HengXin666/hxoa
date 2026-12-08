@@ -45,7 +45,7 @@ func TestActivityStates(t *testing.T) {
 	if x.State != stateWorking || x.Current == nil || x.Current.Target != "sleep 900" || !x.Current.Since.Equal(t0) {
 		t.Fatalf("running exec: %+v %+v", x.State, x.Current)
 	}
-	a.execEnd(w.key(), id, t0.Add(15*time.Minute), 15*time.Minute, true)
+	a.execEnd(w.key(), id, t0.Add(15*time.Minute), 15*time.Minute, execOK)
 	x = findAgent(t, a.snapshot(t0.Add(16*time.Minute)), "t1:w1")
 	if x.Current != nil || x.State != stateWorking {
 		t.Fatalf("after exec end: %s %+v", x.State, x.Current)
@@ -239,7 +239,7 @@ func TestActivityReclaim(t *testing.T) {
 	long := actWho{Tok: "t1", Agent: "long"}
 	a.op(idle, t0, "read", "", "a.go", "")
 	id := a.execStart(ran, t0, "make", false)
-	a.execEnd(ran.key(), id, t0.Add(time.Minute), time.Minute, true)
+	a.execEnd(ran.key(), id, t0.Add(time.Minute), time.Minute, execOK)
 	a.op(ran, t0.Add(90*time.Minute), "read", "", "b.go", "")
 	a.execStart(long, t0.Add(100*time.Minute), "sleep 1700", true)
 

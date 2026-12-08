@@ -239,8 +239,9 @@ func (a *activity) execStart(w actWho, at time.Time, cmd string, bg bool) int {
 	return id
 }
 
-// execEnd clears a running command and stamps its duration on the recent list.
-func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, ok bool) {
+// execEnd clears a running command and stamps its duration on the recent list;
+// only a real failure opens a reason, a quiet exit still shows as not ok.
+func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, res execOutcome) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.m[k]
@@ -250,10 +251,10 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, ok
 	for i, x := range e.running {
 		if x.seq == id {
 			e.running = append(e.running[:i:i], e.running[i+1:]...)
-			if ok {
-				e.clear(attnExecFailed)
-			} else {
+			if res == execFailed {
 				e.fault(ActAttn{Kind: attnExecFailed, At: at, Text: x.target})
+			} else {
+				e.clear(attnExecFailed)
 			}
 			break
 		}
@@ -261,6 +262,7 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, ok
 	if at.After(e.last) {
 		e.last = at
 	}
+	ok := res == execOK
 	for i := range e.recent {
 		if e.recent[i].ID == id {
 			ms := dur.Milliseconds()
