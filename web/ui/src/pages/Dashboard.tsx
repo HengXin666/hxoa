@@ -24,96 +24,14 @@ import PromptDialog from "@/components/PromptDialog";
 import RemoteAdminView from "@/components/RemoteAdminView";
 import UpdateButton from "@/components/UpdateButton";
 import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
-import ObserveView, { TABS, type Tab } from "@/components/observe/ObserveView";
+import ObserveView from "@/components/observe/ObserveView";
 import SessionView from "@/components/observe/SessionView";
 import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
-import { RANGES, type Range } from "@/components/observe/model";
-import ActivityView, { type ActivityRoute } from "@/components/activity/ActivityView";
+import ActivityView from "@/components/activity/ActivityView";
 import { AlertToggle, ReachBanner, useAlertPref, useReachAlert } from "@/components/ReachAlert";
+import { useRoute, type View } from "@/lib/routes";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
-
-type View =
-  | { kind: "ws"; id: string }
-  | { kind: "net" }
-  | { kind: "ops" }
-  | { kind: "remote" }
-  | { kind: "update" }
-  | ({ kind: "activity" } & ActivityRoute)
-  | { kind: "prompts"; section: string; preview: string }
-  | { kind: "observe"; session?: string; ep?: number; tab: Tab; range: Range; agent: string };
-
-function viewHash(v: View): string {
-  if (v.kind === "ws") return "ws/" + v.id;
-  if (v.kind === "prompts") {
-    const q = new URLSearchParams();
-    if (v.section !== PROMPT_SECTIONS[0]) q.set("s", v.section);
-    if (v.preview !== PROMPT_PREVIEWS[0]) q.set("p", v.preview);
-    return "prompts" + (q.toString() ? "?" + q.toString() : "");
-  }
-  if (v.kind === "activity") {
-    const q = new URLSearchParams();
-    if (v.open.length) q.set("open", v.open.join(","));
-    if (v.timeline) q.set("timeline", "1");
-    const qs = q.toString();
-    return "activity" + (v.agent ? "/" + encodeURIComponent(v.agent) : "") + (qs ? "?" + qs : "");
-  }
-  if (v.kind !== "observe") return v.kind;
-  const q = new URLSearchParams();
-  if (v.range !== "7d") q.set("since", v.range);
-  if (v.agent) q.set("agent", v.agent);
-  if (v.tab !== "tasks" && !v.session) q.set("tab", v.tab);
-  if (v.session && v.ep !== undefined) q.set("ep", String(v.ep + 1));
-  const qs = q.toString();
-  return "observe" + (v.session ? "/" + v.session : "") + (qs ? "?" + qs : "");
-}
-
-function readHash(): View | null {
-  const h = decodeURIComponent(location.hash.slice(1));
-  if (h === "observe" || h.startsWith("observe/") || h.startsWith("observe?")) {
-    const [path, qs] = h.split("?");
-    const q = new URLSearchParams(qs ?? "");
-    const since = q.get("since") as Range | null;
-    const tab = q.get("tab") as Tab | null;
-    const ep = Number(q.get("ep"));
-    return {
-      kind: "observe",
-      session: path.split("/")[1] || undefined,
-      ep: ep > 0 ? ep - 1 : undefined,
-      tab: tab && tab in TABS ? tab : "tasks",
-      range: since && since in RANGES ? since : "7d",
-      agent: q.get("agent") ?? "",
-    };
-  }
-  // the pstack page is now a tab of observe
-  if (h === "flow" || h.startsWith("flow?")) {
-    const q = new URLSearchParams(h.split("?")[1] ?? "");
-    const since = q.get("since") as Range | null;
-    return { kind: "observe", tab: "flow", range: since && since in RANGES ? since : "7d", agent: q.get("agent") ?? "" };
-  }
-  if (h === "prompts" || h.startsWith("prompts?")) {
-    const q = new URLSearchParams(h.split("?")[1] ?? "");
-    const s = q.get("s") ?? "";
-    const p = q.get("p") ?? "";
-    return { kind: "prompts", section: PROMPT_SECTIONS.includes(s) ? s : PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS.includes(p) ? p : PROMPT_PREVIEWS[0] };
-  }
-  if (h === "activity" || h.startsWith("activity/") || h.startsWith("activity?")) {
-    const [path, qs] = h.split("?");
-    const q = new URLSearchParams(qs ?? "");
-    return {
-      kind: "activity",
-      agent: path.slice("activity/".length) || undefined,
-      open: (q.get("open") ?? "").split(",").filter(Boolean),
-      timeline: q.get("timeline") === "1",
-    };
-  }
-  if (h === "net") return { kind: "net" };
-  if (h === "ops") return { kind: "ops" };
-  if (h === "remote") return { kind: "remote" };
-  if (h === "update") return { kind: "update" };
-  if (h.startsWith("ws/")) return { kind: "ws", id: h.slice(3) };
-  return null;
-}
 
 export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAuthChange: () => void }) {
   const [state, setState] = React.useState<State | null>(null);
@@ -124,27 +42,8 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   const [adding, setAdding] = React.useState<false | "ws" | "home">(false);
   const upd = useUpdateInfo();
   const [down, setDown] = React.useState("");
-  const [view, setViewRaw] = React.useState<View | null>(readHash);
+  const [view, setView] = useRoute();
   const pause = React.useRef(false);
-
-  const setView = (v: View) => {
-    setViewRaw(v);
-    const next = "#" + viewHash(v);
-    // Opening and leaving a session or an agent is a step the back button should undo.
-    const step = (v.kind === "observe" || v.kind === "activity") && location.hash.startsWith("#" + v.kind);
-    if (step && next.split("?")[0] !== location.hash.split("?")[0]) history.pushState(null, "", next);
-    else history.replaceState(null, "", next);
-  };
-
-  React.useEffect(() => {
-    const onPop = () => setViewRaw(readHash());
-    window.addEventListener("popstate", onPop);
-    window.addEventListener("hashchange", onPop);
-    return () => {
-      window.removeEventListener("popstate", onPop);
-      window.removeEventListener("hashchange", onPop);
-    };
-  }, []);
 
   const load = React.useCallback(async () => {
     if (pause.current) return;

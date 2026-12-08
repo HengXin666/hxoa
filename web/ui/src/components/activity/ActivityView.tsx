@@ -17,7 +17,7 @@ import { KIND_ORDER, KIND_STYLE } from "./ops";
 import { useSeen } from "./model";
 import { useActivity, useNow } from "./useActivity";
 
-/** URL state of the page: #activity[/<lane id>][?open=<id>,<id>&timeline=1] */
+/** URL state of the page: /activity[/<lane id>][?open=<id>,<id>&timeline=1] */
 export type ActivityRoute = { agent?: string; open: string[]; timeline: boolean };
 
 type Group = { ws: string; home: boolean; agents: AgentActivity[] };

@@ -1,6 +1,7 @@
 // What the owner reads off a lane: its status in words, why it needs a look, and what changed since they last looked.
 import * as React from "react";
 import type { AgentActivity, Attn, AttnKind } from "@/lib/api";
+import { hrefOf } from "@/lib/routes";
 import { ms } from "./time";
 
 export type Status = "doing" | "waiting" | "idle" | "done";
@@ -90,4 +91,4 @@ export function useSeen() {
   return { seen, mark };
 }
 
-export const laneHref = (id: string) => `#activity/${encodeURIComponent(id)}`;
+export const laneHref = (id: string) => hrefOf({ kind: "activity", agent: id, open: [], timeline: false });

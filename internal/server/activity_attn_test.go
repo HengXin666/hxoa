@@ -20,13 +20,13 @@ func TestActivityAttentionExec(t *testing.T) {
 	lane := func(at time.Time) AgentActivity { return findAgent(t, a.snapshot(at), "t1:w1") }
 
 	id := a.execStart(w, t0, "npm test", false)
-	a.execEnd(w.key(), id, t0.Add(time.Second), time.Second, false)
+	a.execEnd(w.key(), id, t0.Add(time.Second), time.Second, execFailed)
 	x := lane(t0.Add(2 * time.Second))
 	if k := kinds(x); len(k) != 1 || k[0] != attnExecFailed || x.Attention[0].Text != "npm test" || x.Fails != 1 {
 		t.Fatalf("failed exec: %+v", x.Attention)
 	}
 	id = a.execStart(w, t0.Add(time.Minute), "npm test", false)
-	a.execEnd(w.key(), id, t0.Add(2*time.Minute), time.Minute, true)
+	a.execEnd(w.key(), id, t0.Add(2*time.Minute), time.Minute, execOK)
 	x = lane(t0.Add(2 * time.Minute))
 	if len(x.Attention) != 0 || x.LastErr == nil || x.LastErr.Kind != attnExecFailed || x.Fails != 1 {
 		t.Fatalf("a passing exec closes it, the last error stays: %+v %+v", x.Attention, x.LastErr)
@@ -106,6 +106,38 @@ func TestActivityItemIDs(t *testing.T) {
 		b, _ := json.Marshal(x)
 		if !strings.Contains(string(b), `"attention":[]`) {
 			t.Fatalf("attention not an empty list: %s", b)
+		}
+	}
+}
+
+// Exit 1 from a search, a compare or a test is an answer, not a failure: it
+// stays in the op stream as not ok but opens no reason and adds no fail.
+func TestActivityQuietExits(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		code int
+		attn bool
+	}{
+		{"grep -rn foo internal", 1, false},
+		{"grep -rn foo internal", 2, true},
+		{"cd web/ui && rg useRoute src", 1, false},
+		{"FOO=1 git diff --stat | grep -c x", 1, false},
+		{"diff a b", 1, false},
+		{"[ -f go.mod ]", 1, false},
+		{"rg foo | head -1", 1, true},
+		{"npm test", 1, true},
+	}
+	for _, c := range cases {
+		var a activity
+		w := actWho{Tok: "t1", Agent: "w1"}
+		id := a.execStart(w, t0, c.cmd, false)
+		a.execEnd(w.key(), id, t0.Add(time.Second), time.Second, execResult(c.cmd, c.code))
+		x := findAgent(t, a.snapshot(t0.Add(2*time.Second)), "t1:w1")
+		if got := len(x.Attention) > 0; got != c.attn || (x.Fails > 0) != c.attn {
+			t.Fatalf("%q exit %d: attention %+v fails %d", c.cmd, c.code, x.Attention, x.Fails)
+		}
+		if r := x.Recent[len(x.Recent)-1]; r.OK == nil || *r.OK {
+			t.Fatalf("%q exit %d still shows as not ok in the stream: %+v", c.cmd, c.code, r)
 		}
 	}
 }

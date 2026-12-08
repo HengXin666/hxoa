@@ -52,9 +52,9 @@ func (s *Server) actExec(c *reqCtx, cmd string, bg bool, prev func(*job)) (hook 
 		if prev != nil {
 			prev(j)
 		}
-		s.activity.execEnd(w.key(), id, j.ended, j.ended.Sub(j.started), j.code == 0)
+		s.activity.execEnd(w.key(), id, j.ended, j.ended.Sub(j.started), execResult(cmd, j.code))
 	}
-	failed = func() { s.activity.execEnd(w.key(), id, time.Now(), 0, false) }
+	failed = func() { s.activity.execEnd(w.key(), id, time.Now(), 0, execFailed) }
 	return hook, failed
 }
 
