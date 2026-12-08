@@ -49,9 +49,9 @@ func (e *actEntry) clear(kinds ...attnKind) {
 func (e *actEntry) gateOutcome(ev Event) {
 	switch {
 	case ev.Op == "gate" && ev.Skipped:
-		e.fault(ActAttn{Kind: attnSkipCheck, At: ev.TS, Text: "提交跳过了检查"})
+		e.fault(ActAttn{Kind: attnSkipCheck, At: ev.TS, Text: "git --skip-check"})
 	case ev.Op == "gate" && ev.OK != nil && !*ev.OK:
-		e.fault(ActAttn{Kind: attnGateFailed, At: ev.TS, Text: "提交检查未过: " + strings.Join(ev.Failed, ", ")})
+		e.fault(ActAttn{Kind: attnGateFailed, At: ev.TS, Text: strings.Join(ev.Failed, ", ")})
 	case ev.Op == "gate":
 		e.clear(attnGateFailed, attnSkipCheck)
 	case ev.Op == "pstack" && ev.Via == string(PstackEnforce):
