@@ -6,6 +6,7 @@ import type { ReachBrief } from "@/lib/api";
 import { initialWatch, stepReach, type ReachWatch } from "@/lib/reachAlert";
 import { Switch } from "@/components/ui/switch";
 import { fmtDur } from "@/components/activity/time";
+import { navigate } from "@/lib/routes";
 
 const KEY = "hxoa.reachAlert";
 const DOWN_ICON =
@@ -18,7 +19,7 @@ function notify(title: string, body: string) {
   const n = new Notification(title, { body, tag: "hxoa-reach", icon: DOWN_ICON });
   n.onclick = () => {
     window.focus();
-    location.hash = "net";
+    navigate({ kind: "net" });
     n.close();
   };
 }

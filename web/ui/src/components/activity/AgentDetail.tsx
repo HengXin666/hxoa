@@ -7,6 +7,7 @@ import { Button } from "@hx/ui/ui/button";
 import { Card } from "@hx/ui/ui/card";
 import { Empty, EmptyDescription, EmptyTitle } from "@hx/ui/ui/empty";
 import type { AgentActivity } from "@/lib/api";
+import { hrefOf } from "@/lib/routes";
 import { LaneTitle, LastErr, NewSince } from "./AgentCard";
 import AttentionList, { attentionRows } from "./AttentionList";
 import CkptLine from "./CkptLine";
@@ -57,7 +58,7 @@ export default function AgentDetail({
 
   const back = (
     <Button variant="ghost" size="sm" asChild className="-ml-2 w-fit text-muted-foreground">
-      <a href="#activity">
+      <a href={hrefOf({ kind: "activity", open: [], timeline: false })}>
         <ArrowLeft />
         实时活动
       </a>

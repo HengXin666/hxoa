@@ -71,7 +71,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     label: "hark",
     agent: "panel-ui",
     state: "working",
-    current: { op: "exec", target: "npm run build && node shoot.mjs /tmp/a.png http://127.0.0.1:5173/#activity", since: iso(now, 7.05) },
+    current: { op: "exec", target: "npm run build && node shoot.mjs /tmp/a.png http://127.0.0.1:5173/activity", since: iso(now, 7.05) },
     plan: {
       steps: ["读契约和现有面板风格", "加 Activity 类型和轮询", "lane 卡片组件", "并行时间轴与汇总条", "dev mock 和截图", "提交并推送"],
       done: 3,
