@@ -299,8 +299,18 @@ export type AgentActivity = {
   repos: string[];
   started: string;
   last: string;
-  /** last 40, newest first; dur is ms for exec */
-  recent: { at: string; op: string; act?: string; target: string; dur?: number; ok?: boolean }[];
+  /** last 40, newest first; id is unique and stable; dur is ms for exec */
+  recent: { id: number; at: string; op: string; act?: string; target: string; dur?: number; ok?: boolean }[];
   /** ops per minute over the last 30 minutes, oldest first */
   spark: number[];
+  /** checkpoints and failures since the lane began */
+  ckpts: number;
+  fails: number;
+  /** open reasons the owner should look, oldest first */
+  attention: Attn[];
+  /** the latest failure, kept after it is resolved */
+  last_err?: Attn;
 };
+
+export type AttnKind = "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled";
+export type Attn = { kind: AttnKind; at: string; text: string };

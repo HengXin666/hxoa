@@ -13,7 +13,8 @@ function rng(seed: number) {
 /** Builds `recent` (newest first) and `spark` from a script of [minutesAgo, op, act, target, durMs?, ok?]. */
 function history(now: number, script: [number, string, string, string, number?, boolean?][]) {
   const recent: Rec[] = script
-    .map(([m, op, act, target, dur, ok]) => ({
+    .map(([m, op, act, target, dur, ok], i) => ({
+      id: Math.round(now / 1000) * 100 + i,
       at: new Date(now - m * MIN).toISOString(),
       op,
       ...(act ? { act } : {}),
@@ -43,6 +44,7 @@ const iso = (now: number, m: number) => new Date(now - m * MIN).toISOString();
 export function activityFixture(anchor = Date.now(), clock = Date.now()): Activity {
   const now = anchor;
   const agents: AgentActivity[] = [];
+  const lane = (a: Omit<AgentActivity, "ckpts" | "fails" | "attention">) => agents.push({ ckpts: 0, fails: 0, attention: [], ...a });
 
   const uiRecent = history(now, [
     [0.3, "ckpt", "", "[hxoa-panel-ui] lane 卡片和并行时间轴写完, 开始 build"],
@@ -61,7 +63,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     [17.0, "exec", "", "git switch -c feat/activity-ui", 420, true],
     [19.5, "cat", "", "/tmp/activity-contract.md"],
   ]);
-  agents.push({
+  lane({
     id: "t1:panel-ui",
     ws: "hxoa",
     home: false,
@@ -111,7 +113,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     [8.0, "git", "commit", "feat(server): Event 记 agent"],
     [10.2, "write", "", "internal/server/events.go"],
   ]);
-  agents.push({
+  lane({
     id: "t1:go-api",
     ws: "hxoa",
     home: false,
@@ -139,7 +141,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     [12.0, "read", "", "docs/agents.md"],
     [21.0, "read", "", "README.md"],
   ]);
-  agents.push({
+  lane({
     id: "t2:",
     ws: "hxoa",
     home: false,
@@ -166,7 +168,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     [2.2, "write", "", "docs/hxoa/README.md"],
     [5.0, "read", "", "docs/hxoa/architecture.md"],
   ]);
-  agents.push({
+  lane({
     id: "t1:docs",
     ws: "HX-Home",
     home: true,
@@ -191,7 +193,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     [52, "read", "", "notes/ledger.md"],
     [55, "write", "", "notes/review-1204.md"],
   ]);
-  agents.push({
+  lane({
     id: "t3:reviewer",
     ws: "HX-Home",
     home: true,

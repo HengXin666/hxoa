@@ -3,6 +3,7 @@ import { Flag } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AgentActivity } from "@/lib/api";
 import { ago, ms } from "./time";
+import Flash from "./Flash";
 
 const PHASE: Record<string, string> = {
   plan: "bg-sky-500/12 text-sky-700 ring-sky-500/30 dark:text-sky-300",
@@ -27,10 +28,12 @@ export default function CkptLine({ ckpt, now }: { ckpt: Ckpt; now: number }) {
       >
         {ckpt.phase}
       </span>
-      <div className="min-w-0 flex-1 leading-5">
-        <span className="break-words text-foreground">{ckpt.decision}</span>
-        {ckpt.result && <span className="text-muted-foreground"> · {ckpt.result}</span>}
-      </div>
+      <Flash value={ckpt.at} className="min-w-0 flex-1 leading-5">
+        <span className="line-clamp-2 break-words text-foreground">
+          {ckpt.decision}
+          {ckpt.result && <span className="text-muted-foreground"> · {ckpt.result}</span>}
+        </span>
+      </Flash>
       <span className="shrink-0 leading-5 text-[11px] text-muted-foreground">{ago(now - ms(ckpt.at))}</span>
     </div>
   );
