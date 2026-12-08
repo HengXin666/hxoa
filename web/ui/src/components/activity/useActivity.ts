@@ -1,4 +1,4 @@
-// Polls /api/activity every 2s while the tab is visible and ticks a server-aligned clock every second.
+// Polls /api/activity every 2s while the tab is visible and ticks a server-aligned clock every 20s.
 import * as React from "react";
 import { ApiError, type Activity } from "@/lib/api";
 
@@ -22,6 +22,7 @@ export function useActivity(onLogin?: () => void) {
   const [error, setError] = React.useState("");
   // server time minus local time, so `serverNow()` matches the times in the payload
   const skew = React.useRef(0);
+  const last = React.useRef("");
 
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -33,7 +34,12 @@ export function useActivity(onLogin?: () => void) {
         const a = await fetchActivity();
         if (!alive) return;
         skew.current = Date.parse(a.now) - Date.now();
-        setData(a);
+        // an unchanged reply keeps the old object, so nothing re-renders
+        const key = JSON.stringify(a.agents);
+        if (key !== last.current) {
+          last.current = key;
+          setData(a);
+        }
         setError("");
       } catch (e) {
         if (!alive) return;
@@ -57,13 +63,16 @@ export function useActivity(onLogin?: () => void) {
   return { data, error, skew };
 }
 
-/** Server-aligned "now" that re-renders once a second (paused while hidden). */
+/** Times on the page step by the minute, so a 20s tick keeps them within a third of one. */
+const TICK = 20_000;
+
+/** Server-aligned "now" that re-renders every TICK (paused while hidden). */
 export function useNow(skew: React.RefObject<number>) {
   const [now, setNow] = React.useState(() => Date.now() + skew.current);
   React.useEffect(() => {
     const t = setInterval(() => {
       if (!document.hidden) setNow(Date.now() + skew.current);
-    }, 1000);
+    }, TICK);
     return () => clearInterval(t);
   }, [skew]);
   return now;
