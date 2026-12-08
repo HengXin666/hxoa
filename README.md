@@ -111,7 +111,7 @@ hxoad 把每个连接读过的 AGENTS.md, `.agents/rules.md`, skill 文件 (`.ag
 - 经 home 库自动连接的请求记在项目连接名下 (`link` 是那个 home 连接), 同一个 Agent 的两个工作区算一个会话。
 - 检查点: `hxoa ckpt <阶段> <决定> [--why ...] [--evidence <sha|file:line|命令>] [--result ...]`, 字段与 pstack show-me-your-work 的 TSV 一致。
 
-字段和 AGENTS.md 链的判定见 [docs/PROTOCOL.md](docs/PROTOCOL.md#观测日志)。面板左下角 **观测** 是所有工作区, 所有连接合在一起的总览: 每个会话一行的规则覆盖矩阵 (home 库, 分区, 仓库, 子目录 AGENTS.md 和 rules 读了, 登录时送达, 写之前没读), skill 使用排行, 写之前漏读的仓库; 点进会话看每个仓库写入前的 AGENTS.md 链, 打开的 skill (有没有先读 SKILL.md), 检查点和完整时间线。另有一列 verify: 最后一次写入之后有没有 `hxoa ckpt verify ...`, 先只标红不拦截, 看一两周数据再决定要不要进提交闸门。深链接 `#observe/<会话 id>?since=30d&agent=hark`。数据来自 `GET /api/observe?since=168h`。
+字段和 AGENTS.md 链的判定见 [docs/PROTOCOL.md](docs/PROTOCOL.md#观测日志)。面板左下角 **观测** 是所有工作区, 所有连接合在一起的总览: 每个会话一行的规则覆盖矩阵 (home 库, 分区, 仓库, 子目录 AGENTS.md 和 rules 读了, 登录时送达, 写之前没读), skill 使用排行, 写之前漏读的仓库; 点进会话看每个仓库写入前的 AGENTS.md 链, 打开的 skill (有没有先读 SKILL.md), 检查点和完整时间线。另有一列 verify: 最后一次写入之后有没有 `hxoa ckpt verify ...`, 先只标红不拦截, 看一两周数据再决定要不要进提交闸门。深链接 `/observe/<会话 id>?since=30d&agent=hark`。数据来自 `GET /api/observe?since=168h`。
 
 ## 实时活动 (谁在干什么, 哪些在并行)
 
