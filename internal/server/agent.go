@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.14.4"
+const ServerVersion = "hxoad/2.14.5"
 
 type Server struct {
 	Store  *Store
