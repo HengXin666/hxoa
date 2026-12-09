@@ -37,6 +37,8 @@ type config struct {
 	// Versions remembers the version of every file this client last read or
 	// wrote, so edits carry the right guard without the model copying hashes.
 	Versions map[string]string `json:"versions,omitempty"`
+	// Remote is the ssh host plain exec runs on, set by hxoa ssh
+	Remote string `json:"remote,omitempty"`
 }
 
 // homeMode is set by -H (or HXOA_HOME=1): requests go to the paired home library.
@@ -101,7 +103,7 @@ func loadCfg() (*config, error) {
 		if raw, err := os.ReadFile(mainCfgPath()); err == nil {
 			json.Unmarshal(raw, m)
 		}
-		c.Base, c.Token = m.Base, m.Token
+		c.Base, c.Token, c.Remote = m.Base, m.Token, m.Remote
 		if c.Base != "" && c.Token != "" {
 			saveCfg(c)
 		}
@@ -118,8 +120,9 @@ func loadCfg() (*config, error) {
 	return c, nil
 }
 
-func saveCfg(c *config) error {
-	p := cfgPath()
+func saveCfg(c *config) error { return saveCfgAt(cfgPath(), c) }
+
+func saveCfgAt(p string, c *config) error {
 	os.MkdirAll(filepath.Dir(p), 0o700)
 	raw, _ := json.MarshalIndent(c, "", "  ")
 	tmp := fmt.Sprintf("%s.%d", p, os.Getpid())
@@ -392,8 +395,10 @@ func run(args []string) error {
 		return cmdGrep(c, rest)
 	case "exec", "run":
 		return cmdExec(c, rest)
+	case "ssh":
+		return cmdSSH(c, rest)
 	case "git":
-		var pre, gitArgs []string
+		pre, gitArgs := []string{"--local"}, []string{}
 		for _, a := range rest {
 			if a == "--skip-check" {
 				pre = append(pre, a)
@@ -469,6 +474,9 @@ func cmdHello(c *config) error {
 		return err
 	}
 	printHello(&h)
+	if c.Remote != "" {
+		fmt.Println(remoteLine(c.Remote))
+	}
 	return nil
 }
 
@@ -863,7 +871,7 @@ func cmdExec(c *config, args []string) error {
 			cmd = append(cmd, args[i+1:]...)
 			break
 		}
-		if len(cmd) == 0 && (a == "--timeout" || a == "-t" || a == "--dir" || a == "-C") && i+1 < len(args) {
+		if len(cmd) == 0 && (a == "--timeout" || a == "-t" || a == "--dir" || a == "-C" || a == "--on") && i+1 < len(args) {
 			opts = append(opts, a, args[i+1])
 			i++
 			continue
@@ -872,18 +880,25 @@ func cmdExec(c *config, args []string) error {
 			opts = append(opts, a)
 			continue
 		}
-		if len(cmd) == 0 && (a == "--bg" || a == "--stdin" || strings.HasPrefix(a, "--timeout=") || strings.HasPrefix(a, "--dir=")) {
+		if len(cmd) == 0 && (a == "--bg" || a == "--stdin" || a == "--local" || strings.HasPrefix(a, "--timeout=") || strings.HasPrefix(a, "--dir=") || strings.HasPrefix(a, "--on=")) {
 			opts = append(opts, a)
 			continue
 		}
 		cmd = append(cmd, args[i:]...)
 		break
 	}
-	f := parse(opts, "timeout", "t", "dir", "C")
+	f := parse(opts, "timeout", "t", "dir", "C", "on")
 	if len(cmd) == 0 {
-		return usage("exec [--timeout 秒] [--dir 子目录] [--bg] [--stdin] <command>")
+		return usage("exec [--timeout 秒] [--dir 子目录] [--bg] [--stdin] [--on <ssh 主机> | --local] <command>")
+	}
+	host, err := execHost(c, f)
+	if err != nil {
+		return err
 	}
 	req := &proto.ExecReq{Cmd: strings.Join(cmd, " "), Timeout: f.num(0, "timeout", "t"), Dir: f.str("dir", "C"), Bg: f.has("bg"), SkipCheck: f.has("skip-check")}
+	if host != "" {
+		req.Cmd, req.Dir = sshWrap(host, req.Dir, req.Cmd), ""
+	}
 	if req.Timeout == 0 {
 		req.Timeout = 120
 	}
