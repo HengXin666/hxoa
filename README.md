@@ -145,6 +145,8 @@ hxoa cat src/main.go 40 80 -n  # stderr: # src/main.go v=… lines 40-80/312 rv=
 hxoa replace src/main.go -v <v> --old '旧' --new '新'
 hxoa patch src/main.go 40 42 -r <rv> < new_lines.txt
 hxoa exec 'go test ./...'      # --timeout, --bg, hxoa job <id> --wait 60
+hxoa exec --on devbox 'make'   # 经 ssh 在开发机执行, --dir 是远端目录
+hxoa ssh devbox                # 之后 exec 默认在 devbox 执行, --local 单次回本机, hxoa ssh --off 回本机; 文件命令和 git 仍作用于本机工作区
 hxoa pull src ./local-src      # 整个目录打包下载
 ```
 
