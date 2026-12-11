@@ -167,6 +167,8 @@ var remoteAllowed = []struct {
 	{"GET", regexp.MustCompile(`^activity$`)},
 	{"GET", regexp.MustCompile(`^observe$`)},
 	{"GET", regexp.MustCompile(`^tunnel$`)},
+	{"GET", regexp.MustCompile(`^push$`)},
+	{"PUT", regexp.MustCompile(`^push$`)},
 	{"GET", regexp.MustCompile(`^browse$`)},
 	{"POST", regexp.MustCompile(`^mkdir$`)},
 	{"POST", regexp.MustCompile(`^workspaces$`)},

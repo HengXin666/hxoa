@@ -69,6 +69,7 @@ type stateFile struct {
 	Admins     []*AdminToken `json:"admin_tokens,omitempty"`
 	Update     *UpdateConfig `json:"update,omitempty"`
 	Observe    *Baseline     `json:"observe,omitempty"`
+	Push       *PushConfig   `json:"push,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -81,6 +82,7 @@ type Store struct {
 	admins    map[string]*AdminToken // by secret hash
 	update    UpdateConfig
 	baseline  Baseline
+	push      PushConfig
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -119,6 +121,9 @@ func OpenStore(dir string) (*Store, error) {
 		}
 		if f.Observe != nil {
 			s.baseline = *f.Observe
+		}
+		if f.Push != nil {
+			s.push = *f.Push
 		}
 		if s.migrateHomeLibsLocked() {
 			if err := s.saveLocked(); err != nil {
@@ -166,6 +171,10 @@ func (s *Store) saveLocked() error {
 	if s.baseline.Cutoff != nil || s.baseline.Locked {
 		b := s.baseline
 		f.Observe = &b
+	}
+	if s.push.URL != "" {
+		pc := s.push
+		f.Push = &pc
 	}
 	for _, w := range s.ws {
 		f.Workspaces = append(f.Workspaces, w)
