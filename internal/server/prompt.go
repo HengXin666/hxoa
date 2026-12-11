@@ -98,7 +98,23 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 	}
 	lvl := s.pstackLevel(ws, t)
 	vars["pstack_level"] = pstackLabels[lvl]
-	return composePrompt(s.promptTemplates(), vars, hw != nil, lvl != PstackOff, ws.Workers)
+	return composePrompt(s.promptTemplates(), vars, hw != nil, lvl != PstackOff, ws.Workers) + scopeNote(t)
+}
+
+// scopeNote tells the agent up front what its token may not do. It is not a
+// template section: the limits are enforced, so the text must not drift.
+func scopeNote(t *Token) string {
+	var lines []string
+	if t.RO {
+		lines = append(lines, "这个连接是只读的: 只能 ls, grep, cat, pull, 不能写, 删, 移动, 建目录, 执行命令或合并。")
+	}
+	if len(t.Paths) > 0 {
+		lines = append(lines, "这个连接只开放了 "+strings.Join(t.Paths, ", ")+": 别的路径会被拒绝 (denied), 根目录的 ls / grep / pull 只列出这些, 不能执行命令。")
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n\n" + strings.Join(lines, "\n")
 }
 
 // tokenPrompt is what the panel copies for t. A home-side token paired to a

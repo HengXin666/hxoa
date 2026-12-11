@@ -59,6 +59,11 @@ type Hello struct {
 	Exec      bool   `json:"exec"`
 	Home      string `json:"home,omitempty"`   // paired home library, reached with hxoa -H
 	Pstack    string `json:"pstack,omitempty"` // hint or enforce: how hxoad holds this connection to pstack
+	// RO: this connection may only read (no write, patch, rm, mv, mkdir,
+	// exec or merge). Paths: the only directories it may touch; exec is off
+	// while it is set. Both come from the token the user made in the panel.
+	RO    bool     `json:"ro,omitempty"`
+	Paths []string `json:"paths,omitempty"`
 }
 
 type Entry struct {

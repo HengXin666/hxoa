@@ -453,6 +453,12 @@ func printHello(h *proto.Hello) {
 		fmt.Print(", 命令执行已关闭")
 	}
 	fmt.Printf("\n根目录 %s\n", h.Root)
+	if h.RO {
+		fmt.Println("这个连接是只读的: 不能写, 删, 移动, 建目录, 执行命令或合并")
+	}
+	if len(h.Paths) > 0 {
+		fmt.Printf("这个连接只开放了 %s: 别的路径会被拒绝, 根目录的 ls/grep/pull 只列出这些; 不能执行命令\n", strings.Join(h.Paths, ", "))
+	}
 	if h.Home != "" {
 		fmt.Printf("home 库 %s: 命令前加 -H 读写 (如 hxoa -H cat AGENTS.md), 先读它再动项目库\n", h.Home)
 	}
