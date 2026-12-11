@@ -192,6 +192,7 @@ type Attn = {
   `GET state`, `GET ops`, `GET activity`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
   `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
+- `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
 - 令牌错误按 IP 计数, 连续 5 次起锁定 (每多一次加 1 分钟, 429)。写操作和失败都记进操作记录, 身份为 `管理:<名字>`。
 

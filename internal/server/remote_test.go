@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -135,5 +136,32 @@ func TestRemoteTokenScope(t *testing.T) {
 	}
 	if w, _ := adminDo(s, "PATCH", "/v1/admin/tokens/ffff", secret, `{"ro":true}`); w.Code != 404 {
 		t.Fatal("patch missing", w.Code)
+	}
+}
+
+// Remote admin reads state without connection secrets; the local panel
+// still gets them.
+func TestRemoteStateHasNoSecrets(t *testing.T) {
+	s, root := remoteServer(t)
+	secret, _, _ := s.Store.AddAdminToken("aioa")
+	ws, err := s.Store.AddWorkspace("p", root, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := s.Store.AddToken(ws.ID, "hark")
+	w, out := adminDo(s, "GET", "/v1/admin/state", secret, "")
+	if w.Code != 200 || strings.Contains(w.Body.String(), tok.Secret) || strings.Contains(w.Body.String(), `"secret"`) {
+		t.Fatalf("remote state leaks secrets: %d %s", w.Code, w.Body.String())
+	}
+	got := out["workspaces"].([]any)[0].(map[string]any)["tokens"].([]any)[0].(map[string]any)
+	if got["id"] != tok.ID || got["label"] != "hark" {
+		t.Fatal("token missing from remote state", got)
+	}
+	mux := http.NewServeMux()
+	s.apiRoutes(mux)
+	lw := httptest.NewRecorder()
+	mux.ServeHTTP(lw, httptest.NewRequest("GET", "/api/state", nil))
+	if !strings.Contains(lw.Body.String(), tok.Secret) {
+		t.Fatal("local panel lost the secret")
 	}
 }
