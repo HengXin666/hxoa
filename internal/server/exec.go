@@ -82,12 +82,14 @@ func doGrep(root string, req *proto.GrepReq) (*proto.TextReply, error) {
 	return r, nil
 }
 
-// writeTar streams a gzip tarball of a subtree, skipping heavy dirs.
-func writeTar(root, rel string, w io.Writer, skipHeavy bool) error {
+// writeTar streams a gzip tarball of a subtree, skipping heavy dirs. keep,
+// when set, sees each path relative to root and drops what it refuses.
+func writeTar(root, rel string, w io.Writer, skipHeavy bool, keep func(rel string, dir bool) bool) error {
 	abs, err := resolve(root, rel, false)
 	if err != nil {
 		return err
 	}
+	realRoot, _ := filepath.EvalSymlinks(root)
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	base := filepath.Dir(abs)
@@ -100,6 +102,14 @@ func writeTar(root, rel string, w io.Writer, skipHeavy bool) error {
 		}
 		if d.IsDir() && p != abs && (d.Name() == ".hxoa" || (skipHeavy && skipDirs[d.Name()])) {
 			return filepath.SkipDir
+		}
+		if keep != nil {
+			if r, err := filepath.Rel(realRoot, p); err == nil && !keep(cleanRel(r), d.IsDir()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 		}
 		info, err := d.Info()
 		if err != nil {
