@@ -76,6 +76,8 @@ type reqCtx struct {
 	secret string
 	agent  string // sub-agent from X-Hxoa-Agent, "" when none
 	obs    *obsCtx
+	ro     bool     // read only, from the login or the token in use
+	scope  []string // paths of the token in use; empty is the whole workspace
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -160,6 +162,11 @@ func (s *Server) AgentHandler() http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			s.watch(ws)
 			paths := peekPaths(r)
+			if err := s.scopeGate(c, who, op, paths); err != nil {
+				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: strings.Join(paths, " "), Note: err.Error()})
+				writeErr(w, err)
+				return
+			}
 			gx := newGateCtx(c, peekGate(r, op), time.Now())
 			if err := s.pstackGate(c, owner, lvl, gx); err != nil {
 				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: gx.req.path + gx.req.cmd, Note: err.Error()})
@@ -238,6 +245,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return q.Get("path"), err
 		}
+		filterLs(c.scope, out)
 		writeJSON(w, 200, out)
 		return q.Get("path"), nil
 	})
@@ -315,7 +323,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		out, err := doGrep(c.root, &req)
+		out, err := scopedGrep(c.root, c.scope, &req)
 		if err != nil {
 			return req.Pattern, err
 		}
@@ -378,7 +386,7 @@ func (s *Server) AgentHandler() http.Handler {
 			return q.Get("path"), err
 		}
 		w.Header().Set("Content-Type", "application/gzip")
-		return q.Get("path"), writeTar(c.root, q.Get("path"), w, q.Get("all") != "1")
+		return q.Get("path"), writeTar(c.root, q.Get("path"), w, q.Get("all") != "1", tarKeep(c.scope))
 	})
 	admin := s.RemoteAdminHandler()
 	mux.Handle(adminPrefix, admin)
