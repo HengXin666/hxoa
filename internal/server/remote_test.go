@@ -165,3 +165,14 @@ func TestRemoteStateHasNoSecrets(t *testing.T) {
 		t.Fatal("local panel lost the secret")
 	}
 }
+
+func TestRemoteObserve(t *testing.T) {
+	s, _ := remoteServer(t)
+	secret, _, _ := s.Store.AddAdminToken("aioa")
+	if w, out := adminDo(s, "GET", "/v1/admin/observe", secret, ""); w.Code != 200 || out["sessions"] == nil {
+		t.Fatal("observe", w.Code, w.Body.String())
+	}
+	if w, _ := adminDo(s, "POST", "/v1/admin/observe/baseline", secret, "{}"); w.Code != 403 {
+		t.Fatal("baseline reachable remotely", w.Code)
+	}
+}

@@ -189,7 +189,7 @@ type Attn = {
 
 - `GET /v1/admin/hello` → `{server, admin, public_url}`
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
-  `GET state`, `GET ops`, `GET activity`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
+  `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
   `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
 - `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。

@@ -19,7 +19,7 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	s.apiRoutes(mux)
 	s.adminTokenRoutes(mux)
 	s.updateRoutes(mux)  // panel only: never reachable through /v1/admin/*
-	s.observeRoutes(mux) // panel only
+	s.observeRoutes(mux) // panel only: baseline settings
 	s.promptRoutes(mux)  // panel only
 	s.tunnelRoutes(mux)  // panel only
 	s.traceRoute(mux)
@@ -35,6 +35,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 	}
 	s.activityRoute(mux)
+	s.observeRoute(mux)
 	mux.HandleFunc("GET /api/tunnel", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "tunnel": s.Tunnel.Status()})
 	})
