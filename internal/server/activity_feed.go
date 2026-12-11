@@ -166,6 +166,6 @@ func (s *Server) startActivity() {
 		}
 		s.Events.Flush()
 		s.activity.replay(s.Events.Dir(), s.Store, time.Now())
-		s.Events.setTap(s.activity.enrich)
+		s.Events.addTap(s.activity.enrich)
 	})
 }

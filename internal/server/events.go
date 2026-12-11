@@ -94,9 +94,9 @@ type EventLog struct {
 	hello map[string]time.Time // token id -> last connect, to spot the AGENTS.md read login does
 	chain chainNudge
 
-	day string
-	f   *os.File
-	tap func(Event) // sees every event written; only touched on the writer goroutine
+	day  string
+	f    *os.File
+	taps []func(Event) // see every event written; only touched on the writer goroutine
 }
 
 func NewEventLog(dir string, store *Store) *EventLog {
@@ -121,9 +121,10 @@ func (l *EventLog) Add(fn func() []Event) {
 	}
 }
 
-// setTap hands every event written from now on to fn as well.
-func (l *EventLog) setTap(fn func(Event)) {
-	l.ch <- func() []Event { l.tap = fn; return nil }
+// addTap hands every event written from now on to fn as well. Listeners run
+// in order on the writer goroutine, so each must return quickly.
+func (l *EventLog) addTap(fn func(Event)) {
+	l.ch <- func() []Event { l.taps = append(l.taps, fn); return nil }
 }
 
 // Flush waits until everything queued so far is written (tests, shutdown).
@@ -153,8 +154,8 @@ func (l *EventLog) write(e Event) {
 	if e.TS.IsZero() {
 		e.TS = time.Now()
 	}
-	if l.tap != nil {
-		l.tap(e)
+	for _, tap := range l.taps {
+		tap(e)
 	}
 	day := e.TS.Format("2006-01-02")
 	if l.f == nil || day != l.day {

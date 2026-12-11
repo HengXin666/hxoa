@@ -36,6 +36,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	}
 	s.activityRoute(mux)
 	s.observeRoute(mux)
+	s.pushRoutes(mux)
 	mux.HandleFunc("GET /api/tunnel", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "tunnel": s.Tunnel.Status()})
 	})
@@ -215,6 +216,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			return
 		}
 		ws := s.Store.Workspace(t.Workspace)
+		s.tokenEvent("created", t, ws)
 		writeJSON(w, 200, map[string]any{"ok": true, "token": t, "prompt": s.Prompt(ws, t), "reach": s.reachBrief()})
 	})
 
@@ -269,6 +271,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		t, ws := s.Store.TokenByID(r.PathValue("id"))
 		s.Store.DeleteToken(r.PathValue("id"))
 		if t != nil {
+			s.tokenEvent("deleted", t, ws)
 			killJobs(t.ID)
 			s.collab.forget(t.ID)
 		}
