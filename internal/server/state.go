@@ -50,6 +50,10 @@ type Token struct {
 	Home      string      `json:"home,omitempty"`   // paired token in the workspace's home repo
 	Auto      bool        `json:"auto,omitempty"`   // created by pairing; goes when no token points at it
 	Pstack    PstackLevel `json:"pstack,omitempty"` // override of the workspace level; "" inherits
+	// Paths narrows the connection to these workspace-relative prefixes
+	// (empty is the whole workspace); exec is off while it is set.
+	Paths []string `json:"paths,omitempty"`
+	RO    bool     `json:"ro,omitempty"` // read only: no writes, exec or merge
 }
 
 // UpdateConfig is how the panel updates hxoad. SourceDir, when set, is the

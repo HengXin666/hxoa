@@ -172,6 +172,7 @@ var remoteAllowed = []struct {
 	{"DELETE", regexp.MustCompile(`^workspaces/[0-9a-f]+$`)},
 	{"POST", regexp.MustCompile(`^workspaces/[0-9a-f]+/tokens$`)},
 	{"GET", regexp.MustCompile(`^tokens/[0-9a-f]+/prompt$`)},
+	{"PATCH", regexp.MustCompile(`^tokens/[0-9a-f]+$`)},
 	{"DELETE", regexp.MustCompile(`^tokens/[0-9a-f]+$`)},
 	{"POST", regexp.MustCompile(`^tokens/[0-9a-f]+/merge$`)},
 }
