@@ -9,7 +9,7 @@
 | exists | 409 | `if_match:"new"` 但文件已存在 |
 | no_match / ambiguous | 409 | replace 的 old 没找到 / 出现多次 |
 | not_found | 404 | 路径不存在 |
-| denied | 403 | 越出工作区, 写 .git/.hxoa, 或命令执行已关闭 |
+| denied | 403 | 越出工作区, 写 .git/.hxoa, 命令执行已关闭, 只读令牌的写操作, 或越出令牌的 paths |
 | unauthorized | 401 | 令牌无效或已删除 |
 | too_large | 413 | 大文件 (>512K) 没给行范围 |
 
@@ -19,7 +19,7 @@
 
 | 方法 路径 | 说明 |
 |---|---|
-| GET `/v1/hello?via=login` | 工作区, 身份, 模式, 根目录, 分支; 同时记一次在线。`via=login` 只用于观测日志 |
+| GET `/v1/hello?via=login` | 工作区, 身份, 模式, 根目录, 分支, `ro`, `paths`; 同时记一次在线。`via=login` 只用于观测日志 |
 | POST `/v1/bye` | 客户端登出, 面板显示已断开 |
 | GET `/v1/ls?path=&depth=&max=` | `{entries:[{p,d,b}]}`, 跳过 .git node_modules 的内部 |
 | GET `/v1/read?path=&start=&end=&via=` | `{version, lines, start, end, range_version, content}` |
@@ -40,6 +40,18 @@
 - 前台 exec 超过 60 秒转后台的 job 结束了。
 连接之间没有文字通道。
 `/v1/exec` 的命令里有 `git commit` 或 `git push` 且用户目录里有 `.hxoa/checks.yml` 时, 先跑覆盖到改动文件 (push 时为相对 origin/主线的改动) 的检查, 全过才执行原命令, 否则退出码 97; `skip_check: true` 跳过并在面板标红。
+
+### 令牌范围 (`ro`, `paths`)
+
+令牌可以收窄, 由建令牌的人设定 (面板或远程管理), 每个请求在执行前检查, 拒绝时返回 `denied` 并记一条操作记录:
+
+- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge; ls, read, grep, tar, ckpt, job 照常。
+- `paths: ["docs", "src/api"]`: 工作区相对的目录前缀。请求里的 `path` / `from` / `to` 必须在某个前缀里, 按给出的路径和解析符号链接后的真实位置都检查一遍。
+  ls, grep, tar 指向前缀的上级目录 (含根目录) 时放行, 但只返回前缀里的内容 (以及通往前缀的目录); grep 只在前缀里搜。
+  设了 `paths` 就不能 exec (命令不受目录限制)。空数组或含根目录 = 整个工作区。
+- 经 `-H` 用配对的 home 令牌时: `ro` 取登录令牌和 home 令牌的并集; `paths` 不继承 (home 库是另一棵目录树), 只看 home 令牌自己的; 但登录令牌有 `paths` 时 exec 仍关闭。
+
+`hello` 返回生效的 `ro` 与 `paths`, 连接提示也写明。
 
 ### patch
 
@@ -148,7 +160,8 @@ type Attn = {
 ## 面板 API (只在 127.0.0.1:7071)
 
 `GET /api/state`, `GET /api/ops`, `POST/PATCH/DELETE /api/workspaces[/{id}]`,
-`POST /api/workspaces/{id}/tokens`, `GET /api/tokens/{id}/prompt`,
+`POST /api/workspaces/{id}/tokens` (`{label, pstack, paths, ro}`), `PATCH /api/tokens/{id}` (`{pstack, paths, ro}`, 只改给出的字段; `paths: []` 恢复整个工作区),
+`GET /api/tokens/{id}/prompt`,
 `DELETE /api/tokens/{id}`, `POST /api/tokens/{id}/merge`, `GET /api/browse?path=`,
 `POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹)。
 
@@ -178,7 +191,7 @@ type Attn = {
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
   `GET state`, `GET ops`, `GET activity`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
+  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
 - 令牌错误按 IP 计数, 连续 5 次起锁定 (每多一次加 1 分钟, 429)。写操作和失败都记进操作记录, 身份为 `管理:<名字>`。
 

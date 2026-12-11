@@ -76,6 +76,15 @@ func TestScopeReadOnly(t *testing.T) {
 	if !refused {
 		t.Fatal("refusal not in the op log")
 	}
+	var h proto.Hello
+	_, body, _ := agentCall(t, s, tok, "/v1/hello", "")
+	json.Unmarshal([]byte(body), &h)
+	if !h.RO || h.Paths != nil {
+		t.Fatalf("hello: %s", body)
+	}
+	if p := s.Prompt(ws, tok); !strings.Contains(p, "只读") {
+		t.Fatalf("prompt does not say read-only:\n%s", p)
+	}
 }
 
 func TestScopePaths(t *testing.T) {
@@ -106,6 +115,12 @@ func TestScopePaths(t *testing.T) {
 	no("/v1/ls?path=src", "")
 	no("/v1/grep", `{"pattern":"needle","path":"src"}`)
 	no("/v1/exec", execBody("cat secret.txt"))
+
+	var h proto.Hello
+	json.Unmarshal([]byte(ok("/v1/hello", "")), &h)
+	if h.RO || strings.Join(h.Paths, ",") != "docs" || !strings.Contains(s.Prompt(ws, tok), "只开放了 docs") {
+		t.Fatalf("hello / prompt: %+v", h)
+	}
 
 	var ls proto.LsReply
 	json.Unmarshal([]byte(ok("/v1/ls?depth=3", "")), &ls)
