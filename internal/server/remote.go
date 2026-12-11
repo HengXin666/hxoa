@@ -188,6 +188,12 @@ func remoteAllow(method, rest string) bool {
 
 type actorKey struct{}
 
+// isRemote: the request came through remote admin, not the local panel.
+func isRemote(r *http.Request) bool {
+	_, ok := r.Context().Value(actorKey{}).(string)
+	return ok
+}
+
 // actor names who did a panel operation, for the op log.
 func actor(r *http.Request) string {
 	if v, ok := r.Context().Value(actorKey{}).(string); ok {

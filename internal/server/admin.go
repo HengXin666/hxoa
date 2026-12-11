@@ -79,8 +79,12 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		ws, ts := s.Store.Snapshot()
+		remote := isRemote(r)
 		type tokView struct {
 			Token
+			// Secret shadows the token's: only the local panel gets it,
+			// remote admin never sees connection secrets.
+			Secret      string        `json:"secret,omitempty"`
 			Online      bool          `json:"online"`
 			Worker      *WorkerStatus `json:"worker,omitempty"`
 			PstackLevel PstackLevel   `json:"pstack_level"` // resolved
@@ -104,6 +108,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 					continue
 				}
 				tv := tokView{Token: t, Online: s.Store.Online(&t), PstackLevel: s.pstackLevel(&w, &t)}
+				if !remote {
+					tv.Secret = t.Secret
+				}
 				if w.Workers {
 					st := workerStatus(&w, &t)
 					tv.Worker = &st
