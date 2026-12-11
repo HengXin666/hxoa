@@ -177,11 +177,18 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/workspaces/{id}/tokens", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Label  string `json:"label"`
-			Pstack string `json:"pstack"` // "" inherits the workspace
+			Label  string   `json:"label"`
+			Pstack string   `json:"pstack"` // "" inherits the workspace
+			Paths  []string `json:"paths"`  // workspace-relative prefixes; empty is everything
+			RO     bool     `json:"ro"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		lvl, err := parsePstack(in.Pstack)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		paths, err := normPaths(in.Paths)
 		if err != nil {
 			fail(w, err)
 			return
@@ -190,6 +197,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		if err == nil && lvl != PstackInherit {
 			err = s.Store.SetTokenPstack(t.ID, lvl)
 			t.Pstack = lvl
+		}
+		if err == nil && (len(paths) > 0 || in.RO) {
+			err = s.Store.SetTokenScope(t.ID, &paths, &in.RO)
+			t.Paths, t.RO = paths, in.RO
 		}
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -208,20 +219,42 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"ok": true, "prompt": s.tokenPrompt(ws, t), "reach": s.reachBrief()})
 	})
 
+	// Each field is optional: only the ones sent change.
 	mux.HandleFunc("PATCH /api/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Pstack string `json:"pstack"` // "" inherits the workspace
+			Pstack *string   `json:"pstack"` // "" inherits the workspace
+			Paths  *[]string `json:"paths"`  // [] opens the whole workspace again
+			RO     *bool     `json:"ro"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		lvl, err := parsePstack(in.Pstack)
-		if err == nil {
-			err = s.Store.SetTokenPstack(r.PathValue("id"), lvl)
+		id := r.PathValue("id")
+		if t, _ := s.Store.TokenByID(id); t == nil {
+			writeJSON(w, 404, map[string]any{"ok": false, "error": "令牌不存在"})
+			return
+		}
+		var err error
+		if in.Paths != nil {
+			var p []string
+			if p, err = normPaths(*in.Paths); err == nil {
+				in.Paths = &p
+			}
+		}
+		var lvl PstackLevel
+		if err == nil && in.Pstack != nil {
+			lvl, err = parsePstack(*in.Pstack)
+		}
+		if err == nil && (in.Paths != nil || in.RO != nil) {
+			err = s.Store.SetTokenScope(id, in.Paths, in.RO)
+		}
+		if err == nil && in.Pstack != nil {
+			err = s.Store.SetTokenPstack(id, lvl)
 		}
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true})
+		t, _ := s.Store.TokenByID(id)
+		writeJSON(w, 200, map[string]any{"ok": true, "token": tokenPublic(t)})
 	})
 
 	mux.HandleFunc("DELETE /api/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {

@@ -94,3 +94,46 @@ func TestRemoteAdminLockout(t *testing.T) {
 		t.Fatal("expected lockout", w.Code)
 	}
 }
+
+func TestRemoteTokenScope(t *testing.T) {
+	s, root := remoteServer(t)
+	secret, _, _ := s.Store.AddAdminToken("aioa")
+	os.MkdirAll(filepath.Join(root, "proj"), 0o755)
+	_, out := adminDo(s, "POST", "/v1/admin/workspaces", secret, `{"name":"p","path":"`+filepath.Join(root, "proj")+`"}`)
+	wsID := out["workspace"].(map[string]any)["id"].(string)
+	if w, _ := adminDo(s, "POST", "/v1/admin/workspaces/"+wsID+"/tokens", secret, `{"label":"bad","paths":["../etc"]}`); w.Code != 400 {
+		t.Fatal(".. accepted", w.Code)
+	}
+	w, out := adminDo(s, "POST", "/v1/admin/workspaces/"+wsID+"/tokens", secret, `{"label":"bot","paths":["docs/","/src/a","docs/x"," "],"ro":true}`)
+	if w.Code != 200 {
+		t.Fatal("create", w.Code, w.Body.String())
+	}
+	tok := out["token"].(map[string]any)
+	tokID := tok["id"].(string)
+	if tok["ro"] != true || len(tok["paths"].([]any)) != 2 || tok["paths"].([]any)[0] != "docs" || tok["paths"].([]any)[1] != "src/a" {
+		t.Fatal("scope not kept", tok)
+	}
+	got, _ := s.Store.TokenByID(tokID)
+	if !got.RO || len(got.Paths) != 2 {
+		t.Fatal("store", got)
+	}
+	// PATCH changes only what it names
+	if w, out := adminDo(s, "PATCH", "/v1/admin/tokens/"+tokID, secret, `{"ro":false}`); w.Code != 200 || out["token"].(map[string]any)["secret"] != nil {
+		t.Fatal("patch ro", w.Code, out)
+	}
+	if got, _ = s.Store.TokenByID(tokID); got.RO || len(got.Paths) != 2 {
+		t.Fatal("patch ro touched paths", got)
+	}
+	if w, _ := adminDo(s, "PATCH", "/v1/admin/tokens/"+tokID, secret, `{"paths":[],"pstack":"off"}`); w.Code != 200 {
+		t.Fatal("patch paths", w.Code)
+	}
+	if got, _ = s.Store.TokenByID(tokID); got.Paths != nil || got.Pstack != PstackOff {
+		t.Fatal("patch paths/pstack", got)
+	}
+	if w, _ := adminDo(s, "PATCH", "/v1/admin/tokens/"+tokID, secret, `{"paths":["a/../.."]}`); w.Code != 400 {
+		t.Fatal("patch ..", w.Code)
+	}
+	if w, _ := adminDo(s, "PATCH", "/v1/admin/tokens/ffff", secret, `{"ro":true}`); w.Code != 404 {
+		t.Fatal("patch missing", w.Code)
+	}
+}
