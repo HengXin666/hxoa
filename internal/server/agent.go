@@ -28,6 +28,7 @@ type Server struct {
 	tasks  pstackTasks
 	// activity is what each token and sub-agent is doing, for the panel
 	activity activity
+	push     pusher // heartbeat and token events to an outside receiver
 }
 
 func (s *Server) PublicURL() string { return s.Tunnel.URL() }
@@ -76,6 +77,8 @@ type reqCtx struct {
 	secret string
 	agent  string // sub-agent from X-Hxoa-Agent, "" when none
 	obs    *obsCtx
+	ro     bool     // read only, from the login or the token in use
+	scope  []string // paths of the token in use; empty is the whole workspace
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -122,6 +125,7 @@ func bearer(r *http.Request) string {
 func (s *Server) AgentHandler() http.Handler {
 	jobNotify = s.jobEnded
 	s.startActivity()
+	s.startPush()
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
 		mux.HandleFunc(path, func(rw http.ResponseWriter, r *http.Request) {
@@ -160,6 +164,11 @@ func (s *Server) AgentHandler() http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			s.watch(ws)
 			paths := peekPaths(r)
+			if err := s.scopeGate(c, who, op, paths); err != nil {
+				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: strings.Join(paths, " "), Note: err.Error()})
+				writeErr(w, err)
+				return
+			}
 			gx := newGateCtx(c, peekGate(r, op), time.Now())
 			if err := s.pstackGate(c, owner, lvl, gx); err != nil {
 				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: gx.req.path + gx.req.cmd, Note: err.Error()})
@@ -207,7 +216,8 @@ func (s *Server) AgentHandler() http.Handler {
 			mode = "worker"
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
-			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack)})
+			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack),
+			RO: c.ro, Paths: c.scope})
 		return "", nil
 	})
 	// Agent 自己把 worker 分支合进用户当前分支: 与面板的合并相同, 有冲突或用户目录有未提交修改就撤销并报错
@@ -227,6 +237,7 @@ func (s *Server) AgentHandler() http.Handler {
 	})
 	h("/v1/bye", "bye", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 		s.Store.Bye(c.secret)
+		s.tokenEvent("bye", c.tok, c.ws)
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return "", nil
 	})
@@ -238,6 +249,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return q.Get("path"), err
 		}
+		filterLs(c.scope, out)
 		writeJSON(w, 200, out)
 		return q.Get("path"), nil
 	})
@@ -315,7 +327,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		out, err := doGrep(c.root, &req)
+		out, err := scopedGrep(c.root, c.scope, &req)
 		if err != nil {
 			return req.Pattern, err
 		}
@@ -378,7 +390,7 @@ func (s *Server) AgentHandler() http.Handler {
 			return q.Get("path"), err
 		}
 		w.Header().Set("Content-Type", "application/gzip")
-		return q.Get("path"), writeTar(c.root, q.Get("path"), w, q.Get("all") != "1")
+		return q.Get("path"), writeTar(c.root, q.Get("path"), w, q.Get("all") != "1", tarKeep(c.scope))
 	})
 	admin := s.RemoteAdminHandler()
 	mux.Handle(adminPrefix, admin)

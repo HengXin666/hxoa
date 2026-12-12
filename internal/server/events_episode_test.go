@@ -84,6 +84,7 @@ func TestBaseline(t *testing.T) {
 	s.Events.Add(func() []Event { return []Event{{TS: old, Tok: "a", Op: "read"}} })
 	mux := http.NewServeMux()
 	s.observeRoutes(mux)
+	s.observeRoute(mux)
 	do := func(method, path, body string) (int, map[string]any) {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))

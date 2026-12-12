@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AlertTriangle, BookOpen, BookPlus, GitBranch, GitMerge, History, MessageSquareText, Plus, Settings2, Trash2, Undo2, Users } from "lucide-react";
+import { AlertTriangle, BookOpen, BookPlus, FolderLock, GitBranch, GitMerge, History, Lock, MessageSquareText, Plus, Settings2, Trash2, Undo2, Users } from "lucide-react";
 import { api, type Op, type TokenView, type WorkspaceView as WS } from "@/lib/api";
 import { ago, cn } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
@@ -7,6 +7,7 @@ import { useConfirm } from "@/components/confirm";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { Mono } from "@/components/ui/mono";
 import { Tip } from "@/components/ui/tooltip";
@@ -118,26 +119,37 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
   const homeLabel = (t: TokenView) => homeWs?.tokens.find((h) => h.id === t.home)?.label;
   const [label, setLabel] = React.useState("");
   const [pstack, setPstack] = React.useState("");
+  const [paths, setPaths] = React.useState("");
+  const [ro, setRo] = React.useState(false);
   async function addToken() {
     const l = label.trim();
     if (!l) return;
     await run(async () => {
-      const r = await api<{ prompt: string }>("POST", `api/workspaces/${ws.id}/tokens`, { label: l, pstack });
+      const r = await api<{ prompt: string }>("POST", `api/workspaces/${ws.id}/tokens`, { label: l, pstack, paths: splitPaths(paths), ro });
       setLabel("");
       setPstack("");
+      setPaths("");
+      setRo(false);
       onPrompt(l, r.prompt);
     });
   }
   const form = (
     <form
-      className="flex gap-2 px-4 py-3"
+      className="flex flex-wrap items-center gap-2 px-4 py-3"
       onSubmit={(e) => {
         e.preventDefault();
         addToken();
       }}
     >
-      <Input placeholder="新身份的名字, 如 hark / claude-local" value={label} onChange={(e) => setLabel(e.target.value)} className="max-w-80" />
+      <Input placeholder="新身份名, 如 hark" value={label} onChange={(e) => setLabel(e.target.value)} className="max-w-60" />
       {!ws.home_lib && <PstackSelect className="w-36" value={pstack} resolved={ws.pstack_default} inherit="继承" onChange={setPstack} />}
+      <Tip content="只开放这些目录, 用逗号分开; 留空是整个工作区。设了就不能执行命令">
+        <Input placeholder="只开放目录, 如 docs" value={paths} onChange={(e) => setPaths(e.target.value)} className="w-48" aria-label="只开放的目录" />
+      </Tip>
+      <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-sm">
+        <Checkbox checked={ro} onCheckedChange={(v) => setRo(v === true)} />
+        只读
+      </label>
       <Button type="submit" disabled={!label.trim()}>
         <Plus />
         新建连接
@@ -206,8 +218,20 @@ function TokenRow({
           </span>
           <PstackBadge level={t.pstack_level} />
         </div>
-        {home && (
+        {(home || t.ro || !!t.paths?.length) && (
           <div className="mt-1 flex flex-wrap gap-1 pl-4">
+            {t.ro && (
+              <Badge variant="outline" title="只能读: 不能写, 删, 移动, 建目录, 执行命令或合并">
+                <Lock />
+                只读
+              </Badge>
+            )}
+            {!!t.paths?.length && (
+              <Badge variant="outline" title="只能碰这些目录, 不能执行命令">
+                <FolderLock />
+                只开放 {t.paths.join(", ")}
+              </Badge>
+            )}
             {home && (
               <Badge variant="outline" title="这个连接读写 home 库时用的同名连接">
                 <BookOpen />
@@ -437,4 +461,12 @@ function SettingRow({ title, desc, children }: { title: string; desc: string; ch
       {children}
     </div>
   );
+}
+
+// splitPaths turns "docs, src/api" into ["docs", "src/api"]; the server cleans them.
+function splitPaths(s: string): string[] {
+  return s
+    .split(/[,，\s]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
 }

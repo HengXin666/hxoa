@@ -111,3 +111,51 @@ func TestHomeRepoPairing(t *testing.T) {
 		t.Fatal("pairing to a removed home repo kept")
 	}
 }
+
+// Through -H a read-only login stays read-only in the home repo; its paths do
+// not carry over (another tree), but exec stays off while it has them.
+func TestHomeTokenScope(t *testing.T) {
+	s, root := remoteServer(t)
+	for _, d := range []string{"home", "proj/docs"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	os.WriteFile(filepath.Join(root, "home", "AGENTS.md"), []byte("rules\n"), 0o644)
+	home, _ := s.Store.AddWorkspaceKind("home", filepath.Join(root, "home"), false, true, true)
+	proj, _ := s.Store.AddWorkspace("proj", filepath.Join(root, "proj"), false, true)
+	s.Store.UpdateWorkspace(proj.ID, nil, nil, nil, &home.ID)
+	call := func(tok *Token, method, path, body string) int {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+tok.Secret)
+		r.Header.Set(proto.HomeHeader, "1")
+		w := httptest.NewRecorder()
+		s.AgentHandler().ServeHTTP(w, r)
+		return w.Code
+	}
+	write := `{"path":"n.md","content":"x","if_match":"new"}`
+
+	ro, _ := s.Store.AddToken(proj.ID, "ro")
+	yes := true
+	s.Store.SetTokenScope(ro.ID, nil, &yes)
+	if c := call(ro, "POST", "/v1/write", write); c != 403 {
+		t.Fatal("read-only login wrote the home repo", c)
+	}
+	if c := call(ro, "GET", "/v1/read?path=AGENTS.md", ""); c != 200 {
+		t.Fatal("read-only login cannot read home", c)
+	}
+	if ht, _, _ := s.Store.HomeToken(ro); ht.RO {
+		t.Fatal("ro copied onto the home token; it should be read from the login")
+	}
+
+	sc, _ := s.Store.AddToken(proj.ID, "scoped")
+	docs := []string{"docs"}
+	s.Store.SetTokenScope(sc.ID, &docs, nil)
+	if c := call(sc, "GET", "/v1/read?path=AGENTS.md", ""); c != 200 {
+		t.Fatal("project paths applied to the home repo", c)
+	}
+	if c := call(sc, "POST", "/v1/write", write); c != 200 {
+		t.Fatal("scoped login cannot write home", c)
+	}
+	if c := call(sc, "POST", "/v1/exec", `{"cmd":"true"}`); c != 403 {
+		t.Fatal("exec in home with a scoped login", c)
+	}
+}

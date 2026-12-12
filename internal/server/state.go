@@ -50,6 +50,10 @@ type Token struct {
 	Home      string      `json:"home,omitempty"`   // paired token in the workspace's home repo
 	Auto      bool        `json:"auto,omitempty"`   // created by pairing; goes when no token points at it
 	Pstack    PstackLevel `json:"pstack,omitempty"` // override of the workspace level; "" inherits
+	// Paths narrows the connection to these workspace-relative prefixes
+	// (empty is the whole workspace); exec is off while it is set.
+	Paths []string `json:"paths,omitempty"`
+	RO    bool     `json:"ro,omitempty"` // read only: no writes, exec or merge
 }
 
 // UpdateConfig is how the panel updates hxoad. SourceDir, when set, is the
@@ -65,6 +69,7 @@ type stateFile struct {
 	Admins     []*AdminToken `json:"admin_tokens,omitempty"`
 	Update     *UpdateConfig `json:"update,omitempty"`
 	Observe    *Baseline     `json:"observe,omitempty"`
+	Push       *PushConfig   `json:"push,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -77,6 +82,7 @@ type Store struct {
 	admins    map[string]*AdminToken // by secret hash
 	update    UpdateConfig
 	baseline  Baseline
+	push      PushConfig
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -115,6 +121,9 @@ func OpenStore(dir string) (*Store, error) {
 		}
 		if f.Observe != nil {
 			s.baseline = *f.Observe
+		}
+		if f.Push != nil {
+			s.push = *f.Push
 		}
 		if s.migrateHomeLibsLocked() {
 			if err := s.saveLocked(); err != nil {
@@ -162,6 +171,10 @@ func (s *Store) saveLocked() error {
 	if s.baseline.Cutoff != nil || s.baseline.Locked {
 		b := s.baseline
 		f.Observe = &b
+	}
+	if s.push.URL != "" {
+		pc := s.push
+		f.Push = &pc
 	}
 	for _, w := range s.ws {
 		f.Workspaces = append(f.Workspaces, w)

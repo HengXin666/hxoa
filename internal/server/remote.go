@@ -155,7 +155,8 @@ func (s *Server) adminTokenRoutes(mux *http.ServeMux) {
 }
 
 // What an admin token may reach: workspace and connection-token management,
-// the directory picker, the op log, live activity and read-only tunnel status. Not reachable:
+// the directory picker, the op log, live activity, the observability sessions
+// and read-only tunnel status. Not reachable:
 // admin tokens themselves, tunnel settings, panel account, update and restart.
 var remoteAllowed = []struct {
 	method string
@@ -164,7 +165,10 @@ var remoteAllowed = []struct {
 	{"GET", regexp.MustCompile(`^state$`)},
 	{"GET", regexp.MustCompile(`^ops$`)},
 	{"GET", regexp.MustCompile(`^activity$`)},
+	{"GET", regexp.MustCompile(`^observe$`)},
 	{"GET", regexp.MustCompile(`^tunnel$`)},
+	{"GET", regexp.MustCompile(`^push$`)},
+	{"PUT", regexp.MustCompile(`^push$`)},
 	{"GET", regexp.MustCompile(`^browse$`)},
 	{"POST", regexp.MustCompile(`^mkdir$`)},
 	{"POST", regexp.MustCompile(`^workspaces$`)},
@@ -172,6 +176,7 @@ var remoteAllowed = []struct {
 	{"DELETE", regexp.MustCompile(`^workspaces/[0-9a-f]+$`)},
 	{"POST", regexp.MustCompile(`^workspaces/[0-9a-f]+/tokens$`)},
 	{"GET", regexp.MustCompile(`^tokens/[0-9a-f]+/prompt$`)},
+	{"PATCH", regexp.MustCompile(`^tokens/[0-9a-f]+$`)},
 	{"DELETE", regexp.MustCompile(`^tokens/[0-9a-f]+$`)},
 	{"POST", regexp.MustCompile(`^tokens/[0-9a-f]+/merge$`)},
 }
@@ -186,6 +191,12 @@ func remoteAllow(method, rest string) bool {
 }
 
 type actorKey struct{}
+
+// isRemote: the request came through remote admin, not the local panel.
+func isRemote(r *http.Request) bool {
+	_, ok := r.Context().Value(actorKey{}).(string)
+	return ok
+}
 
 // actor names who did a panel operation, for the op log.
 func actor(r *http.Request) string {

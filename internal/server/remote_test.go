@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -92,5 +93,86 @@ func TestRemoteAdminLockout(t *testing.T) {
 	}
 	if w, _ := adminDo(s, "GET", "/v1/admin/state", secret, ""); w.Code != 429 {
 		t.Fatal("expected lockout", w.Code)
+	}
+}
+
+func TestRemoteTokenScope(t *testing.T) {
+	s, root := remoteServer(t)
+	secret, _, _ := s.Store.AddAdminToken("aioa")
+	os.MkdirAll(filepath.Join(root, "proj"), 0o755)
+	_, out := adminDo(s, "POST", "/v1/admin/workspaces", secret, `{"name":"p","path":"`+filepath.Join(root, "proj")+`"}`)
+	wsID := out["workspace"].(map[string]any)["id"].(string)
+	if w, _ := adminDo(s, "POST", "/v1/admin/workspaces/"+wsID+"/tokens", secret, `{"label":"bad","paths":["../etc"]}`); w.Code != 400 {
+		t.Fatal(".. accepted", w.Code)
+	}
+	w, out := adminDo(s, "POST", "/v1/admin/workspaces/"+wsID+"/tokens", secret, `{"label":"bot","paths":["docs/","/src/a","docs/x"," "],"ro":true}`)
+	if w.Code != 200 {
+		t.Fatal("create", w.Code, w.Body.String())
+	}
+	tok := out["token"].(map[string]any)
+	tokID := tok["id"].(string)
+	if tok["ro"] != true || len(tok["paths"].([]any)) != 2 || tok["paths"].([]any)[0] != "docs" || tok["paths"].([]any)[1] != "src/a" {
+		t.Fatal("scope not kept", tok)
+	}
+	got, _ := s.Store.TokenByID(tokID)
+	if !got.RO || len(got.Paths) != 2 {
+		t.Fatal("store", got)
+	}
+	// PATCH changes only what it names
+	if w, out := adminDo(s, "PATCH", "/v1/admin/tokens/"+tokID, secret, `{"ro":false}`); w.Code != 200 || out["token"].(map[string]any)["secret"] != nil {
+		t.Fatal("patch ro", w.Code, out)
+	}
+	if got, _ = s.Store.TokenByID(tokID); got.RO || len(got.Paths) != 2 {
+		t.Fatal("patch ro touched paths", got)
+	}
+	if w, _ := adminDo(s, "PATCH", "/v1/admin/tokens/"+tokID, secret, `{"paths":[],"pstack":"off"}`); w.Code != 200 {
+		t.Fatal("patch paths", w.Code)
+	}
+	if got, _ = s.Store.TokenByID(tokID); got.Paths != nil || got.Pstack != PstackOff {
+		t.Fatal("patch paths/pstack", got)
+	}
+	if w, _ := adminDo(s, "PATCH", "/v1/admin/tokens/"+tokID, secret, `{"paths":["a/../.."]}`); w.Code != 400 {
+		t.Fatal("patch ..", w.Code)
+	}
+	if w, _ := adminDo(s, "PATCH", "/v1/admin/tokens/ffff", secret, `{"ro":true}`); w.Code != 404 {
+		t.Fatal("patch missing", w.Code)
+	}
+}
+
+// Remote admin reads state without connection secrets; the local panel
+// still gets them.
+func TestRemoteStateHasNoSecrets(t *testing.T) {
+	s, root := remoteServer(t)
+	secret, _, _ := s.Store.AddAdminToken("aioa")
+	ws, err := s.Store.AddWorkspace("p", root, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := s.Store.AddToken(ws.ID, "hark")
+	w, out := adminDo(s, "GET", "/v1/admin/state", secret, "")
+	if w.Code != 200 || strings.Contains(w.Body.String(), tok.Secret) || strings.Contains(w.Body.String(), `"secret"`) {
+		t.Fatalf("remote state leaks secrets: %d %s", w.Code, w.Body.String())
+	}
+	got := out["workspaces"].([]any)[0].(map[string]any)["tokens"].([]any)[0].(map[string]any)
+	if got["id"] != tok.ID || got["label"] != "hark" {
+		t.Fatal("token missing from remote state", got)
+	}
+	mux := http.NewServeMux()
+	s.apiRoutes(mux)
+	lw := httptest.NewRecorder()
+	mux.ServeHTTP(lw, httptest.NewRequest("GET", "/api/state", nil))
+	if !strings.Contains(lw.Body.String(), tok.Secret) {
+		t.Fatal("local panel lost the secret")
+	}
+}
+
+func TestRemoteObserve(t *testing.T) {
+	s, _ := remoteServer(t)
+	secret, _, _ := s.Store.AddAdminToken("aioa")
+	if w, out := adminDo(s, "GET", "/v1/admin/observe", secret, ""); w.Code != 200 || out["sessions"] == nil {
+		t.Fatal("observe", w.Code, w.Body.String())
+	}
+	if w, _ := adminDo(s, "POST", "/v1/admin/observe/baseline", secret, "{}"); w.Code != 403 {
+		t.Fatal("baseline reachable remotely", w.Code)
 	}
 }
