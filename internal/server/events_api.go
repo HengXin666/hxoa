@@ -5,11 +5,15 @@ import (
 	"time"
 )
 
-// observeRoutes serves the event log analysis on the local panel only:
-// GET /api/observe?since=<duration, default 168h>&session=<id>&all=1.
-// Events before the display baseline are left out unless all=1.
+// observeRoutes serves the display baseline settings on the local panel only.
 func (s *Server) observeRoutes(mux *http.ServeMux) {
 	s.baselineRoutes(mux)
+}
+
+// observeRoute serves the event log analysis, read only, to the panel and
+// remote admin: GET /api/observe?since=<duration, default 168h>&session=<id>&all=1.
+// Events before the display baseline are left out unless all=1.
+func (s *Server) observeRoute(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/observe", func(w http.ResponseWriter, r *http.Request) {
 		if s.Events == nil {
 			writeJSON(w, 200, map[string]any{"ok": true, "dir": "", "sessions": []Session{}, "baseline": s.Store.Baseline()})

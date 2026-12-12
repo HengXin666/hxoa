@@ -9,7 +9,7 @@
 | exists | 409 | `if_match:"new"` 但文件已存在 |
 | no_match / ambiguous | 409 | replace 的 old 没找到 / 出现多次 |
 | not_found | 404 | 路径不存在 |
-| denied | 403 | 越出工作区, 写 .git/.hxoa, 或命令执行已关闭 |
+| denied | 403 | 越出工作区, 写 .git/.hxoa, 命令执行已关闭, 只读令牌的写操作, 或越出令牌的 paths |
 | unauthorized | 401 | 令牌无效或已删除 |
 | too_large | 413 | 大文件 (>512K) 没给行范围 |
 
@@ -19,7 +19,7 @@
 
 | 方法 路径 | 说明 |
 |---|---|
-| GET `/v1/hello?via=login` | 工作区, 身份, 模式, 根目录, 分支; 同时记一次在线。`via=login` 只用于观测日志 |
+| GET `/v1/hello?via=login` | 工作区, 身份, 模式, 根目录, 分支, `ro`, `paths`; 同时记一次在线。`via=login` 只用于观测日志 |
 | POST `/v1/bye` | 客户端登出, 面板显示已断开 |
 | GET `/v1/ls?path=&depth=&max=` | `{entries:[{p,d,b}]}`, 跳过 .git node_modules 的内部 |
 | GET `/v1/read?path=&start=&end=&via=` | `{version, lines, start, end, range_version, content}` |
@@ -40,6 +40,18 @@
 - 前台 exec 超过 60 秒转后台的 job 结束了。
 连接之间没有文字通道。
 `/v1/exec` 的命令里有 `git commit` 或 `git push` 且用户目录里有 `.hxoa/checks.yml` 时, 先跑覆盖到改动文件 (push 时为相对 origin/主线的改动) 的检查, 全过才执行原命令, 否则退出码 97; `skip_check: true` 跳过并在面板标红。
+
+### 令牌范围 (`ro`, `paths`)
+
+令牌可以收窄, 由建令牌的人设定 (面板或远程管理), 每个请求在执行前检查, 拒绝时返回 `denied` 并记一条操作记录:
+
+- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge; ls, read, grep, tar, ckpt, job 照常。
+- `paths: ["docs", "src/api"]`: 工作区相对的目录前缀。请求里的 `path` / `from` / `to` 必须在某个前缀里, 按给出的路径和解析符号链接后的真实位置都检查一遍。
+  ls, grep, tar 指向前缀的上级目录 (含根目录) 时放行, 但只返回前缀里的内容 (以及通往前缀的目录); grep 只在前缀里搜。
+  设了 `paths` 就不能 exec (命令不受目录限制)。空数组或含根目录 = 整个工作区。
+- 经 `-H` 用配对的 home 令牌时: `ro` 取登录令牌和 home 令牌的并集; `paths` 不继承 (home 库是另一棵目录树), 只看 home 令牌自己的; 但登录令牌有 `paths` 时 exec 仍关闭。
+
+`hello` 返回生效的 `ro` 与 `paths`, 连接提示也写明。
 
 ### patch
 
@@ -148,7 +160,8 @@ type Attn = {
 ## 面板 API (只在 127.0.0.1:7071)
 
 `GET /api/state`, `GET /api/ops`, `POST/PATCH/DELETE /api/workspaces[/{id}]`,
-`POST /api/workspaces/{id}/tokens`, `GET /api/tokens/{id}/prompt`,
+`POST /api/workspaces/{id}/tokens` (`{label, pstack, paths, ro}`), `PATCH /api/tokens/{id}` (`{pstack, paths, ro}`, 只改给出的字段; `paths: []` 恢复整个工作区),
+`GET /api/tokens/{id}/prompt`,
 `DELETE /api/tokens/{id}`, `POST /api/tokens/{id}/merge`, `GET /api/browse?path=`,
 `POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹)。
 
@@ -176,10 +189,42 @@ type Attn = {
 
 - `GET /v1/admin/hello` → `{server, admin, public_url}`
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
-  `GET state`, `GET ops`, `GET activity`, `GET tunnel`, `GET browse?path=`, `POST mkdir`,
+  `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`。
+  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`。
+- `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
 - 令牌错误按 IP 计数, 连续 5 次起锁定 (每多一次加 1 分钟, 429)。写操作和失败都记进操作记录, 身份为 `管理:<名字>`。
 
 面板接口: `GET/POST /api/admin-tokens` (`{label}` → `{secret, base}`), `DELETE /api/admin-tokens/{id}`。
+
+## 推送 (`push`)
+
+hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置: 面板或远程管理 `PUT push`
+`{url, secret, every}` (`url` 为 `""` 关闭; `secret` 至少 16 个字符, 同一地址再 PUT 时可省略以沿用; `every` 心跳秒数, 默认 60, 10 到 3600)。
+`GET push` → `{push: {url, every, has_secret, last_at, last_ok, last_error, sent, dropped}}`, 从不返回 secret。保存后立刻推一次心跳。
+
+每条推送是 `POST <url>`, `Content-Type: application/json`, 头:
+`X-Hxoa-Event: heartbeat | token`, `X-Hxoa-Signature: sha256=<hex(HMAC-SHA256(secret, 原始 body))>`。
+尽力而为: 有界队列 (256), 满了丢弃并计入 `dropped`, 失败不重试 (下一次心跳带全量), 不会拖慢任何请求。
+2xx 以外的回复记为失败。推送里没有任何令牌密钥。
+
+心跳:
+
+```json
+{"type":"heartbeat","at":"2026-12-12T10:00:00+08:00","server":"hxoad/2.14.5","public_url":"https://hx.example",
+ "reach":{"last":{"at":"...","via":"tunnel","ok":true,"ms":120},"down_since":null,"url":"https://hx.example"},
+ "workspaces":[{"id":"a1b2c3d4","name":"proj","home_lib":false,"tokens":3,"online":1,"online_tokens":["9f8e7d6c"]}],
+ "activity":{"agents":2,"working":1,"idle":1,"quiet":0,
+   "lanes":[{"tok":"9f8e7d6c","label":"hark","agent":"p9","ws":"proj","state":"working","last":"...","step":"2/5","ckpt":"verify: go test"}]}}
+```
+
+令牌事件 (`token` 与面板的令牌字段相同, 空字段省略, 没有 `secret`; `event`: `created` 新建, `deleted` 删除, `connected` 从离线变在线 (hello 或心跳时发现), `bye` 客户端登出, `offline` 超过 3 分钟没有请求):
+
+```json
+{"type":"token","at":"...","server":"hxoad/2.14.5","public_url":"https://hx.example","event":"connected",
+ "token":{"id":"9f8e7d6c","workspace":"a1b2c3d4","label":"hark","created":"...","last_seen":"...","last_ip":"203.0.113.9","ops":12,
+          "paths":["docs"],"ro":true},
+ "workspace":{"id":"a1b2c3d4","name":"proj"}}
+```
+

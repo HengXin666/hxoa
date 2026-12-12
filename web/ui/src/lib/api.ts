@@ -68,6 +68,8 @@ export interface TokenView {
   auto?: boolean; // made by pairing
   pstack?: PstackLevel; // own override; absent inherits the workspace
   pstack_level: PstackLevel; // resolved
+  paths?: string[]; // only these workspace-relative directories; absent is everything
+  ro?: boolean; // read only
 }
 
 export interface WorkspaceView {
