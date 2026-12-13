@@ -3,6 +3,7 @@ package server
 import (
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -70,6 +71,7 @@ type AgentActivity struct {
 	Fails     int       `json:"fails"`
 	Attention []ActAttn `json:"attention"`
 	LastErr   *ActAttn  `json:"last_err,omitempty"`
+	Links     []ActLink `json:"links"`
 }
 
 type ActCurrent struct {
@@ -125,6 +127,8 @@ type actEntry struct {
 	fails   int
 	faults  map[attnKind]ActAttn // event-borne reasons still open
 	lastErr *ActAttn
+	refs    []actRef // newest first
+	dir     string   // last directory it worked in, for mentions that name no repository
 }
 
 func (e *actEntry) state(now time.Time) actState {
@@ -143,6 +147,7 @@ type activity struct {
 	m        map[actKey]*actEntry
 	seq      int
 	replayed sync.Once
+	gh       *ghLinks
 }
 
 // entry finds or creates the entry; the caller holds a.mu.
@@ -226,15 +231,17 @@ func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
 }
 
 // execStart records a command starting; the returned id goes to execEnd.
-func (a *activity) execStart(w actWho, at time.Time, cmd string, bg bool) int {
+func (a *activity) execStart(w actWho, at time.Time, cmd, dir string, bg bool) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
+	e.dir = dir
+	e.noteRefs(refsIn(cmd, false), dir, at)
 	act := ""
 	if bg {
 		act = "bg"
 	}
-	id := a.count(e, at, ActItem{At: at, Op: "exec", Act: act, Target: cmd})
+	id := a.count(e, at, ActItem{At: at, Op: "exec", Act: act, Target: clip(cmd, actCmdMax)})
 	e.running = append(e.running, actExec{seq: id, op: "exec", target: cmd, since: at})
 	return id
 }
@@ -279,6 +286,7 @@ func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
 	e := a.entry(w, at)
 	a.count(e, at, ActItem{At: at, Op: "ckpt", Act: c.Phase, Target: c.Decision})
 	e.ckpts++
+	e.noteRefs(refsIn(strings.Join([]string{c.Decision, c.Why, c.Evidence, c.Result}, "\n"), true), "", at)
 	e.ckpt = &ActCkpt{Phase: c.Phase, Decision: c.Decision, Result: c.Result, At: at}
 	if len(c.Steps) > 0 {
 		e.plan = &ActPlan{Steps: append([]string(nil), c.Steps...), At: at}
@@ -322,8 +330,11 @@ func (a *activity) snapshot(now time.Time) Activity {
 	defer a.mu.Unlock()
 	a.sweep(now)
 	out := Activity{Now: now, Agents: []AgentActivity{}}
+	if a.gh == nil {
+		a.gh = newGhLinks()
+	}
 	for _, e := range a.m {
-		out.Agents = append(out.Agents, e.view(now))
+		out.Agents = append(out.Agents, e.view(now, a.gh))
 	}
 	sort.Slice(out.Agents, func(i, j int) bool {
 		x, y := out.Agents[i], out.Agents[j]
@@ -335,13 +346,13 @@ func (a *activity) snapshot(now time.Time) Activity {
 	return out
 }
 
-func (e *actEntry) view(now time.Time) AgentActivity {
+func (e *actEntry) view(now time.Time, gh *ghLinks) AgentActivity {
 	v := AgentActivity{
 		ID: e.who.Tok + ":" + e.who.Agent, WS: e.who.WS, Home: e.who.Home, Tok: e.who.Tok, Label: e.who.Label, Agent: e.who.Agent,
 		State: e.state(now), Ops: e.ops, Writes: e.writes, Started: e.started, Last: e.last,
 		Files: append([]string{}, e.files...), Repos: append([]string{}, e.repos...),
 		Recent: make([]ActItem, len(e.recent)), Spark: make([]int, actSparkMins),
-		Ckpts: e.ckpts, Fails: e.fails, Attention: e.attention(now),
+		Ckpts: e.ckpts, Fails: e.fails, Attention: e.attention(now), Links: e.links(gh),
 	}
 	if e.lastErr != nil {
 		x := *e.lastErr
