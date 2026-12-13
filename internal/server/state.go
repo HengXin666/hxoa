@@ -245,19 +245,9 @@ func (s *Store) AddWorkspace(name, path string, workers, exec bool) (*Workspace,
 
 // AddWorkspaceKind adds a workspace; homeLib registers it as a home library.
 func (s *Store) AddWorkspaceKind(name, path string, workers, exec, homeLib bool) (*Workspace, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := s.workspaceDir(path)
 	if err != nil {
 		return nil, err
-	}
-	st, err := os.Stat(abs)
-	if err != nil || !st.IsDir() {
-		return nil, errors.New("目录不存在: " + abs)
-	}
-	if abs == "/" {
-		return nil, errors.New("不能把根目录 / 当作工作区")
-	}
-	if dd, _ := filepath.Abs(filepath.Dir(s.path)); dd == abs || strings.HasPrefix(dd, abs+string(os.PathSeparator)) {
-		return nil, errors.New("工作区不能包含 hxoad 的数据目录 " + dd + " (里面有令牌)")
 	}
 	if name == "" {
 		name = filepath.Base(abs)
@@ -267,10 +257,8 @@ func (s *Store) AddWorkspaceKind(name, path string, workers, exec, homeLib bool)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, w := range s.ws {
-		if w.Path == abs {
-			return nil, errors.New("这个目录已经是工作区: " + w.Name)
-		}
+	if n := s.takenLocked(abs, ""); n != "" {
+		return nil, errors.New("这个目录已经是工作区: " + n)
 	}
 	w := &Workspace{ID: randHex(4), Name: name, Path: abs, Workers: workers, Exec: exec, HomeLib: homeLib, Created: time.Now()}
 	s.ws[w.ID] = w
@@ -287,6 +275,7 @@ type WorkspacePatch struct {
 	Home    *string // "" unpairs
 	HomeLib *bool   // register as / turn back from a home library
 	Pstack  *PstackLevel
+	Path    *string // new root, an existing directory
 }
 
 func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, home *string) (*Workspace, error) {
@@ -300,6 +289,10 @@ func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) 
 	w := s.ws[id]
 	if w == nil {
 		return nil, errors.New("工作区不存在")
+	}
+	root, err := s.rootLocked(w, p.Path)
+	if err != nil {
+		return nil, err
 	}
 	lib := w.HomeLib
 	if p.HomeLib != nil {
@@ -340,9 +333,10 @@ func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) 
 			return nil, errors.New(h.Name + " 自己关联了 home 库, 不能再当别人的 home 库")
 		}
 	}
-	if workers != nil && *workers && !isGitRepo(w.Path) {
+	if (workers != nil && *workers || workers == nil && w.Workers && root != w.Path) && !isGitRepo(root) {
 		return nil, errors.New("workers 需要工作区是 git 仓库")
 	}
+	w.Path = root
 	if name != nil && *name != "" {
 		w.Name = *name
 	}
