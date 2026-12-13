@@ -159,8 +159,12 @@ func (e *actEntry) links(gh *ghLinks) []ActLink {
 			continue
 		}
 		seen[key] = true
+		in, ok := gh.info(repo, r.num)
+		if in.missing {
+			continue
+		}
 		l := ActLink{Repo: repo, Num: r.num, Kind: r.kind, At: r.at, URL: "https://github.com/" + repo + "/issues/" + strconv.Itoa(r.num)}
-		if in, ok := gh.info(repo, r.num); ok && in.URL != "" {
+		if ok && in.URL != "" {
 			l.Kind, l.Title, l.State, l.URL = in.Kind, in.Title, in.State, in.URL
 		}
 		out = append(out, l)
@@ -173,6 +177,7 @@ func (e *actEntry) links(gh *ghLinks) []ActLink {
 
 type ghInfo struct {
 	Kind, Title, State, URL string
+	missing                 bool // GitHub has no such issue, so the mention named the wrong repository
 	at                      time.Time
 	ttl                     time.Duration
 }
@@ -218,6 +223,14 @@ func (g *ghLinks) fetch(key string, fn func(ctx context.Context)) {
 		delete(g.busy, key)
 		g.mu.Unlock()
 	}()
+}
+
+// notFound tells a 404 from gh api, which prints the error body, from a failure worth retrying.
+func notFound(out []byte, err error) bool {
+	if ee, ok := err.(*exec.ExitError); ok {
+		out = append(out, ee.Stderr...)
+	}
+	return err != nil && strings.Contains(string(out), "Not Found")
 }
 
 var ghRemote = regexp.MustCompile(`github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$`)
@@ -275,6 +288,8 @@ func (g *ghLinks) info(repo string, num int) (ghInfo, bool) {
 				if got.State == "open" {
 					got.ttl = ghOpenTTL
 				}
+			} else if notFound(out, err) {
+				got.missing, got.ttl = true, ghDoneTTL
 			} else if ok {
 				got.Kind, got.Title, got.State, got.URL = in.Kind, in.Title, in.State, in.URL
 			}
