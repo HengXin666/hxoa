@@ -1,7 +1,8 @@
-// One band per agent over the last 30 minutes: per-minute density, op ticks and the running exec.
+// One band per agent over the last 30 minutes: who it is, what it works on, per-minute density, op ticks and the running exec.
 import { cn } from "@/lib/utils";
 import type { AgentActivity } from "@/lib/api";
 import StatusDot from "./StatusDot";
+import { byState, LinkChip, mainRepo } from "./LinkChips";
 import { laneHref, status } from "./model";
 import { agentHue, agentName, KIND_STYLE, opKind } from "./ops";
 import { fmtDur, LONG_EXEC, ms } from "./time";
@@ -14,7 +15,7 @@ export default function ParallelTimeline({ agents, now }: { agents: AgentActivit
 
   return (
     <div className="min-w-0">
-      <div className="grid grid-cols-[minmax(0,6.5rem)_1fr] items-end gap-x-3 sm:grid-cols-[minmax(0,12rem)_1fr]">
+      <div className="grid grid-cols-[minmax(0,8rem)_1fr] items-end gap-x-3 sm:grid-cols-[minmax(0,19rem)_1fr]">
         <span />
         <div className="relative mb-1 h-4 text-[10px] tabular-nums text-muted-foreground">
           {[30, 20, 10].map((m) => (
@@ -33,17 +34,28 @@ export default function ParallelTimeline({ agents, now }: { agents: AgentActivit
           const curFrom = cur ? pct(ms(cur.since)) : 0;
           const long = cur ? now - ms(cur.since) > LONG_EXEC : false;
           return (
-            <a
-              key={a.id}
-              href={laneHref(a.id)}
-              className="group grid w-full grid-cols-[minmax(0,6.5rem)_1fr] items-center gap-x-3 rounded-md text-left sm:grid-cols-[minmax(0,12rem)_1fr]"
-              title={`${agentName(a)} · 打开详情`}
-            >
-              <span className="flex min-w-0 items-center gap-1.5 text-xs">
-                <StatusDot status={status(a)} />
-                <span className="truncate group-hover:underline">{agentName(a)}</span>
+            <div key={a.id} className="grid w-full grid-cols-[minmax(0,8rem)_1fr] items-center gap-x-3 rounded-md sm:grid-cols-[minmax(0,19rem)_1fr]">
+              <span className="flex min-w-0 flex-col gap-1 py-0.5">
+                <a href={laneHref(a.id)} className="flex min-w-0 items-center gap-1.5 text-xs hover:underline" title={`${agentName(a)} · 打开详情`}>
+                  <StatusDot status={status(a)} />
+                  <span className="truncate font-medium">{agentName(a)}</span>
+                  <span className="truncate text-[11px] text-muted-foreground">{a.ws}</span>
+                </a>
+                {a.links.length > 0 && (
+                  <span className="flex min-w-0 flex-wrap gap-1 pl-3.5">
+                    {byState(a.links)
+                      .slice(0, 3)
+                      .map((l, i) => (
+                        <LinkChip key={`${l.repo}#${l.num}`} l={l} repo={mainRepo(a.links)} compact={i > 0} />
+                      ))}
+                  </span>
+                )}
               </span>
-              <span className={cn("relative h-6 overflow-hidden rounded bg-muted/70 ring-1 ring-inset ring-border/60", a.state === "quiet" && "opacity-60")}>
+              <a
+                href={laneHref(a.id)}
+                className={cn("relative block h-6 overflow-hidden rounded bg-muted/70 ring-1 ring-inset ring-border/60", a.state === "quiet" && "opacity-60")}
+                title={`${agentName(a)} · 打开详情`}
+              >
                 {/* per-minute density */}
                 {a.spark.map((v, i) =>
                   v > 0 ? (
@@ -89,8 +101,8 @@ export default function ParallelTimeline({ agents, now }: { agents: AgentActivit
                   );
                 })}
                 <span className="absolute inset-y-0 right-0 w-px bg-foreground/40" />
-              </span>
-            </a>
+              </a>
+            </div>
           );
         })}
       </div>

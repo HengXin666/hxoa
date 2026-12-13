@@ -1,4 +1,4 @@
-// One agent at a glance: status in words, plan step and progress, last checkpoint, what it is doing now, files, last error.
+// One agent at a glance: status in words, the issues and pull requests it works on, plan step and progress, last checkpoint, what it is doing now, files, last error.
 import type { CSSProperties } from "react";
 import { ChevronDown, ChevronRight, FileDiff, Flag, TriangleAlert } from "lucide-react";
 import { Card } from "@hx/ui/ui/card";
@@ -10,6 +10,7 @@ import { StatusBadge } from "./StatusDot";
 import NowDoing from "./NowDoing";
 import { PlanLine } from "./PlanProgress";
 import CkptLine from "./CkptLine";
+import LinkChips from "./LinkChips";
 import Timeline from "./Timeline";
 import { agentHue } from "./ops";
 import { ATTN, digest, laneHref, status, type Seen } from "./model";
@@ -95,6 +96,7 @@ export default function AgentCard({
         </Button>
       </header>
 
+      <LinkChips links={a.links} />
       {a.plan && a.plan.steps.length > 0 ? <PlanLine plan={a.plan} /> : <p className="text-xs text-muted-foreground">没有写计划</p>}
       {a.ckpt ? (
         <CkptLine ckpt={a.ckpt} now={now} />

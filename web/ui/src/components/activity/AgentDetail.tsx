@@ -1,4 +1,4 @@
-// One agent's page: open reasons, the full plan, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
+// One agent's page: open reasons, its issues and pull requests, the full plan, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
 import * as React from "react";
 import type { CSSProperties } from "react";
 import { ArrowLeft, FolderGit2, KeyRound } from "lucide-react";
@@ -12,6 +12,7 @@ import { LaneTitle, LastErr, NewSince } from "./AgentCard";
 import AttentionList, { attentionRows } from "./AttentionList";
 import CkptLine from "./CkptLine";
 import FileChips from "./FileChips";
+import LinkChips from "./LinkChips";
 import NowDoing from "./NowDoing";
 import PlanProgress from "./PlanProgress";
 import { StatusBadge } from "./StatusDot";
@@ -58,7 +59,7 @@ export default function AgentDetail({
 
   const back = (
     <Button variant="ghost" size="sm" asChild className="-ml-2 w-fit text-muted-foreground">
-      <a href={hrefOf({ kind: "activity", open: [], timeline: false })}>
+      <a href={hrefOf({ kind: "activity", open: [] })}>
         <ArrowLeft />
         实时活动
       </a>
@@ -104,7 +105,10 @@ export default function AgentDetail({
       <AttentionList rows={attentionRows([a], { [a.id]: before } as Record<string, Seen>)} now={now} />
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="grid gap-4">
+        <div className="grid min-w-0 grid-cols-1 gap-4">
+          <Section title="关联的 issue / PR">
+            <LinkChips links={a.links} />
+          </Section>
           <Section title="现在">
             <NowDoing a={a} now={now} />
             <LastErr a={a} now={now} />

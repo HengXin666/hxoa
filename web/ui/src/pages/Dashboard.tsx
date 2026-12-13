@@ -112,12 +112,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             icon={<Eye />}
             label="观测"
           />
-          <HeadTab
-            active={current?.kind === "activity"}
-            onClick={() => setView({ kind: "activity", open: [], timeline: false })}
-            icon={<Radar />}
-            label="实时活动"
-          />
+          <HeadTab active={current?.kind === "activity"} onClick={() => setView({ kind: "activity", open: [] })} icon={<Radar />} label="实时活动" />
           <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
             {health && (
               <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />

@@ -1,5 +1,20 @@
 import * as React from "react";
-import { AlertTriangle, BookOpen, BookPlus, FolderLock, GitBranch, GitMerge, History, Lock, MessageSquareText, Plus, Settings2, Trash2, Undo2, Users } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  BookPlus,
+  FolderLock,
+  GitBranch,
+  GitMerge,
+  History,
+  Lock,
+  MessageSquareText,
+  Plus,
+  Settings2,
+  Trash2,
+  Undo2,
+  Users,
+} from "lucide-react";
 import { api, type Op, type TokenView, type WorkspaceView as WS } from "@/lib/api";
 import { ago, cn } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
@@ -16,6 +31,7 @@ import { Select, SelectAction } from "@/components/ui/select";
 import OpsTable from "@/components/OpsCard";
 import HomeLibConnections from "@/components/HomeLibConnections";
 import { PstackBadge, PstackSelect } from "@/components/PstackLevel";
+import { SettingRow, WorkspacePathRow } from "@/components/SettingRow";
 
 export default function WorkspaceView({
   ws,
@@ -338,6 +354,7 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
   return (
     <div className="grid gap-5">
       <div className="bg-card divide-y rounded-xl border">
+        <WorkspacePathRow ws={ws} run={run} />
         <SettingRow title="允许执行命令" desc="AI 可以在这个目录里跑 shell 命令 (编译、测试、git)。关掉后只能读写文件。">
           <Switch checked={ws.exec} onCheckedChange={(v) => setFlag({ exec: v })} />
         </SettingRow>
@@ -447,18 +464,6 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
           </Button>
         </SettingRow>
       </div>
-    </div>
-  );
-}
-
-function SettingRow({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center gap-6 px-4 py-4">
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">{title}</div>
-        <p className="text-muted-foreground mt-1 text-sm leading-relaxed">{desc}</p>
-      </div>
-      {children}
     </div>
   );
 }

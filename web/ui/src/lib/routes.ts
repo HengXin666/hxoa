@@ -40,8 +40,8 @@ const ROUTES: { [K in Kind]: Route<K> } = {
   update: bare("update"),
   activity: {
     parse: ([agent, ...more], q) =>
-      more.length ? null : { kind: "activity", agent: agent || undefined, open: (q.get("open") ?? "").split(",").filter(Boolean), timeline: q.get("timeline") === "1" },
-    format: (v) => ({ rest: v.agent ? [v.agent] : [], q: { open: v.open.length > 0 && v.open.join(","), timeline: v.timeline && "1" } }),
+      more.length ? null : { kind: "activity", agent: agent || undefined, open: (q.get("open") ?? "").split(",").filter(Boolean) },
+    format: (v) => ({ rest: v.agent ? [v.agent] : [], q: { open: v.open.length > 0 && v.open.join(",") } }),
   },
   prompts: {
     parse: (rest, q) => {

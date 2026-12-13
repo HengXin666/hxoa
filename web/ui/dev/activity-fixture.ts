@@ -44,7 +44,8 @@ const iso = (now: number, m: number) => new Date(now - m * MIN).toISOString();
 export function activityFixture(anchor = Date.now(), clock = Date.now()): Activity {
   const now = anchor;
   const agents: AgentActivity[] = [];
-  const lane = (a: Omit<AgentActivity, "ckpts" | "fails" | "attention">) => agents.push({ ckpts: 0, fails: 0, attention: [], ...a });
+  const lane = (a: Omit<AgentActivity, "ckpts" | "fails" | "attention" | "links"> & Partial<Pick<AgentActivity, "links">>) =>
+    agents.push({ ckpts: 0, fails: 0, attention: [], links: [], ...a });
 
   const uiRecent = history(now, [
     [0.3, "ckpt", "", "[hxoa-panel-ui] lane 卡片和并行时间轴写完, 开始 build"],
