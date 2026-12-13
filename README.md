@@ -125,6 +125,22 @@ hxoa ckpt impl "注册表写完" --step 2        # 第 2 步完成
 
 hxoad 在内存里按 (令牌, 子 Agent) 记: 正在跑的命令和跑了多久, 计划进度, 最近检查点, 写过的文件和仓库, 最近 40 条操作, 30 分钟的每分钟操作数。启动时从观测日志回放。数据来自本机 `GET /api/activity`, 远程 `GET /v1/admin/activity`, 形状见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。
 
+## GitHub 附件 (issue / PR 里的图片)
+
+gh 令牌建不了 issue / PR 附件, 引用分支里的图片又会在分支删掉或仓库私有时裂掉。`hxoa gh attach` 让 hxoad 借你本机浏览器的 github.com 登录上传, 拿回 `https://github.com/user-attachments/assets/...`:
+
+```bash
+hxoa gh attach shot.png --repo owner/name --issue 12                 # 打印 ![shot.png](https://github.com/user-attachments/assets/...)
+hxoa gh attach a.png b.png --repo owner/name --issue 12 --body-file c.md   # c.md 里的 {{a.png}} 换成图片后发评论, 打印评论地址
+hxoa gh attach a.png --repo owner/name --issue 12 --body-file c.md --edit-comment 123456   # 改已有评论
+```
+
+- 在本机任一浏览器 (Firefox, Chrome, Edge, Brave, Chromium; Linux, macOS) 登录 github.com 就行, 默认自动挑还登录着的配置; `--browser`, `--profile` 可指定。hxoad 只读 cookie, 不要密码, 不启动浏览器
+- 发评论 / 改评论走 GitHub REST, 需要 hxoad 所在机器 `gh auth login` 过, 或给 hxoad 设 `GH_TOKEN`
+- 权限同 exec: 工作区要开命令执行, 只读或限定目录的连接不能用
+- Chrome 系在 Linux 要能经 secret-tool (GNOME 钥匙环) 或 kwallet-query (KDE) 读到密钥; 读不到时用 Firefox 最省事
+- Docker 部署: 容器里的 `HOME` 不是你的家目录, 所以按 `HXOA_BROWSER_HOME` 找浏览器配置; compose 默认把它设成挂进来的 `HXOA_HOST_ROOT` (`setup.sh` 默认就是宿主家目录)。挂的不是家目录时, 把家目录 (或浏览器配置目录) 也挂进来并改 `HXOA_BROWSER_HOME`, 或用 `--profile`。容器里没有桌面钥匙环, Chrome 系通常解不开, 用 Firefox
+
 ## 防止编辑冲突
 
 - 每次读取都返回文件的 `version` (内容哈希); 按行读取还会返回这几行的 `range_version`。
