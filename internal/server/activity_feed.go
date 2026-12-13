@@ -45,12 +45,16 @@ func (s *Server) actOp(c *reqCtx, op, target string, paths []string) {
 
 // actExec records a command start and returns the hook that records its end;
 // the hook runs for foreground, background and detached commands alike.
-func (s *Server) actExec(c *reqCtx, cmd string, bg bool, prev func(*job)) (hook func(*job), failed func()) {
+func (s *Server) actExec(c *reqCtx, cmd, dir string, bg bool, prev func(*job)) (hook func(*job), failed func()) {
 	w := s.actWhoOf(c)
-	id := s.activity.execStart(w, time.Now(), clip(cmd, actCmdMax), bg)
+	d := execDir(c.root, dir, cmd)
+	id := s.activity.execStart(w, time.Now(), cmd, d, bg)
 	hook = func(j *job) {
 		if prev != nil {
 			prev(j)
+		}
+		if strings.Contains(cmd, "gh ") {
+			s.activity.addRefs(w.key(), refsIn(j.stdout.String()+"\n"+j.stderr.String(), false), d, j.ended)
 		}
 		s.activity.execEnd(w.key(), id, j.ended, j.ended.Sub(j.started), execResult(cmd, j.code))
 	}
@@ -97,6 +101,9 @@ func (a *activity) enrich(e Event) {
 	if e.Repo != nil && e.Repo.Name != "" {
 		x.touchedRepo(e.Repo.Area + "/" + e.Repo.Name)
 	}
+	if e.Repo != nil && e.Repo.Root != "" && e.Op != "read" {
+		x.dir = e.Repo.Root
+	}
 	if e.Op == "write" && e.Act == "shell" {
 		x.writes++
 		x.wrote(e.Path)
@@ -131,7 +138,9 @@ func (a *activity) replay(dir string, store *Store, now time.Time) {
 			if !seen[id] {
 				seen[id] = true
 				a.mu.Lock()
-				a.count(a.entry(w, e.TS), e.TS, ActItem{At: e.TS, Op: "exec", Target: clip(e.Cmd, actCmdMax)})
+				x := a.entry(w, e.TS)
+				a.count(x, e.TS, ActItem{At: e.TS, Op: "exec", Target: clip(e.Cmd, actCmdMax)})
+				x.noteRefs(refsIn(e.Cmd, false), execDir(e.Root, "", e.Cmd), e.TS)
 				a.mu.Unlock()
 			}
 		}
