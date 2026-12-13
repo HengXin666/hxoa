@@ -58,6 +58,13 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa merge                          worker 模式: 把你的分支合进用户当前分支 (有冲突会撤销并报错)
   输出超过 64K 时保留头尾.
 
+GitHub 附件 (issue / PR 里的图片和文件)
+  hxoa gh attach <文件...> --repo owner/name [--issue N]     上传为附件, 每个文件打一行 ![名](https://github.com/user-attachments/assets/...)
+      --body-file f [--edit-comment ID]   发评论 (或改这条评论), 正文里的 {{文件名}} 换成该图片, 打印评论地址
+      --browser auto|firefox|chrome|chromium|edge|brave  --profile 路径   默认自动找本机登录了 github.com 的浏览器
+      本地有的文件从这里上传, 否则按工作区路径 (-H 为 home 库) 在 hxoad 那边读; 用机主浏览器的 github.com 登录,
+      和 exec 一样需要开了命令执行, 只读或限定目录的连接不能用; 没登录时请机主在本机浏览器登录, 不要密码
+
 检查点 (用户在面板上看你读了哪些 AGENTS.md / rules / skill, 是否按步骤做)
   hxoa ckpt <阶段> <决定> [--why 原因] [--evidence <sha|file:line|命令>] [--result 结果]
       按 skill 或任务的步骤, 每完成一步记一条, 如 hxoa ckpt verify "go test 通过" --evidence "go test ./..."
@@ -77,3 +84,4 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   6. direct 模式: 你直接改用户的文件, 用户和本地工具可能同时在改, 尊重冲突.
   7. 不要动 .git 和 .hxoa (服务端也会拒绝写入).
   8. login 时会打印工作区根目录的 AGENTS.md, 按它做; 进子目录或别的仓库前先读那里的 AGENTS.md.
+  9. issue / PR 里的图片一律用 hxoa gh attach 上传成附件, 不要引用分支里的文件或 raw 链接 (分支删了就裂).
