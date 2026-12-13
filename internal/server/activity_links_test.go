@@ -64,6 +64,9 @@ func TestActivityLinks(t *testing.T) {
 		case name == "gh" && args[1] == "repos/o/r/issues/34":
 			return []byte(`{"title":"feat: links","state":"closed","html_url":"https://github.com/o/r/pull/34","pull_request":{"merged_at":"2026-01-01T00:00:00Z"}}`), nil
 		}
+		if name == "gh" && !strings.Contains(args[1], "x/y") {
+			return []byte(`{"message":"Not Found"}`), errors.New("exit status 1")
+		}
 		return nil, errors.New("no")
 	}
 	w := actWho{Tok: "t", Label: "hark", WS: "w"}
@@ -71,11 +74,13 @@ func TestActivityLinks(t *testing.T) {
 	a.execStart(w, t0, "cd repo && git switch -c feat/33-x", "/w/repo", false)
 	a.ckpt(w, t0.Add(time.Second), Ckpt{Phase: "impl", Decision: "开 PR #34"})
 	a.addRefs(w.key(), refsIn("https://github.com/x/y/pull/2", false), "/w/repo", t0.Add(2*time.Second))
+	a.ckpt(w, t0.Add(3*time.Second), Ckpt{Phase: "impl", Decision: "顺手看了 #99"})
 
 	var links []ActLink
 	for i := 0; i < 100; i++ {
 		links = a.snapshot(time.Now()).Agents[0].Links
 		if len(links) == 3 && links[1].Title != "" && links[2].Title != "" {
+			// #99 is gone once GitHub says it does not exist; x/y#2 stays unresolved
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
