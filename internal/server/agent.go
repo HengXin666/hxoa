@@ -203,12 +203,7 @@ func (s *Server) AgentHandler() http.Handler {
 			}
 		})
 	}
-	decode := func(r *http.Request, v any) error {
-		if err := json.NewDecoder(r.Body).Decode(v); err != nil {
-			return errf(proto.CodeBadRequest, "请求体不是合法 JSON: "+err.Error())
-		}
-		return nil
-	}
+	decode := decodeJSON
 
 	h("/v1/hello", "hello", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 		mode := "direct"
@@ -392,6 +387,7 @@ func (s *Server) AgentHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/gzip")
 		return q.Get("path"), writeTar(c.root, q.Get("path"), w, q.Get("all") != "1", tarKeep(c.scope))
 	})
+	h("/v1/gh/attach", "gh-attach", s.ghAttach)
 	admin := s.RemoteAdminHandler()
 	mux.Handle(adminPrefix, admin)
 	mux.Handle(adminPrefixOld, admin)

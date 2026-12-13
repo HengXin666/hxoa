@@ -55,6 +55,7 @@ func TestScopeReadOnly(t *testing.T) {
 		{"/v1/mkdir", `{"path":"d"}`},
 		{"/v1/exec", execBody("echo hi")},
 		{"/v1/merge", `{}`},
+		{"/v1/gh/attach", `{"repo":"o/r","files":[{"path":"docs/a.md"}]}`},
 	} {
 		if code, body, _ := agentCall(t, s, tok, c.path, c.body); code != 403 || !strings.Contains(body, `"denied"`) {
 			t.Fatalf("%s on a read-only token: %d %s", c.path, code, body)
@@ -115,6 +116,7 @@ func TestScopePaths(t *testing.T) {
 	no("/v1/ls?path=src", "")
 	no("/v1/grep", `{"pattern":"needle","path":"src"}`)
 	no("/v1/exec", execBody("cat secret.txt"))
+	no("/v1/gh/attach", `{"repo":"o/r","files":[{"path":"docs/a.md"}]}`)
 
 	var h proto.Hello
 	json.Unmarshal([]byte(ok("/v1/hello", "")), &h)
