@@ -34,6 +34,7 @@
 | GET `/v1/job?id=&wait=&kill=1` | 后台任务状态和输出; wait 单次最多 50 秒 |
 | GET `/v1/tar?path=&all=1` | 目录的 tar.gz |
 | POST `/v1/merge` | worker 模式: 把自己的分支合进用户当前分支 (同面板合并) |
+| POST `/v1/gh/attach` | 用 hxoad 所在机器浏览器的 github.com 登录上传 issue / PR 附件, 见下 |
 
 任何响应都可能带 `X-Hxoa-Notice`: base64 的 JSON 字符串数组, 客户端逐行以 `# ` 打到 stderr。内容只有服务端观察到的事实:
 - 你读过或改过的文件被同工作区的别的连接改了 (direct 模式: 对方写入时; worker 模式: 有提交进了用户当前分支或 `origin/<同名分支>`, 每 10 秒看一次; 自己分支已包含该提交的连接不提示), 带文件、新版行号、提交号。
@@ -45,13 +46,28 @@
 
 令牌可以收窄, 由建令牌的人设定 (面板或远程管理), 每个请求在执行前检查, 拒绝时返回 `denied` 并记一条操作记录:
 
-- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge; ls, read, grep, tar, ckpt, job 照常。
+- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge, gh/attach; ls, read, grep, tar, ckpt, job 照常。
 - `paths: ["docs", "src/api"]`: 工作区相对的目录前缀。请求里的 `path` / `from` / `to` 必须在某个前缀里, 按给出的路径和解析符号链接后的真实位置都检查一遍。
   ls, grep, tar 指向前缀的上级目录 (含根目录) 时放行, 但只返回前缀里的内容 (以及通往前缀的目录); grep 只在前缀里搜。
-  设了 `paths` 就不能 exec (命令不受目录限制)。空数组或含根目录 = 整个工作区。
+  设了 `paths` 就不能 exec (命令不受目录限制), 也不能 gh/attach (它以机主身份操作 github.com)。空数组或含根目录 = 整个工作区。
 - 经 `-H` 用配对的 home 令牌时: `ro` 取登录令牌和 home 令牌的并集; `paths` 不继承 (home 库是另一棵目录树), 只看 home 令牌自己的; 但登录令牌有 `paths` 时 exec 仍关闭。
 
 `hello` 返回生效的 `ro` 与 `paths`, 连接提示也写明。
+
+### gh/attach
+
+gh 令牌建不了附件, 所以 hxoad 借本机浏览器的 github.com 网页登录, 用纯 HTTP 走评论框的上传流程 (取页面里的仓库 id, `POST /upload/policies/assets`, 按返回的表单传到存储, 再 `PUT` 确认), 不启动浏览器。和 exec 一样要求工作区开了命令执行。
+
+请求 `{repo, issue, files:[{name, path | data}], body, edit_comment, browser, profile}`:
+
+- `files`: `path` 是工作区相对路径 (`-H` 时为 home 库), 由 hxoad 读; 或 `data` 内联 (JSON 里是 base64), 客户端对本地存在的文件这样传。`name` 缺省取路径的文件名
+- `issue`: 上传时打开的 issue 或 PR 编号, 缺省用仓库首页
+- `body`: 有就发评论 (`edit_comment` 有值时改那条评论), 每个 `{{name}}` 换成 `![name](url)`; 走 GitHub REST, 令牌依次取 hxoad 的 `GH_TOKEN`, `GITHUB_TOKEN`, `gh auth token`
+- `browser`: `auto` (缺省) / `firefox` / `chrome` / `chromium` / `edge` / `brave`; `profile`: hxoad 机器上的配置目录或 cookie 文件
+
+响应 `{ok, uploads:[{name, url, markdown}], browser, profile, login, comment_url, missing, error}`; `missing` 是正文里没有占位符的文件; 已上传部分文件后某步失败时仍是 200, `ok: false` 且 `error` 写明原因。找不到有效登录返回 `denied`, 让机主在本机浏览器登录 github.com, 从不要密码。
+
+cookie 来源: Firefox (`cookies.sqlite`, 只取默认容器, 含未合并的 `-wal`) 与 Chromium 系 (`Network/Cookies`; Linux 经 secret-tool / kwallet-query 取密钥, 也认 `v10` 固定密钥, macOS 经钥匙串, Windows 经 DPAPI; Chrome 127+ 在 Windows 上的 `v20` 应用绑定加密解不开)。`auto` 按 cookie 文件修改时间从新到旧试, 跳过 `user_session` 已过期或页面上已不是登录状态的配置。配置根目录按 `HXOA_BROWSER_HOME` (缺省为家目录) 找。
 
 ### patch
 
