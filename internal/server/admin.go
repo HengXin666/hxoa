@@ -160,9 +160,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Home    *string `json:"home"`     // "" unpairs
 			HomeLib *bool   `json:"home_lib"` // register / unregister as a home library
 			Pstack  *string `json:"pstack"`   // "" is automatic
+			Path    *string `json:"path"`     // move the workspace to this existing directory
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Home: in.Home, HomeLib: in.HomeLib}
+		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Home: in.Home, HomeLib: in.HomeLib, Path: in.Path}
 		if in.Pstack != nil {
 			l, err := parsePstack(*in.Pstack)
 			if err != nil {
@@ -175,6 +176,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
+		}
+		if in.Path != nil {
+			repairWorkers(ws.Path)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "workspace": ws})
 	})

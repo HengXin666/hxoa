@@ -22,7 +22,7 @@ func legacyPrompt(s *Server, ws *Workspace, t *Token) string {
 		"工作区很大, 还有未提交的修改, 没法打包或 clone, 请从 https://github.com/HengXin666/hxoa 装最新客户端后连接:\n\n" +
 		"hxoa --base " + base + " --login " + t.Secret + "\n\n"
 	if hw != nil {
-		p += "这个令牌能读写两处, 路径相对自己的根目录:\n" +
+		p += "令牌能读写两处, 路径相对自己的根目录:\n" +
 			"- home 库 " + hw.Name + ": 所有会话共用的架构说明, 接口契约, 各模块注意事项。命令前加 -H, 如 hxoa -H cat AGENTS.md\n" +
 			"- 项目库 " + ws.Name + ": 这次要改的代码。命令不加参数, 如 hxoa ls\n\n" +
 			"连接时后, 动手顺序:\n" +

@@ -1,9 +1,7 @@
-// 「实时活动」: what needs the owner, one card per agent in a fixed order, what changed since the last look, then the raw timeline on demand.
+// 「实时活动」: the parallel strip of every agent on top as the overview, what needs the owner, then one card per agent grouped by workspace.
 import * as React from "react";
-import { BookOpen, ChevronDown, FolderGit2, Radio, WifiOff } from "lucide-react";
-import { Button } from "@hx/ui/ui/button";
+import { BookOpen, FolderGit2, Radio, WifiOff } from "lucide-react";
 import { Card } from "@hx/ui/ui/card";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@hx/ui/ui/collapsible";
 import { Skeleton } from "@hx/ui/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { AgentActivity } from "@/lib/api";
@@ -12,13 +10,12 @@ import AgentDetail from "./AgentDetail";
 import AttentionList, { attentionRows } from "./AttentionList";
 import EmptyState from "./EmptyState";
 import ParallelTimeline from "./ParallelTimeline";
-import SinceDigest from "./SinceDigest";
 import { KIND_ORDER, KIND_STYLE } from "./ops";
 import { useSeen } from "./model";
 import { useActivity, useNow } from "./useActivity";
 
-/** URL state of the page: /activity[/<lane id>][?open=<id>,<id>&timeline=1] */
-export type ActivityRoute = { agent?: string; open: string[]; timeline: boolean };
+/** URL state of the page: /activity[/<lane id>][?open=<id>,<id>] */
+export type ActivityRoute = { agent?: string; open: string[] };
 
 type Group = { ws: string; home: boolean; agents: AgentActivity[] };
 
@@ -31,6 +28,30 @@ function group(agents: AgentActivity[]): Group[] {
     g.agents.push(a);
   }
   return out;
+}
+
+function Overview({ agents, now }: { agents: AgentActivity[]; now: number }) {
+  const working = agents.filter((a) => a.state === "working").length;
+  const links = new Set(agents.flatMap((a) => a.links.filter((l) => l.state === "open").map((l) => `${l.repo}#${l.num}`))).size;
+  return (
+    <Card className="gap-3 px-4 py-3.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="text-sm font-semibold">并行时间线</h2>
+        <span className="text-muted-foreground text-xs tabular-nums">
+          {agents.length} 个 Agent · {working} 个在做 · {links} 个进行中的 issue / PR · 近 30 分钟
+        </span>
+        <span className="text-muted-foreground ml-auto flex flex-wrap gap-x-2.5 gap-y-1 text-[11px]">
+          {KIND_ORDER.map((k) => (
+            <span key={k} className="inline-flex items-center gap-1">
+              <span className={cn("h-2.5 w-[3px] rounded-full", KIND_STYLE[k].fill)} />
+              {KIND_STYLE[k].label}
+            </span>
+          ))}
+        </span>
+      </div>
+      <ParallelTimeline agents={agents} now={now} />
+    </Card>
+  );
 }
 
 export default function ActivityView({ route, onRoute, onLogin }: { route: ActivityRoute; onRoute: (r: ActivityRoute) => void; onLogin?: () => void }) {
@@ -54,7 +75,7 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
     <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
       <div className="min-w-0">
         <h1 className="text-xl font-semibold">实时活动</h1>
-        <p className="text-muted-foreground mt-1 text-sm">什么需要你看, 每个 Agent 在做什么, 做到哪了</p>
+        <p className="text-muted-foreground mt-1 text-sm">谁在并行, 各自在处理哪个 issue / PR, 什么需要你看</p>
       </div>
       <span className="text-muted-foreground ml-auto inline-flex items-center gap-1.5 pb-0.5 text-xs">
         {error ? (
@@ -85,8 +106,8 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
       {head}
       {!data && !error && <Skeleton className="h-40 rounded-xl" />}
       {data && agents.length === 0 && <EmptyState />}
+      {agents.length > 0 && <Overview agents={agents} now={now} />}
       <AttentionList rows={rows} now={now} />
-      {agents.length > 0 && <SinceDigest agents={agents} seen={seen} onMark={() => mark(agents, Date.now() + skew.current)} />}
 
       {group(agents).map((g) => (
         <section key={g.ws} className="min-w-0 space-y-2.5">
@@ -104,35 +125,6 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
           </div>
         </section>
       ))}
-
-      {agents.length > 0 && (
-        <Collapsible open={route.timeline} onOpenChange={(timeline) => onRoute({ ...route, timeline })}>
-          <Card className="gap-3 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <CollapsibleTrigger asChild>
-                <Button variant="ghost" size="sm" className="-ml-2">
-                  <ChevronDown className={cn("motion-safe:transition-transform", route.timeline && "rotate-180")} />
-                  并行时间线
-                </Button>
-              </CollapsibleTrigger>
-              <span className="text-muted-foreground text-xs">近 30 分钟谁和谁在并行, 点一行打开它</span>
-              {route.timeline && (
-                <span className="text-muted-foreground ml-auto flex flex-wrap gap-x-2.5 gap-y-1 text-[11px]">
-                  {KIND_ORDER.map((k) => (
-                    <span key={k} className="inline-flex items-center gap-1">
-                      <span className={cn("h-2.5 w-[3px] rounded-full", KIND_STYLE[k].fill)} />
-                      {KIND_STYLE[k].label}
-                    </span>
-                  ))}
-                </span>
-              )}
-            </div>
-            <CollapsibleContent>
-              <ParallelTimeline agents={agents} now={now} />
-            </CollapsibleContent>
-          </Card>
-        </Collapsible>
-      )}
     </section>
   );
 }

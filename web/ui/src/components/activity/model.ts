@@ -91,4 +91,4 @@ export function useSeen() {
   return { seen, mark };
 }
 
-export const laneHref = (id: string) => hrefOf({ kind: "activity", agent: id, open: [], timeline: false });
+export const laneHref = (id: string) => hrefOf({ kind: "activity", agent: id, open: [] });
