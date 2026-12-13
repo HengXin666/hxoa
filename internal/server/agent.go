@@ -342,7 +342,7 @@ func (s *Server) AgentHandler() http.Handler {
 		done := s.gate(c, &req)
 		gated := done != nil
 		done = s.commitHook(c, done)
-		done, failed := s.actExec(c, cmd, req.Bg, done)
+		done, failed := s.actExec(c, cmd, req.Dir, req.Bg, done)
 		tokID := c.tok.ID
 		detached := func(j *job) { s.jobEnded(tokID, j) }
 		out, err := doExec(c.root, tokID, &req, done, detached)
