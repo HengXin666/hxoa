@@ -312,7 +312,11 @@ export type AgentActivity = {
   attention: Attn[];
   /** the latest failure, kept after it is resolved */
   last_err?: Attn;
+  /** issues and pull requests it works on, newest mention first; title and state empty until GitHub answers */
+  links: ActLink[];
 };
+
+export type ActLink = { repo: string; num: number; kind?: "issue" | "pr"; title?: string; state?: "open" | "closed" | "merged"; url: string; at: string };
 
 export type AttnKind = "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled";
 export type Attn = { kind: AttnKind; at: string; text: string };
