@@ -12,6 +12,8 @@ services:
       HOME: /data/home
       HXOA_TUNNEL_METRICS: http://tunnel:2000
       HXOA_PUBLIC_URL: ${HXOA_PUBLIC_URL:-}
+      # gh attach 在这里找浏览器配置; 挂进来的根目录不是家目录时改成宿主家目录
+      HXOA_BROWSER_HOME: ${HXOA_BROWSER_HOME:-${HXOA_HOST_ROOT}}
     volumes:
       - ./data:/data
       # 宿主目录按原路径挂进来, 面板里看到和填写的路径与宿主一致
