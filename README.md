@@ -123,7 +123,7 @@ hxoa ckpt plan "读契约; 写注册表; 测试"      # 开工先报计划
 hxoa ckpt impl "注册表写完" --step 2        # 第 2 步完成
 ```
 
-hxoad 在内存里按 (令牌, 子 Agent) 记: 正在跑的命令和跑了多久, 计划进度, 最近检查点, 写过的文件和仓库, 最近 40 条操作, 30 分钟的每分钟操作数。启动时从观测日志回放。数据来自本机 `GET /api/activity`, 远程 `GET /v1/admin/activity`, 形状见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。
+hxoad 在内存里按 (令牌, 子 Agent) 记: 正在跑的命令和跑了多久, 计划进度, 最近检查点, 写过的文件和仓库, 关联的 issue / PR (从命令, `gh` 的输出, 分支名和检查点里认出, 标题和状态用本机 `gh` 查), 最近 40 条操作, 30 分钟的每分钟操作数。页面顶部是所有 Agent 的并行时间线, 每行带它在处理的 issue / PR, 下面是需要你看的事和每个 Agent 的卡片。启动时从观测日志回放。数据来自本机 `GET /api/activity`, 远程 `GET /v1/admin/activity`, 形状见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。
 
 ## GitHub 附件 (issue / PR 里的图片)
 

@@ -161,6 +161,16 @@ type AgentActivity = {
   fails: number;         // 本条目累计失败数 (命令失败, 提交检查未过或跳过, pstack 拒绝)
   attention: Attn[];     // 需要人看的原因, 最早的在前; 没有时为 []
   last_err?: Attn;       // 最近一次失败, 解决后也保留
+  links: Link[];         // 关联的 issue / PR, 最近提到的在前, 最多 6 个; 没有时为 []
+};
+type Link = {
+  repo: string;          // owner/name
+  num: number;
+  kind?: "issue" | "pr"; // 以下三项 GitHub 回答前为空
+  title?: string;
+  state?: "open" | "closed" | "merged";
+  url: string;
+  at: string;            // 最后一次提到的时间
 };
 type Attn = {
   kind: "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled";
@@ -170,6 +180,8 @@ type Attn = {
 ```
 
 `attention` 的来源: `exec_failed` 最近一次结束的命令失败, 之后有命令成功就消失; `gate_failed` 提交检查未过, `skip_check` 用了 `--skip-check`, 之后检查通过的提交让两者消失; `denied` pstack 强制拒绝了请求, 之后有写入或提交成功就消失; `long_exec` 有命令跑了超过 5 分钟; `stalled` 计划没做完, 没有在跑的命令, 超过 10 分钟没操作。
+
+`links` 的来源: 命令里的 GitHub issue / PR 链接, `gh issue|pr <动作> N` (带 `-R` 时用它, 否则按命令的目录找 origin), `git switch -c feat/N-...` 这类分支名, `Closes #N`, `issue #N` / `PR #N`; `gh` 命令输出里的链接 (如 `gh pr create` 打印的地址); 检查点文字里单独的 `#N` (按最近工作的仓库)。标题和状态由 hxoad 用本机 `gh api repos/<repo>/issues/<N>` 异步补上, 进行中的 2 分钟后刷新, 已结束的 30 分钟; GitHub 回答不存在的 (猜错了仓库) 不显示。
 
 `recent` 的 `op` 为 `connect`, `read`, `ls`, `grep`, `tar`, `write` (`act` 为 write / patch / rm / mv / mkdir), `exec` (`--bg` 时 `act` 为 `bg`), `ckpt` (`act` 为阶段), `merge`, `bye`; 回放出来的还有 `commit`。排序: 按 `started` 正序 (先出现的在前), 状态变化和新操作都不改变顺序。
 
@@ -182,7 +194,7 @@ type Attn = {
 `POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹)。
 
 工作区: `POST /api/workspaces` 收 `{name, path, workers, exec, home_lib}`, `home_lib: true` 登记为 home 库;
-`PATCH /api/workspaces/{id}` 收 `{name, workers, exec, home, home_lib}` (都可省)。`home` 只能是 `home_lib` 的工作区
+`PATCH /api/workspaces/{id}` 收 `{name, workers, exec, home, home_lib, path}` (都可省)。`path` 把工作区指到另一个已存在的目录 (仓库搬家), 规则同新建, 不能和别的工作区重复; 不用重启, 下一次请求起生效, 开了 workers 的会 `git worktree repair` 它的工作树。`home` 只能是 `home_lib` 的工作区
 (`""` 取消关联); home 库不能有 `home`; 还被关联着的 home 库不能 `home_lib: false`。2.10.0 之前的状态里
 被关联为 home 的工作区在启动时自动标成 `home_lib`。
 
