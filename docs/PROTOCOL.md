@@ -219,7 +219,8 @@ type Attn = {
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
   `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`。
+  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`,
+  `GET sync`, `POST sync/{名}/push`, `GET sync/{名}/pull` (见下面「工作区同步」)。
 - `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
 - 令牌错误按 IP 计数, 连续 5 次起锁定 (每多一次加 1 分钟, 429)。写操作和失败都记进操作记录, 身份为 `管理:<名字>`。
@@ -256,3 +257,13 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
  "workspace":{"id":"a1b2c3d4","name":"proj"}}
 ```
 
+
+## 工作区同步 (`sync`)
+
+两台 hxoad 之间同名工作区的双向同步, 设计和用法见 [SYNC.md](SYNC.md). 客户端用 hub 的管理令牌调 hub 的这两个接口, `{名}` 是工作区名 (URL 转义); hub 没开这个工作区的同步, 或自己设了 peer 时回 409 和 `error`
+
+- `POST /v1/admin/sync/{名}/push` `{origin, branch, ops: [WireOp]}` → `{ok, now, result: {applied, skipped}, error, code}`; 请求体上限 32MB (别的远程接口 1MB), 不进操作记录
+- `GET /v1/admin/sync/{名}/pull?after=<hub seq>&origin=<客户端 id>&branch=<分支>&max=<字节>` → `{ok, now, ops: [WireOp], next, more, error, code}`; 不含来源是 `origin` 的操作; `more` 为真时用 `next` 接着拉
+- 两者的 `now` 是 hub 的 unix 纳秒, 客户端据此校正时钟; 分支和 hub 不同时 `ok: false`, `code: "branch"`
+- `WireOp` = `{seq, origin, kind, path, from, hash, size, mode, ts, data, stale}`; `kind` 为 `create` / `write` / `delete` / `rename` / `mkdir`, `data` 是内容 (JSON 里 base64), `hash` 是内容 sha256 的十六进制, `ts` 是 hub 时钟的 unix 纳秒, `stale` 表示发送方文件已经又变了, 不带内容
+- `GET /api/sync` (本机面板) 与 `GET /v1/admin/sync` → `{sync: {at, node, role, peer, interval, max_bytes, exclude, workspaces: [{name, path, branch, last_sync, error, files, seq, pending, pushed, pulled, offset_ms, last_scan}]}}`, 不含令牌
