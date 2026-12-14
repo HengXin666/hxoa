@@ -27,6 +27,7 @@ func env(k, def string) string {
 }
 
 func main() {
+	runSyncCLI()
 	data := flag.String("data", env("HXOA_DATA", defaultData()), "state directory")
 	agentAddr := flag.String("agent", env("HXOA_AGENT_ADDR", "127.0.0.1:7070"), "agent API listen address (tunnel target)")
 	adminAddr := flag.String("admin", env("HXOA_ADMIN_ADDR", "127.0.0.1:7071"), "panel listen address")

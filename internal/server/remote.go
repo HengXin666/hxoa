@@ -169,6 +169,9 @@ var remoteAllowed = []struct {
 	{"GET", regexp.MustCompile(`^tunnel$`)},
 	{"GET", regexp.MustCompile(`^push$`)},
 	{"PUT", regexp.MustCompile(`^push$`)},
+	{"GET", regexp.MustCompile(`^sync$`)},
+	{"POST", regexp.MustCompile(`^sync/[^/]+/push$`)},
+	{"GET", regexp.MustCompile(`^sync/[^/]+/pull$`)},
 	{"GET", regexp.MustCompile(`^browse$`)},
 	{"POST", regexp.MustCompile(`^mkdir$`)},
 	{"POST", regexp.MustCompile(`^workspaces$`)},
@@ -281,13 +284,17 @@ func (s *Server) RemoteAdminHandler() http.Handler {
 			writeJSON(w, 403, proto.Error{Error: "这个接口不能远程调用", Code: proto.CodeDenied})
 			return
 		}
-		if r.Method != "GET" {
+		if r.Method != "GET" && !strings.HasPrefix(rest, "sync/") {
 			s.ops.add(opEntry{At: time.Now(), Who: who, Op: "admin", Target: r.Method + " " + rest, OK: true})
 		}
 		r2 := r.Clone(context.WithValue(r.Context(), actorKey{}, who))
 		r2.URL.Path = "/api/" + rest
 		r2.URL.RawPath = ""
-		r2.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		limit := int64(1 << 20)
+		if strings.HasPrefix(rest, "sync/") {
+			limit = 32 << 20 // a push batch carries file contents
+		}
+		r2.Body = http.MaxBytesReader(w, r.Body, limit)
 		api.ServeHTTP(w, r2)
 	})
 }
