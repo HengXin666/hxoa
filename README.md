@@ -181,6 +181,19 @@ hxoa pull src ./local-src      # 整个目录打包下载
 
 面板 "远程管理" 里可以建管理令牌 (默认没有, 即关闭), 让别的 App (如 HX-AIOA) 经公网地址 `/v1/admin/*` 管理工作区, 连接令牌, 选目录和合并, 并一键拿到连接提示。等于这台机器的远程控制权, 只交给信任的 App; 不能远程建管理令牌或改隧道。接口见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
+## 本机 ↔ VPS 工作区同步
+
+本机和 VPS 上同名的工作区 (如 `HX-AIOA`) 双向同步工作树, 含没提交的改动: 每端把变化记成有序的操作日志, 对端按序重放 (临时文件 + rename), 断线后按序号续传; 同一个文件两边都改了按改动时间后者覆盖, 时间相同以 VPS 为准, 时钟偏差按 VPS 校正; 遵守 `.gitignore`, 不搬 `.git`, `node_modules` 和大文件; 两边分支不同时暂停
+
+```bash
+hxoad sync on HX-AIOA HX-Home                         # VPS 上 (hub)
+hxoad sync peer https://<VPS 地址> <VPS 的管理令牌>     # 本机上 (客户端)
+hxoad sync on HX-AIOA HX-Home
+hxoad sync status                                     # 最后同步时间, 待推送数, 错误
+```
+
+设计, 范围和限制见 [docs/SYNC.md](docs/SYNC.md)
+
 ## 面板账号
 
 面板有自己的登录页, 右上角菜单里可以改用户名和密码 (保存后其它地方的登录全部失效)。账号存在数据目录的 `auth.json` (PBKDF2 哈希), 会话是签名 cookie, 7 天有效, 重启不掉线; 连续输错 5 次会锁一会儿。
