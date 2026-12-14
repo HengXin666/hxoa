@@ -28,7 +28,8 @@ type Server struct {
 	tasks  pstackTasks
 	// activity is what each token and sub-agent is doing, for the panel
 	activity activity
-	push     pusher // heartbeat and token events to an outside receiver
+	push     pusher  // heartbeat and token events to an outside receiver
+	wsync    syncMgr // workspace sync with a peer hxoad
 }
 
 func (s *Server) PublicURL() string { return s.Tunnel.URL() }
@@ -126,6 +127,7 @@ func (s *Server) AgentHandler() http.Handler {
 	jobNotify = s.jobEnded
 	s.startActivity()
 	s.startPush()
+	s.startSync()
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
 		mux.HandleFunc(path, func(rw http.ResponseWriter, r *http.Request) {
