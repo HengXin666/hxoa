@@ -37,6 +37,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	s.activityRoute(mux)
 	s.observeRoute(mux)
 	s.pushRoutes(mux)
+	s.syncRoutes(mux)
 	mux.HandleFunc("GET /api/tunnel", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "tunnel": s.Tunnel.Status()})
 	})
