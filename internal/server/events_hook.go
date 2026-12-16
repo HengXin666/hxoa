@@ -23,7 +23,7 @@ type obsCtx struct {
 // is logged under the token that owns the pairing, so both workspaces of one
 // agent end up in one session.
 func (s *Server) eventBase(c *reqCtx, now time.Time) Event {
-	e := Event{TS: now, Tok: c.tok.ID, Label: c.tok.Label, Agent: c.agent, WS: c.ws.Name, Root: c.root}
+	e := Event{TS: now, Tok: c.tok.ID, Label: c.tok.Label, Agent: c.agent, Sess: c.sess, WS: c.ws.Name, Root: c.root}
 	if c.tok.Auto {
 		_, ts := s.Store.Snapshot()
 		for _, t := range ts {

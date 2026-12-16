@@ -7,6 +7,7 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa -H <命令> ...                 读写关联的 home 库 (共享的架构说明与契约), 路径相对 home 库根目录; 同一个登录
   HXOA_PROFILE=<名字> hxoa ...       同时连多个不相关的工作区时, 每个用一个 profile
   hxoa --as <名> <命令> ...          以子 Agent 身份发请求 (或 HXOA_AGENT=<名>, --as 优先), 面板的实时活动按它分开显示
+                                    每次 login 各有一个会话 id, 同一令牌的并行会话在面板上是同一连接下的不同会话
   hxoa status                       看工作区, 身份, 模式 (direct / worker), 是否只读, 开放的目录
   hxoa logout                       断开
   令牌可能被限定为只读 (ro) 或只开放部分目录 (paths), login / status 会写明; 越界返回 denied, 不要绕
