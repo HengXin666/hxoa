@@ -46,17 +46,19 @@
 
 令牌可以收窄, 由建令牌的人设定 (面板或远程管理), 每个请求在执行前检查, 拒绝时返回 `denied` 并记一条操作记录:
 
-- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge, gh/attach; ls, read, grep, tar, ckpt, job 照常。
+- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge; ls, read, grep, tar, ckpt, job 照常。
 - `paths: ["docs", "src/api"]`: 工作区相对的目录前缀。请求里的 `path` / `from` / `to` 必须在某个前缀里, 按给出的路径和解析符号链接后的真实位置都检查一遍。
   ls, grep, tar 指向前缀的上级目录 (含根目录) 时放行, 但只返回前缀里的内容 (以及通往前缀的目录); grep 只在前缀里搜。
-  设了 `paths` 就不能 exec (命令不受目录限制), 也不能 gh/attach (它以机主身份操作 github.com)。空数组或含根目录 = 整个工作区。
+  设了 `paths` 就不能 exec (命令不受目录限制); gh/attach 只能传前缀里的工作区文件。空数组或含根目录 = 整个工作区。
 - 经 `-H` 用配对的 home 令牌时: `ro` 取登录令牌和 home 令牌的并集; `paths` 不继承 (home 库是另一棵目录树), 只看 home 令牌自己的; 但登录令牌有 `paths` 时 exec 仍关闭。
 
 `hello` 返回生效的 `ro` 与 `paths`, 连接提示也写明。
 
 ### gh/attach
 
-gh 令牌建不了附件, 所以 hxoad 借本机浏览器的 github.com 网页登录, 用纯 HTTP 走评论框的上传流程 (取页面里的仓库 id, `POST /upload/policies/assets`, 按返回的表单传到存储, 再 `PUT` 确认), 不启动浏览器。和 exec 一样要求工作区开了命令执行。
+gh 令牌建不了附件, 所以 hxoad 借本机浏览器的 github.com 网页登录, 用纯 HTTP 走评论框的上传流程 (取页面里的仓库 id, `POST /upload/policies/assets`, 按返回的表单传到存储, 再 `PUT` 确认), 不启动浏览器。每个连接默认可用 (含只读连接); 工作区设了 `no_attach` (面板「允许 gh attach」关掉) 时返回 `denied`。`hello` 的 `attach` 字段说明这个连接能不能用。
+
+仓库规则: 每个 issue 正文至少一张 SVG 流程图或架构图, 用 gh attach 上传。pstack 提示 / 强制的连接跑 `gh issue create` 时, hxoad 读 `--body` / `--body-file` / `$(cat f)` / stdin 的正文, 找不到 `![名.svg](https://github.com/user-attachments/assets/...)` 就提示 / 拒绝 (规则 `issue_diagram`); 开 issue 不算写入, 不需要先记 mode。
 
 请求 `{repo, issue, files:[{name, path | data}], body, edit_comment, browser, profile}`:
 

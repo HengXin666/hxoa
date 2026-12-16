@@ -21,6 +21,9 @@ type Workspace struct {
 	Path    string `json:"path"`
 	Workers bool   `json:"workers"` // each token works in its own git worktree
 	Exec    bool   `json:"exec"`    // allow command execution
+	// NoAttach turns off hxoa gh attach for every connection here. It is on
+	// by default, whatever the token: only the owner opts out, in the panel.
+	NoAttach bool `json:"no_attach,omitempty"`
 	// Home is the id of another workspace paired as this one's home repo:
 	// shared context (architecture, contracts, ADRs) every session of this
 	// workspace also reads and writes. Each token here then gets a token of
@@ -272,6 +275,7 @@ type WorkspacePatch struct {
 	Name    *string
 	Workers *bool
 	Exec    *bool
+	Attach  *bool   // gh attach; false opts out
 	Home    *string // "" unpairs
 	HomeLib *bool   // register as / turn back from a home library
 	Pstack  *PstackLevel
@@ -345,6 +349,9 @@ func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) 
 	}
 	if exec != nil {
 		w.Exec = *exec
+	}
+	if p.Attach != nil {
+		w.NoAttach = !*p.Attach
 	}
 	w.HomeLib = lib
 	if p.Pstack != nil {

@@ -78,6 +78,7 @@ export interface WorkspaceView {
   path: string;
   workers: boolean;
   exec: boolean;
+  no_attach?: boolean; // the owner turned hxoa gh attach off here; on by default
   home?: string; // id of the workspace paired as home repo
   home_lib?: boolean; // registered as a home library
   pstack?: PstackLevel; // default for its connections; absent is automatic

@@ -137,7 +137,8 @@ hxoa gh attach a.png --repo owner/name --issue 12 --body-file c.md --edit-commen
 
 - 在本机任一浏览器 (Firefox, Chrome, Edge, Brave, Chromium; Linux, macOS) 登录 github.com 就行, 默认自动挑还登录着的配置; `--browser`, `--profile` 可指定。hxoad 只读 cookie, 不要密码, 不启动浏览器
 - 发评论 / 改评论走 GitHub REST, 需要 hxoad 所在机器 `gh auth login` 过, 或给 hxoad 设 `GH_TOKEN`
-- 权限同 exec: 工作区要开命令执行, 只读或限定目录的连接不能用
+- 每个连接默认都能用, 包括只读连接; 限定目录的连接只能传那些目录里的工作区文件 (客户端本地文件照传)。机主不想要时在面板工作区设置里关掉「允许 gh attach」, 只有机主能关
+- 规则: 每个 issue 正文至少一张 SVG 流程图或架构图, 用 gh attach 上传。hxoad 在 pstack 提示 / 强制的连接上检查 `gh issue create` 的正文 (规则 `issue_diagram`), 没有图就提示 / 拒绝; 仓库的 `issue-diagram` workflow 对缺图的 issue 打 `needs-diagram` 标签并留一次说明, 补图后自动去掉, 不关 issue
 - Chrome 系在 Linux 要能经 secret-tool (GNOME 钥匙环) 或 kwallet-query (KDE) 读到密钥; 读不到时用 Firefox 最省事
 - Docker 部署: 容器里的 `HOME` 不是你的家目录, 所以按 `HXOA_BROWSER_HOME` 找浏览器配置; compose 默认把它设成挂进来的 `HXOA_HOST_ROOT` (`setup.sh` 默认就是宿主家目录)。挂的不是家目录时, 把家目录 (或浏览器配置目录) 也挂进来并改 `HXOA_BROWSER_HOME`, 或用 `--profile`。容器里没有桌面钥匙环, Chrome 系通常解不开, 用 Firefox
 

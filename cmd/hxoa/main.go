@@ -350,7 +350,7 @@ func run(args []string) error {
 		fmt.Print(guide)
 		return nil
 	case "version":
-		fmt.Println("hxoa 2.15.0 (proto", proto.Version, ")")
+		fmt.Println("hxoa 2.16.0 (proto", proto.Version, ")")
 		return nil
 	case "login":
 		f := parse(rest, "base")
@@ -471,8 +471,8 @@ func printHello(h *proto.Hello) {
 		fmt.Println("pstack 流程: 提示。每个任务先读 poteto-mode 的 SKILL.md, 记 hxoa ckpt mode <playbook> 再动手; 没做到会在 \"# ...\" 里提示")
 	}
 	fmt.Println("首次使用先跑 hxoa guide 看规则 (写入前必须先读, 冲突重读再改)")
-	if h.Exec && !h.RO && len(h.Paths) == 0 {
-		fmt.Println("issue / PR 里的图片用 hxoa gh attach 上传成 GitHub 附件, 不要引用分支文件")
+	if h.Attach {
+		fmt.Println("gh attach 已开启: issue / PR 里的图片用 hxoa gh attach 上传成 GitHub 附件, 不要引用分支文件; 每个 issue 至少放一张 SVG 流程图或架构图")
 	}
 	if h.Proto != proto.Version {
 		fmt.Printf("注意: 服务端协议 %d, 客户端 %d, 请更新\n", h.Proto, proto.Version)
