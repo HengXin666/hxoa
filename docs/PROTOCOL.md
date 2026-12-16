@@ -130,6 +130,23 @@ AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间�
 
 注册表在服务端内存里, key 是 (令牌 id, agent), 和事件一样, 经 home 库自动连接的请求记在项目令牌下。每个成功的请求都算一次操作 (`hxoa job` 轮询不算)。exec 开始时记为 `current`, 结束 (前台返回, `--bg` 任务结束, 或前台超过 60 秒转后台后结束) 时清掉, 并在 `recent` 那一条上记 `dur` 和 `ok`。启动时回放当天和前一天的 events jsonl, 重启不丢计划, 检查点, 写入和仓库; 日志只记有分类的读取和点名了文件的命令, 所以回放出的 `ops` 是下限, 重启前在跑的命令不会出现在 `current`。超过 24 小时没活动 (且没有在跑的命令) 的条目删掉。
 
+阶段 (`phases`) 由 hxoad 已经看到的信号推出, Agent 不用额外上报:
+
+| 阶段 | 信号 |
+|---|---|
+| read 阅读/规划 | 读文件, 没认出的命令, 阶段名没认出的检查点 (弱信号) |
+| code 编码 | 文件 API 写入, 命令里的 shell 写入 |
+| verify 验证 | 测试/构建/类型检查命令 (同观测的 `verifyCmd`) |
+| review 审查 | `gh pr review`, `gh pr diff`, 程序名含 review 的命令 |
+| rework 返工 | 审查或推送之后的写入 |
+| ship PR/CI | `git push`, `gh pr create/checks/ready`, `gh run watch/view/rerun/list` |
+| merge 合并 | `gh pr merge`, `hxoa merge`, 推到 main / master |
+| blocked 等你 | 只来自检查点 |
+
+弱信号只延长当前阶段, 例外是当前在 blocked, 或当前是 verify/review/ship/merge 且离上个信号超过 2 分钟, 这时切到 read。一条命令按它最强的一段算 (merge > ship > review > verify)。
+
+检查点的阶段名按词映射 (英文短词要整词相等, 长词可作前缀, 中文包含即可), 认出的是强信号并标 `hint`: blocked/wait/ask/阻塞/等, rework/fixup/返工/打回, review/audit/审, merge/land/合并/合入, ship/pr/ci/push/release/推送/发布, verify/test/check/验证/测试, code/build/impl/fix/编码/实现, mode/plan/design/read/issue/investigate/计划/设计/阅读/调研。`hxoa ckpt phase <名> [说明]` 用说明的第一个词当阶段名。
+
 接口: 本机面板 `GET /api/activity` (面板登录保护), 远程 `GET /v1/admin/activity` (管理令牌)。两者返回同一形状:
 
 ```ts
@@ -162,6 +179,18 @@ type AgentActivity = {
   attention: Attn[];     // 需要人看的原因, 最早的在前; 没有时为 []
   last_err?: Attn;       // 最近一次失败, 解决后也保留
   links: Link[];         // 关联的 issue / PR, 最近提到的在前, 最多 6 个; 没有时为 []
+  phases: Phase[];       // 阶段段落, 最旧在前, 最多 60 段; 最后一段是当前阶段; 没有时为 []
+  reviews: number;       // 进入审查阶段的次数
+  reworks: number;       // 被打回的次数: 审查或推送之后又开始写
+};
+type Phase = {
+  phase: "read" | "code" | "verify" | "review" | "rework" | "ship" | "merge" | "blocked";
+  start: string;         // 第一个信号
+  end: string;           // 最后一个信号 (在跑的命令结束时延到结束时间)
+  n: number;             // 信号数
+  fail?: number;         // 这段里失败的命令
+  detail?: string;       // 最近的命令, 文件或检查点 decision
+  hint?: boolean;        // 由检查点的阶段名决定
 };
 type Link = {
   repo: string;          // owner/name
