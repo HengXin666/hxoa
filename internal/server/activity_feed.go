@@ -107,6 +107,7 @@ func (a *activity) enrich(e Event) {
 	if e.Op == "write" && e.Act == "shell" {
 		x.writes++
 		x.wrote(e.Path)
+		x.ph.see(e.TS, phaseSig{kind: phCode, strong: true, detail: e.Path})
 	}
 	x.gateOutcome(e)
 }
@@ -141,6 +142,11 @@ func (a *activity) replay(dir string, store *Store, now time.Time) {
 				x := a.entry(w, e.TS)
 				a.count(x, e.TS, ActItem{At: e.TS, Op: "exec", Target: clip(e.Cmd, actCmdMax)})
 				x.noteRefs(refsIn(e.Cmd, false), execDir(e.Root, "", e.Cmd), e.TS)
+				sig := execSig(e.Cmd)
+				x.ph.see(e.TS, sig)
+				if e.Code != nil && execResult(e.Cmd, *e.Code) == execFailed {
+					x.ph.failed(sig.kind, e.TS)
+				}
 				a.mu.Unlock()
 			}
 		}
