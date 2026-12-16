@@ -3,7 +3,7 @@ import type { ActPhase, ActStep, AgentActivity, StepStats } from "../src/lib/api
 
 const iso = (now: number, m: number) => new Date(now - m * 60_000).toISOString();
 
-type Spec = {
+export type Spec = {
   write?: string[];
   read?: number;
   cmd?: number;
@@ -14,7 +14,7 @@ type Spec = {
 };
 
 /** Stats shaped like hxoad's StepStats, from a short spec. */
-function stats(x: Spec): StepStats {
+export function stats(x: Spec): StepStats {
   const n: Record<string, number> = {};
   const top: NonNullable<StepStats["top"]> = {};
   if (x.write?.length) {
@@ -56,7 +56,7 @@ function stats(x: Spec): StepStats {
 }
 
 /** Mirrors hxoad's step summary. */
-function summary(st: StepStats): string {
+export function summary(st: StepStats): string {
   const top = st.top ?? {};
   const parts: string[] = [];
   const w = top.write ?? [];

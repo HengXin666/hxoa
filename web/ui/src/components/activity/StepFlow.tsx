@@ -10,7 +10,7 @@ import { elapsed, PHASE } from "./phases";
 import { statKinds, stepDur, stepFails, stepTitle } from "./steps";
 import { hm } from "./time";
 
-const SRC: Record<ActStep["src"], string> = { ckpt: "检查点", plan: "计划项", phase: "推断阶段" };
+const SRC: Record<ActStep["src"], string> = { ckpt: "检查点", plan: "计划项", phase: "推断阶段", loose: "计划外" };
 
 function Node({ s, i, last, now, sel, onClick }: { s: ActStep; i: number; last: boolean; now: number; sel: boolean; onClick: () => void }) {
   const ph = s.phase ? PHASE[s.phase] : undefined;
