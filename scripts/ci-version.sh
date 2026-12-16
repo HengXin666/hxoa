@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SERVER_FILE=internal/server/agent.go
-CLIENT_FILE=cmd/hxoa/main.go
+CLIENT_FILE=internal/proto/activity.go
 
 cur=$(sed -n 's/.*ServerVersion = "hxoad\/\([0-9.]*\)".*/\1/p' "$SERVER_FILE")
 [ -n "$cur" ] || { echo "读不到 $SERVER_FILE 里的 ServerVersion" >&2; exit 1; }
@@ -19,8 +19,8 @@ if [ "${RELEASE:-false}" = true ]; then
     while git rev-parse -q --verify "refs/tags/v$ma.$mi.$pa" >/dev/null; do pa=$((pa + 1)); done
     ver="$ma.$mi.$pa"
     sed -i "s/ServerVersion = \"hxoad\/$cur\"/ServerVersion = \"hxoad\/$ver\"/" "$SERVER_FILE"
-    sed -i "s/\"hxoa $cur (proto\"/\"hxoa $ver (proto\"/" "$CLIENT_FILE"
-    grep -q "hxoad/$ver" "$SERVER_FILE" && grep -q "hxoa $ver (proto" "$CLIENT_FILE" || { echo "版本号替换失败" >&2; exit 1; }
+    sed -i "s/ClientVersion = \"$cur\"/ClientVersion = \"$ver\"/" "$CLIENT_FILE"
+    grep -q "hxoad/$ver" "$SERVER_FILE" && grep -q "ClientVersion = \"$ver\"" "$CLIENT_FILE" || { echo "版本号替换失败" >&2; exit 1; }
     git config user.name "github-actions[bot]"
     git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
     git commit -qam "chore: v$ver"
