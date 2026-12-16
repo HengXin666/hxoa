@@ -314,7 +314,17 @@ export type AgentActivity = {
   last_err?: Attn;
   /** issues and pull requests it works on, newest mention first; title and state empty until GitHub answers */
   links: ActLink[];
+  /** what it has been doing, oldest first; the last one is the current phase. End is its latest signal. */
+  phases: ActPhase[];
+  /** review phases begun, and times it went back to writing after a review or a push */
+  reviews: number;
+  reworks: number;
 };
+
+export type PhaseKind = "read" | "code" | "verify" | "review" | "rework" | "ship" | "merge" | "blocked";
+
+/** hint: a checkpoint named the phase; otherwise it was worked out from reads, writes and commands */
+export type ActPhase = { phase: PhaseKind; start: string; end: string; n: number; fail?: number; detail?: string; hint?: boolean };
 
 export type ActLink = { repo: string; num: number; kind?: "issue" | "pr"; title?: string; state?: "open" | "closed" | "merged"; url: string; at: string };
 

@@ -70,6 +70,7 @@ GitHub 附件 (issue / PR 里的图片和文件)
       按 skill 或任务的步骤, 每完成一步记一条, 如 hxoa ckpt verify "go test 通过" --evidence "go test ./..."
   hxoa ckpt plan "步骤一; 步骤二; 步骤三"   开工先报计划 (按 ; 或 ； 分步, 最多 20 步), 新计划覆盖旧的
   任意 ckpt 加 --step N                  表示计划第 N 步完成, 面板显示进度
+  面板的阶段 (编码, 验证, PR/CI ...) 从你的操作自动推出, 不用为它报; 只有等用户或在审查时可以顺手一条: hxoa ckpt blocked "等用户确认" / hxoa ckpt review "盲审第 2 轮"
 
 规则
   1. 改文件前先读; 冲突 (退出码 3) 就重新读, 在新内容上重做修改, 不要 --force.
