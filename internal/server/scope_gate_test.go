@@ -55,7 +55,6 @@ func TestScopeReadOnly(t *testing.T) {
 		{"/v1/mkdir", `{"path":"d"}`},
 		{"/v1/exec", execBody("echo hi")},
 		{"/v1/merge", `{}`},
-		{"/v1/gh/attach", `{"repo":"o/r","files":[{"path":"docs/a.md"}]}`},
 	} {
 		if code, body, _ := agentCall(t, s, tok, c.path, c.body); code != 403 || !strings.Contains(body, `"denied"`) {
 			t.Fatalf("%s on a read-only token: %d %s", c.path, code, body)
@@ -116,7 +115,7 @@ func TestScopePaths(t *testing.T) {
 	no("/v1/ls?path=src", "")
 	no("/v1/grep", `{"pattern":"needle","path":"src"}`)
 	no("/v1/exec", execBody("cat secret.txt"))
-	no("/v1/gh/attach", `{"repo":"o/r","files":[{"path":"docs/a.md"}]}`)
+	no("/v1/gh/attach", `{"repo":"o/r","files":[{"path":"secret.txt"}]}`) // gh attach is on, but only for files in docs
 
 	var h proto.Hello
 	json.Unmarshal([]byte(ok("/v1/hello", "")), &h)
@@ -172,5 +171,29 @@ func TestNormPaths(t *testing.T) {
 	}
 	if _, err := normPaths([]string{"a/../b"}); err == nil {
 		t.Fatal(".. accepted")
+	}
+}
+
+// gh attach is on for every connection, read-only ones included; only the owner turns it off.
+func TestAttachOwnerOptOut(t *testing.T) {
+	s, ws := scopeWS(t)
+	tok := scopedToken(t, s, ws, "ro", nil, true)
+	var h proto.Hello
+	_, body, _ := agentCall(t, s, tok, "/v1/hello", "")
+	json.Unmarshal([]byte(body), &h)
+	if !h.Attach {
+		t.Fatalf("attach must be on by default: %s", body)
+	}
+	off := false
+	if _, err := s.Store.PatchWorkspace(ws.ID, WorkspacePatch{Attach: &off}); err != nil {
+		t.Fatal(err)
+	}
+	code, body, _ := agentCall(t, s, tok, "/v1/gh/attach", `{"repo":"o/r","files":[{"path":"docs/a.md"}]}`)
+	if code != 403 || !strings.Contains(body, "关掉") {
+		t.Fatalf("opted out: %d %s", code, body)
+	}
+	_, body, _ = agentCall(t, s, tok, "/v1/hello", "")
+	if json.Unmarshal([]byte(body), &h); h.Attach {
+		t.Fatalf("hello after opt-out: %s", body)
 	}
 }

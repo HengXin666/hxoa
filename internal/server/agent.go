@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.15.0"
+const ServerVersion = "hxoad/2.16.0"
 
 type Server struct {
 	Store  *Store
@@ -213,7 +213,7 @@ func (s *Server) AgentHandler() http.Handler {
 			mode = "worker"
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
-			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack),
+			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Attach: !c.ws.NoAttach, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack),
 			RO: c.ro, Paths: c.scope})
 		return "", nil
 	})

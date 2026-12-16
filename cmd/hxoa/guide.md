@@ -63,7 +63,8 @@ GitHub 附件 (issue / PR 里的图片和文件)
       --body-file f [--edit-comment ID]   发评论 (或改这条评论), 正文里的 {{文件名}} 换成该图片, 打印评论地址
       --browser auto|firefox|chrome|chromium|edge|brave  --profile 路径   默认自动找本机登录了 github.com 的浏览器
       本地有的文件从这里上传, 否则按工作区路径 (-H 为 home 库) 在 hxoad 那边读; 用机主浏览器的 github.com 登录,
-      和 exec 一样需要开了命令执行, 只读或限定目录的连接不能用; 没登录时请机主在本机浏览器登录, 不要密码
+      每个连接默认可用 (机主可在面板对工作区关掉); 限定目录的连接只能传那些目录里的文件; 没登录时请机主在本机浏览器登录, 不要密码
+      每个 issue 至少放一张 SVG 流程图或架构图: 先 hxoa gh attach flow.svg --repo owner/name, 把打印的那行放进正文再 gh issue create
 
 检查点 (用户在面板上看你读了哪些 AGENTS.md / rules / skill, 是否按步骤做)
   hxoa ckpt <阶段> <决定> [--why 原因] [--evidence <sha|file:line|命令>] [--result 结果]
@@ -86,3 +87,4 @@ GitHub 附件 (issue / PR 里的图片和文件)
   7. 不要动 .git 和 .hxoa (服务端也会拒绝写入).
   8. login 时会打印工作区根目录的 AGENTS.md, 按它做; 进子目录或别的仓库前先读那里的 AGENTS.md.
   9. issue / PR 里的图片一律用 hxoa gh attach 上传成附件, 不要引用分支里的文件或 raw 链接 (分支删了就裂).
+     每个 issue 正文至少一张 SVG 流程图或架构图 (同样用 gh attach); pstack 提示/强制时没有图的 gh issue create 会被提示/拒绝.

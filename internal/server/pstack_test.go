@@ -180,9 +180,13 @@ func TestPstackTaskCuts(t *testing.T) {
 
 func gateFor(t *testing.T, dir, cmd, stdin string) string {
 	t.Helper()
+	return gateRun(dir, cmd, stdin, rulePRIssue)
+}
+
+func gateRun(dir, cmd, stdin string, rule func(*gateCtx) string) string {
 	x := newGateCtx(&reqCtx{root: dir}, gateReq{op: "exec", cmd: cmd, stdin: stdin}, time.Now())
 	x.task.mode = true
-	return rulePRIssue(x)
+	return rule(x)
 }
 
 func TestPstackPRIssue(t *testing.T) {
@@ -216,5 +220,45 @@ func TestPstackPRIssue(t *testing.T) {
 	}
 	if gateFor(t, dir, "gh pr create -t x --body-file -", "Closes #6") != "" {
 		t.Error("stdin body refused")
+	}
+}
+
+func TestPstackIssueDiagram(t *testing.T) {
+	dir := t.TempDir()
+	svg := "![flow.svg](https://github.com/user-attachments/assets/588d5bbb-bb14-46b0-9a27-4aecc82ccad4)"
+	os.WriteFile(filepath.Join(dir, "ok.md"), []byte("## 问题\n"+svg+"\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "png.md"), []byte("![shot.png](https://github.com/user-attachments/assets/1af25968-e1e5-4383-962f-277950e45cda)\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "branch.md"), []byte("![flow.svg](https://github.com/o/r/blob/feat/x/docs/flow.svg)\n"), 0o644)
+	refuse := []string{
+		`gh issue create --title x --body "没有图"`,
+		`gh issue create --title x`,
+		`gh issue create -t x -F png.md`,
+		`gh issue create -t x -F branch.md`,
+	}
+	for _, c := range refuse {
+		if gateRun(dir, c, "", ruleIssueDiagram) == "" {
+			t.Errorf("allowed: %s", c)
+		}
+	}
+	allow := []string{
+		`gh issue create -t x -F ok.md`,
+		`gh issue create -R o/r -t x --body "$(cat ok.md)"`,
+		`gh issue list`,
+		`gh issue edit 3 --body x`,
+	}
+	for _, c := range allow {
+		if m := gateRun(dir, c, "", ruleIssueDiagram); m != "" {
+			t.Errorf("refused %s: %s", c, m)
+		}
+	}
+	if gateRun(dir, "gh issue create -t x --body-file -", svg, ruleIssueDiagram) != "" {
+		t.Error("stdin body refused")
+	}
+}
+
+func TestIssueCreateIsNotAWrite(t *testing.T) {
+	x := newGateCtx(&reqCtx{root: t.TempDir()}, gateReq{op: "exec", cmd: `gh issue create -t x -b y`}, time.Now())
+	if x.step.write {
+		t.Fatal("opening an issue must not need a pstack mode first")
 	}
 }

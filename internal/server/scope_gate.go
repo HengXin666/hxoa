@@ -22,7 +22,7 @@ import (
 // switch come from the login as well as that token, so a read-only login
 // stays read-only in its home repo. paths do not carry over: the home repo
 // is another tree, so only the home token's own paths apply there.
-var roRefused = map[string]bool{"write": true, "patch": true, "rm": true, "mv": true, "mkdir": true, "exec": true, "merge": true, "gh-attach": true}
+var roRefused = map[string]bool{"write": true, "patch": true, "rm": true, "mv": true, "mkdir": true, "exec": true, "merge": true}
 
 // scopedOps name paths of the workspace; listOps may start above a prefix.
 var (
@@ -36,8 +36,8 @@ func (s *Server) scopeGate(c *reqCtx, login *Token, op string, paths []string) e
 	if c.ro && roRefused[op] {
 		return errf(proto.CodeDenied, "这个连接是只读的, 不能 "+op)
 	}
-	if (op == "exec" || op == "gh-attach") && (len(login.Paths) > 0 || len(c.tok.Paths) > 0) {
-		return errf(proto.CodeDenied, "这个连接只开放了部分目录, 不能执行命令或 gh attach")
+	if op == "exec" && (len(login.Paths) > 0 || len(c.tok.Paths) > 0) {
+		return errf(proto.CodeDenied, "这个连接只开放了部分目录, 不能执行命令")
 	}
 	if len(c.scope) == 0 || !scopedOps[op] {
 		return nil

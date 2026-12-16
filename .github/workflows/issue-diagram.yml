@@ -1,0 +1,40 @@
+name: issue-diagram
+
+# 每个 issue 至少要一张 SVG 流程图或架构图, 用 hxoa gh attach 上传成附件。
+# 缺图时打 needs-diagram 标签并留一条说明 (只留一次), 补上后去掉标签; 不关 issue。
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const svg = /!\[[^\]]*\.svg\]\(https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+\)|<img[^>]+src="https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+"[^>]*alt="[^"]*\.svg"/i;
+            const issue = context.payload.issue;
+            const label = 'needs-diagram';
+            const mark = '<!-- needs-diagram -->';
+            const base = { owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number };
+            const has = (issue.labels || []).some((l) => l.name === label);
+            if (svg.test(issue.body || '')) {
+              if (has) await github.rest.issues.removeLabel({ ...base, name: label }).catch(() => {});
+              return;
+            }
+            try {
+              await github.rest.issues.getLabel({ owner: base.owner, repo: base.repo, name: label });
+            } catch {
+              await github.rest.issues.createLabel({ owner: base.owner, repo: base.repo, name: label, color: 'fbca04', description: 'issue 缺 SVG 流程图或架构图' });
+            }
+            if (!has) await github.rest.issues.addLabels({ ...base, labels: [label] });
+            const comments = await github.paginate(github.rest.issues.listComments, base);
+            if (comments.some((c) => (c.body || '').includes(mark))) return;
+            await github.rest.issues.createComment({
+              ...base,
+              body: `${mark}\n这个 issue 还没有 SVG 流程图或架构图。用 \`hxoa gh attach <图.svg> --repo ${base.owner}/${base.repo} --issue ${issue.number}\` 上传, 把它打印的 \`![名.svg](https://github.com/user-attachments/assets/...)\` 放进正文; 不要引用分支里的文件。补上后标签会自动去掉。`,
+            });

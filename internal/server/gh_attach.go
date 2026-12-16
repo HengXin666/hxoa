@@ -14,21 +14,21 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// ghAttach acts as the owner on github.com with their browser login, so it
-// takes what exec takes: an exec-enabled workspace and a token that is
-// neither read-only nor narrowed to paths (scopeGate).
+// ghAttach uploads images to GitHub as the owner, with their browser login.
+// Every connection has it unless the owner turned it off for the workspace;
+// a token narrowed to paths may only send workspace files inside them.
 func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 	if r.Method != http.MethodPost {
 		return "", errf(proto.CodeBadRequest, "用 POST")
 	}
-	if !c.ws.Exec {
-		return "", errf(proto.CodeDenied, "这个工作区没有开启命令执行, gh attach 也不能用")
+	if c.ws.NoAttach {
+		return "", errf(proto.CodeDenied, "机主在面板里关掉了这个工作区的 gh attach")
 	}
 	var req proto.GHAttachReq
 	if err := decodeJSON(r, &req); err != nil {
 		return "", err
 	}
-	files, err := attachFiles(c.root, req.Files)
+	files, err := attachFiles(c.root, c.scope, req.Files)
 	if err != nil {
 		return req.Repo, err
 	}
@@ -64,7 +64,7 @@ func decodeJSON(r *http.Request, v any) error {
 }
 
 // attachFiles loads workspace paths and keeps inline data as sent.
-func attachFiles(root string, in []proto.AttachFile) ([]ghattach.File, error) {
+func attachFiles(root string, scope []string, in []proto.AttachFile) ([]ghattach.File, error) {
 	if len(in) == 0 {
 		return nil, errf(proto.CodeBadRequest, "没有要上传的文件")
 	}
@@ -75,6 +75,9 @@ func attachFiles(root string, in []proto.AttachFile) ([]ghattach.File, error) {
 			abs, err := resolve(root, f.Path, false)
 			if err != nil {
 				return nil, err
+			}
+			if len(scope) > 0 && !inScope(scope, cleanRel(relTo(root, abs))) {
+				return nil, errf(proto.CodeDenied, "这个连接只开放了 "+strings.Join(scope, ", ")+", 不能上传 "+shownRel(f.Path))
 			}
 			if data, err = os.ReadFile(abs); err != nil {
 				return nil, errf(proto.CodeNotFound, "读不到 "+f.Path)
