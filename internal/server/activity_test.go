@@ -63,17 +63,17 @@ func TestActivityPlanProgress(t *testing.T) {
 	var a activity
 	w := actWho{Tok: "t1", Label: "hark"}
 	plan := func() *ActPlan { return findAgent(t, a.snapshot(t0), "t1:").Plan }
-	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "x", Step: 2})
+	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "x", Step: 2}, nil)
 	if plan() != nil {
 		t.Fatal("step without a plan made one")
 	}
-	a.ckpt(w, t0, Ckpt{Phase: "plan", Decision: "a; b; c", Steps: []string{"a", "b", "c"}})
-	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "did b", Step: 2})
-	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "late a", Step: 1})
+	a.ckpt(w, t0, Ckpt{Phase: "plan", Decision: "a; b; c", Steps: []string{"a", "b", "c"}}, nil)
+	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "did b", Step: 2}, nil)
+	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "late a", Step: 1}, nil)
 	if p := plan(); p.Done != 2 || !reflect.DeepEqual(p.Steps, []string{"a", "b", "c"}) {
 		t.Fatalf("done is the highest step seen: %+v", p)
 	}
-	a.ckpt(w, t0, Ckpt{Phase: "verify", Decision: "all", Step: 9, Result: "ok"})
+	a.ckpt(w, t0, Ckpt{Phase: "verify", Decision: "all", Step: 9, Result: "ok"}, nil)
 	if p := plan(); p.Done != 3 {
 		t.Fatalf("done capped at step count: %+v", p)
 	}
@@ -81,7 +81,7 @@ func TestActivityPlanProgress(t *testing.T) {
 	if x.Ckpt == nil || x.Ckpt.Phase != "verify" || x.Ckpt.Result != "ok" {
 		t.Fatalf("last ckpt: %+v", x.Ckpt)
 	}
-	a.ckpt(w, t0, Ckpt{Phase: "plan", Decision: "d; e", Steps: []string{"d", "e"}})
+	a.ckpt(w, t0, Ckpt{Phase: "plan", Decision: "d; e", Steps: []string{"d", "e"}}, nil)
 	if p := plan(); p.Done != 0 || len(p.Steps) != 2 {
 		t.Fatalf("new plan resets progress: %+v", p)
 	}

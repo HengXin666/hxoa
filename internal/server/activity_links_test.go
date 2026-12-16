@@ -72,9 +72,9 @@ func TestActivityLinks(t *testing.T) {
 	w := actWho{Tok: "t", Label: "hark", WS: "w"}
 	t0 := time.Now()
 	a.execStart(w, t0, "cd repo && git switch -c feat/33-x", "/w/repo", false)
-	a.ckpt(w, t0.Add(time.Second), Ckpt{Phase: "impl", Decision: "开 PR #34"})
+	a.ckpt(w, t0.Add(time.Second), Ckpt{Phase: "impl", Decision: "开 PR #34"}, nil)
 	a.addRefs(w.key(), refsIn("https://github.com/x/y/pull/2", false), "/w/repo", t0.Add(2*time.Second))
-	a.ckpt(w, t0.Add(3*time.Second), Ckpt{Phase: "impl", Decision: "顺手看了 #99"})
+	a.ckpt(w, t0.Add(3*time.Second), Ckpt{Phase: "impl", Decision: "顺手看了 #99"}, nil)
 
 	var links []ActLink
 	for i := 0; i < 100; i++ {

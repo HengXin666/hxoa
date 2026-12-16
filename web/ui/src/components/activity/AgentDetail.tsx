@@ -1,4 +1,4 @@
-// One agent's page: open reasons, its issues and pull requests, the full plan, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
+// One agent's page: its step flow, open reasons, its issues and pull requests, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
 import * as React from "react";
 import type { CSSProperties } from "react";
 import { ArrowLeft, FolderGit2, KeyRound } from "lucide-react";
@@ -14,8 +14,9 @@ import CkptLine from "./CkptLine";
 import FileChips from "./FileChips";
 import LinkChips from "./LinkChips";
 import NowDoing from "./NowDoing";
-import PlanProgress from "./PlanProgress";
 import { StatusBadge } from "./StatusDot";
+import StepFlow from "./StepFlow";
+import { defaultStep } from "./steps";
 import Timeline from "./Timeline";
 import { status, type Seen } from "./model";
 import { agentHue } from "./ops";
@@ -37,6 +38,8 @@ export default function AgentDetail({
   now,
   seen,
   onSeen,
+  step,
+  onStep,
 }: {
   id: string;
   agents: AgentActivity[];
@@ -44,6 +47,8 @@ export default function AgentDetail({
   now: number;
   seen: Record<string, Seen>;
   onSeen: (a: AgentActivity) => void;
+  step?: number;
+  onStep: (i: number) => void;
 }) {
   const a = agents.find((x) => x.id === id);
   // what was seen before this visit, so the marks stay while the page is open
@@ -104,6 +109,10 @@ export default function AgentDetail({
 
       <AttentionList rows={attentionRows([a], { [a.id]: before } as Record<string, Seen>)} now={now} />
 
+      <Section>
+        <StepFlow a={a} now={now} step={step ?? defaultStep(a)} onStep={onStep} />
+      </Section>
+
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 grid-cols-1 gap-4">
           <Section title="关联的 issue / PR">
@@ -112,9 +121,6 @@ export default function AgentDetail({
           <Section title="现在">
             <NowDoing a={a} now={now} />
             <LastErr a={a} now={now} />
-          </Section>
-          <Section title={a.plan && a.plan.steps.length > 0 ? undefined : "计划"}>
-            {a.plan && a.plan.steps.length > 0 ? <PlanProgress plan={a.plan} /> : <p className="text-xs text-muted-foreground">没有写计划</p>}
           </Section>
           <Section title="最后一个检查点">
             {a.ckpt ? <CkptLine ckpt={a.ckpt} now={now} /> : <p className="text-xs text-muted-foreground">还没有检查点</p>}

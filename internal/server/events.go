@@ -19,28 +19,29 @@ import (
 
 // Event is one line of the log. Optional fields are omitted when empty.
 type Event struct {
-	TS      time.Time `json:"ts"`
-	Tok     string    `json:"tok"`             // token id, never the secret
-	Label   string    `json:"label"`           // token label: "hark", "codex"
-	Agent   string    `json:"agent,omitempty"` // sub-agent from X-Hxoa-Agent
-	Link    string    `json:"link,omitempty"`  // paired home-repo token the request came through
-	WS      string    `json:"ws"`              // workspace name
-	Root    string    `json:"root"`            // workspace root (worktree in worker mode)
-	Op      string    `json:"op"`              // connect, read, exec, write, commit, gate, ckpt
-	Act     string    `json:"act,omitempty"`   // write: write, patch, rm, mv, mkdir
-	Via     string    `json:"via,omitempty"`   // connect: login, hello; read: cat, login
-	Path    string    `json:"path,omitempty"`  // relative to Root, or absolute when outside it
-	Real    string    `json:"real,omitempty"`  // symlinks resolved; the key the chain check matches on
-	Class   *Class    `json:"class,omitempty"` // what the file is
-	Repo    *RepoRef  `json:"repo,omitempty"`  // repository the file or commit belongs to
-	Need    []Need    `json:"need,omitempty"`  // write: AGENTS.md files on the chain that exist
-	Cmd     string    `json:"cmd,omitempty"`   // exec / commit: redacted, truncated
-	Code    *int      `json:"code,omitempty"`  // commit: exit code when it finished in the foreground
-	SHA     string    `json:"sha,omitempty"`   // commit: HEAD after a successful commit
-	OK      *bool     `json:"ok,omitempty"`    // gate: checks passed
-	Skipped bool      `json:"skipped,omitempty"`
-	Failed  []string  `json:"failed,omitempty"`
-	Ckpt    *Ckpt     `json:"ckpt,omitempty"`
+	TS      time.Time  `json:"ts"`
+	Tok     string     `json:"tok"`             // token id, never the secret
+	Label   string     `json:"label"`           // token label: "hark", "codex"
+	Agent   string     `json:"agent,omitempty"` // sub-agent from X-Hxoa-Agent
+	Link    string     `json:"link,omitempty"`  // paired home-repo token the request came through
+	WS      string     `json:"ws"`              // workspace name
+	Root    string     `json:"root"`            // workspace root (worktree in worker mode)
+	Op      string     `json:"op"`              // connect, read, exec, write, commit, gate, ckpt
+	Act     string     `json:"act,omitempty"`   // write: write, patch, rm, mv, mkdir
+	Via     string     `json:"via,omitempty"`   // connect: login, hello; read: cat, login
+	Path    string     `json:"path,omitempty"`  // relative to Root, or absolute when outside it
+	Real    string     `json:"real,omitempty"`  // symlinks resolved; the key the chain check matches on
+	Class   *Class     `json:"class,omitempty"` // what the file is
+	Repo    *RepoRef   `json:"repo,omitempty"`  // repository the file or commit belongs to
+	Need    []Need     `json:"need,omitempty"`  // write: AGENTS.md files on the chain that exist
+	Cmd     string     `json:"cmd,omitempty"`   // exec / commit: redacted, truncated
+	Code    *int       `json:"code,omitempty"`  // commit: exit code when it finished in the foreground
+	SHA     string     `json:"sha,omitempty"`   // commit: HEAD after a successful commit
+	OK      *bool      `json:"ok,omitempty"`    // gate: checks passed
+	Skipped bool       `json:"skipped,omitempty"`
+	Failed  []string   `json:"failed,omitempty"`
+	Ckpt    *Ckpt      `json:"ckpt,omitempty"`
+	Stats   *StepStats `json:"stats,omitempty"` // ckpt: what the step it closed consumed
 }
 
 // Class says what a path is. Kind is agents_md, rules, skill, wiki or other.
