@@ -156,6 +156,12 @@ func (l *laneSteps) close(at time.Time, c Ckpt, ph phaseKind, reworks int, saved
 			}
 			if i < len(l.todo) && (c.Step > 0 || !l.explicit) {
 				s.Title, l.cursor = l.todo[i], max(l.cursor, i+1)
+			} else if t := clip(firstLine(c.Decision), 60); t != "" {
+				// an unplanned step reads as what it did, not as a phase name like "step"
+				s.Title = t
+				if t == c.Decision {
+					s.Note = ""
+				}
 			}
 		}
 		l.done = append(l.done, s)

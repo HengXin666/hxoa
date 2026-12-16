@@ -74,7 +74,7 @@ func TestStepsExplicit(t *testing.T) {
 	a.op(w, t0.Add(3*time.Minute), "write", "write", "y.go", "y.go")
 	a.ckpt(w, t0.Add(4*time.Minute), Ckpt{Phase: "fix", Decision: "small fix"}, nil)
 	x := findAgent(t, a.snapshot(t0.Add(5*time.Minute)), "t1:")
-	if got, want := stepLine(x), "d:b d:fix c:c"; got != want {
+	if got, want := stepLine(x), "d:b d:small fix c:c"; got != want {
 		t.Fatalf("steps\n got %s\nwant %s", got, want)
 	}
 }
