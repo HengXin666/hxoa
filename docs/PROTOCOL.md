@@ -95,6 +95,7 @@ cookie 来源: Firefox (`cookies.sqlite`, 只取默认容器, 含未合并的 `-
 | `ts` | RFC 3339 时间 |
 | `tok`, `label` | 令牌 id 和身份名, 从不写密钥。经 home 库自动连接的请求记在项目令牌下, `link` 是 home 令牌 id |
 | `agent` | 子 Agent 名, 来自请求头 `X-Hxoa-Agent`; 没有或不合法时省略 |
+| `sess` | 登录会话 id, 来自请求头 `X-Hxoa-Session` (2.19.0 起); 没有或不合法时省略 |
 | `ws`, `root` | 工作区名和根目录 (worker 模式是工作树) |
 | `op` | `connect`, `read` (文件 API), `exec` (命令行里读到的文件), `write`, `commit`, `gate`, `ckpt` |
 | `act` | write 的具体操作: write, patch, rm, mv, mkdir |
@@ -124,6 +125,8 @@ AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间�
 - 客户端: 环境变量 `HXOA_AGENT=<名>` 或全局参数 `--as <名>` (参数优先, 写在命令前, 可与 `-H` 任意顺序)。名字规则同身份名 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`, 不合法时客户端报错退出 (退出码 2)。
 - 每个请求带头 `X-Hxoa-Agent: <名>`; 没设时不带。服务端把它记进每个事件的 `agent`, 不合法的头当作没有。
 - 同一令牌没带 agent 的请求归到 agent `""` (面板显示为令牌身份名本身, 如 `hark`)。
+- 会话: 客户端每次 `login` 生成一个会话 id (旧配置第一次用时补上, `-H` 共用), 每个请求带头 `X-Hxoa-Session`。lane 按 (令牌, agent, 会话) 分开, id 为 `<令牌>:<agent>@<会话>`, 不带会话头的旧客户端仍是 `<令牌>:<agent>`; 计划和 step 也按 lane 分开, 同一令牌的并行会话不互相覆盖。
+- 每条 lane 带连接字段: `space` / `root` (令牌所属工作区, `-H` 的请求也归项目), `client`, `pstack`, `attach`, `branch` (worker 分支)。面板总览按 工作区 › 连接 (令牌) › 会话 排成树。
 
 计划与进度:
 
