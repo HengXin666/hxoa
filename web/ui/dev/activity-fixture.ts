@@ -1,7 +1,8 @@
-// Dev-only GET /api/activity fixture: 9 agents in 2 workspaces covering every state; kept outside src/.
+// Dev-only GET /api/activity fixture: 11 sessions in 3 workspaces covering every state; kept outside src/.
 import type { Activity, ActPhase, AgentActivity } from "../src/lib/api";
 import { DIAGRAM, mainPlan, pendingSpec } from "./activity-plan";
 import { fixtureSteps } from "./activity-steps";
+import { placeLanes } from "./activity-tree";
 
 type Rec = AgentActivity["recent"][number];
 const MIN = 60_000;
@@ -405,6 +406,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
   const api = agents.find((a) => a.id === "t1:go-api")!;
   api.spec = pendingSpec(now, api);
 
+  placeLanes(now, agents);
   const rank = { working: 0, idle: 1, quiet: 2 };
   agents.sort((a, b) => rank[a.state] - rank[b.state] || Date.parse(b.last) - Date.parse(a.last));
   return { now: new Date(clock).toISOString(), agents };

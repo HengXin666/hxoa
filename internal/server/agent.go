@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.18.1"
+const ServerVersion = "hxoad/2.19.0"
 
 type Server struct {
 	Store  *Store
@@ -77,6 +77,7 @@ type reqCtx struct {
 	base   string
 	secret string
 	agent  string // sub-agent from X-Hxoa-Agent, "" when none
+	sess   string // login session from X-Hxoa-Session, "" before 2.19.0
 	client string // client version from X-Hxoa-Client, "" before 2.18.0
 	obs    *obsCtx
 	ro     bool     // read only, from the login or the token in use
@@ -157,7 +158,7 @@ func (s *Server) AgentHandler() http.Handler {
 				}
 				secret = ht.Secret
 			}
-			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl, agent: agentOf(r), client: r.Header.Get(proto.ClientHeader)}
+			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl, agent: agentOf(r), sess: sessOf(r), client: r.Header.Get(proto.ClientHeader)}
 			root, branch, base, err := ensureWorker(ws, tok)
 			if err != nil {
 				writeErr(w, err)

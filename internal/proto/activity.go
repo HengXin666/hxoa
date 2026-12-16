@@ -11,10 +11,13 @@ import (
 // apart with it.
 const AgentHeader = "X-Hxoa-Agent"
 
+// SessionHeader names the login session behind a request: parallel sessions on one token are told apart by it; clients before 2.19.0 send none.
+const SessionHeader = "X-Hxoa-Session"
+
 // ClientHeader carries the client version; clients before 2.18.0 send none.
 const (
 	ClientHeader  = "X-Hxoa-Client"
-	ClientVersion = "2.18.1"
+	ClientVersion = "2.19.0"
 	PlanSince     = "2.18.0" // first client with hxoa plan and hxoa step
 )
 

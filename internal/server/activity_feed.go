@@ -19,10 +19,49 @@ func agentOf(r *http.Request) string {
 	return ""
 }
 
-// actWhoOf files a request under the same token its events are logged under.
+// sessOf is the login session named by the request; an invalid id counts as none.
+func sessOf(r *http.Request) string {
+	if v := r.Header.Get(proto.SessionHeader); proto.ValidAgent(v) {
+		return v
+	}
+	return ""
+}
+
+// actWhoOf files a request under the same token its events are logged under,
+// in the workspace that token belongs to, so -H requests stay with their project.
 func (s *Server) actWhoOf(c *reqCtx) actWho {
 	b := s.eventBase(c, time.Time{})
-	return actWho{Tok: b.Tok, Label: b.Label, Agent: c.agent, WS: c.ws.Name, Home: c.ws.HomeLib}
+	w := actWho{Tok: b.Tok, Label: b.Label, Agent: c.agent, Sess: c.sess, WS: c.ws.Name, Home: c.ws.HomeLib,
+		Client: c.client, Pstack: string(c.pstack), Branch: c.branch}
+	places(s.Store)[w.Tok].on(&w)
+	return w
+}
+
+// actPlace is the workspace a token belongs to; -H requests point at the home repo instead.
+type actPlace struct {
+	space, root string
+	attach      bool
+}
+
+func (p actPlace) on(w *actWho) { w.Space, w.Root, w.Attach = p.space, p.root, p.attach }
+
+// places maps token ids to their own workspace.
+func places(store *Store) map[string]actPlace {
+	out := map[string]actPlace{}
+	if store == nil {
+		return out
+	}
+	ws, ts := store.Snapshot()
+	byID := map[string]Workspace{}
+	for _, x := range ws {
+		byID[x.ID] = x
+	}
+	for _, t := range ts {
+		if x, ok := byID[t.Workspace]; ok {
+			out[t.ID] = actPlace{x.Name, x.Path, !x.NoAttach}
+		}
+	}
+	return out
 }
 
 // actOp records a successful request other than exec, ckpt and job polls
@@ -139,7 +178,7 @@ func (a *activity) planVersion(k actKey) string {
 func (a *activity) enrich(e Event) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	x := a.m[actKey{e.Tok, e.Agent}]
+	x := a.m[actKey{e.Tok, e.Agent, e.Sess}]
 	if x == nil {
 		return
 	}
@@ -164,7 +203,7 @@ func (a *activity) enrich(e Event) {
 func (a *activity) replay(dir string, store *Store, now time.Time) {
 	y := now.AddDate(0, 0, -1)
 	since := time.Date(y.Year(), y.Month(), y.Day(), 0, 0, 0, 0, now.Location())
-	home := map[string]bool{}
+	home, at := map[string]bool{}, places(store)
 	if store != nil {
 		ws, _ := store.Snapshot()
 		for _, w := range ws {
@@ -178,7 +217,8 @@ func (a *activity) replay(dir string, store *Store, now time.Time) {
 	}
 	seen := map[execID]bool{}
 	for _, e := range ReadEvents(dir, since) {
-		w := actWho{Tok: e.Tok, Label: e.Label, Agent: e.Agent, WS: e.WS, Home: home[e.WS]}
+		w := actWho{Tok: e.Tok, Label: e.Label, Agent: e.Agent, Sess: e.Sess, WS: e.WS, Home: home[e.WS]}
+		at[e.Tok].on(&w)
 		isExec := e.Op == "exec" || e.Op == "run" || (e.Op == "write" && e.Act == "shell")
 		if isExec {
 			id := execID{w.key(), e.TS.Unix(), e.Cmd}

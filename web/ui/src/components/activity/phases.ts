@@ -43,16 +43,3 @@ export function elapsed(d: number): string {
   if (m < 60) return `${m}m`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
-
-/** Sub-agents (`--as`) sit under their token's main lane when it is shown. */
-export function nest(agents: AgentActivity[]): { a: AgentActivity; child: boolean; kids: AgentActivity[] }[] {
-  const out: { a: AgentActivity; child: boolean; kids: AgentActivity[] }[] = [];
-  const mains = new Map(agents.filter((a) => !a.agent).map((a) => [a.tok, a]));
-  for (const a of agents) {
-    if (a.agent && mains.has(a.tok)) continue;
-    const kids = a.agent ? [] : agents.filter((k) => k.agent && k.tok === a.tok);
-    out.push({ a, child: false, kids });
-    for (const k of kids) out.push({ a: k, child: true, kids: [] });
-  }
-  return out;
-}
