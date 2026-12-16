@@ -1,9 +1,23 @@
 // The overview as an aligned tree: workspace and connection header rows with rollups, then one fixed-column row per session.
 import type { CSSProperties } from "react";
-import { ChevronRight, FolderGit2, KeyRound, Library, Link2, MessageSquareWarning, Paperclip, TriangleAlert } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronRight,
+  EyeOff,
+  FolderGit2,
+  KeyRound,
+  Library,
+  Link2,
+  MessageSquareWarning,
+  Paperclip,
+  RotateCcw,
+  TriangleAlert,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AgentActivity } from "@/lib/api";
+import CIChip from "./CIChip";
 import { byState, LinkChip, mainRepo } from "./LinkChips";
+import { connKey, laneKey, spaceKey, whyOf, type Monitor } from "./monitor";
 import { laneHref, saveScroll } from "./model";
 import { agentHue } from "./ops";
 import { elapsed, PHASE, current } from "./phases";
@@ -12,20 +26,54 @@ import { ago, ms } from "./time";
 import { LIVE, PSTACK, sessName, shown, type Conn, type Rollup, type Row, type Space } from "./tree";
 
 /** One template for every row, so the columns line up down the whole tree. */
-export const COLS = "grid grid-cols-[4.75rem_minmax(0,1fr)_7.5rem_minmax(0,13rem)_6.5rem_4rem_4.5rem] items-center gap-x-3";
+export const COLS = "grid grid-cols-[1rem_4.5rem_minmax(0,1fr)_7rem_minmax(0,12rem)_6.5rem_5.5rem_3.5rem_4.5rem_1.5rem] items-center gap-x-3";
+
+/** Hover-only controls stay visible while something is selected or focused. */
+const HOVER = "opacity-0 group-hover:opacity-100 focus-visible:opacity-100";
+
+function Pick({ k, mon, label }: { k: string; mon: Monitor; label: string }) {
+  const on = mon.sel.has(k);
+  return (
+    <input
+      type="checkbox"
+      checked={on}
+      onChange={() => mon.toggle(k)}
+      aria-label={"选中 " + label}
+      className={cn("relative z-10 size-3.5 cursor-pointer accent-primary", !on && mon.sel.size === 0 && HOVER)}
+    />
+  );
+}
+
+function HideBtn({ onClick, label, text }: { onClick: () => void; label: string; text?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={"移除监控: " + label}
+      aria-label={"移除监控 " + label}
+      className={cn("relative z-10 inline-flex items-center gap-1 rounded p-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground", HOVER)}
+    >
+      <EyeOff className="size-3.5" />
+      {text && "移除监控"}
+    </button>
+  );
+}
 
 const GUIDE = "relative before:absolute before:inset-y-0 before:w-px before:bg-border";
 
 function Header() {
   return (
     <div className={cn(COLS, "border-b px-3 pb-1.5 text-[11px] font-medium text-muted-foreground")}>
+      <span />
       <span>状态</span>
       <span>会话 · 当前计划项</span>
       <span>进度</span>
       <span>当前步</span>
       <span>issue / PR</span>
+      <span>CI</span>
       <span>告警</span>
       <span className="text-right">最后活动</span>
+      <span />
     </div>
   );
 }
@@ -40,6 +88,7 @@ function Sum({ s, conns }: { s: Rollup; conns?: number }) {
       {s.wait > 0 && <span className={LIVE.wait.text}>{s.wait} 等你</span>}
       {s.fail > 0 && <span className={LIVE.fail.text}>{s.fail} 阻塞</span>}
       {s.quiet > 0 && <span>{s.quiet} 无信号</span>}
+      {s.done > 0 && <span className={LIVE.done.text}>{s.done} 已完成</span>}
     </span>
   );
 }
@@ -125,7 +174,9 @@ function Alerts({ a }: { a: AgentActivity }) {
   );
 }
 
-function SessionRow({ r, now, need, child, last }: { r: Row; now: number; need: boolean; child?: boolean; last?: boolean }) {
+type RowProps = { r: Row; now: number; need: boolean; mon: Monitor; child?: boolean; last?: boolean; conn?: string };
+
+function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
   const a = r.a;
   const L = LIVE[r.live];
   const steps = (a.steps ?? []).filter(shown);
@@ -137,10 +188,16 @@ function SessionRow({ r, now, need, child, last }: { r: Row; now: number; need: 
   const hue = g ? agentHue(g.key) : 0;
   return (
     <div
-      className={cn(COLS, "group relative h-9 rounded-md px-3 hover:bg-muted/50", r.live === "quiet" && "opacity-65")}
+      className={cn(
+        COLS,
+        "group relative h-9 rounded-md px-3 hover:bg-muted/50",
+        mon.sel.has(laneKey(a)) && "bg-primary/5",
+        (r.live === "quiet" || r.live === "done") && "opacity-70",
+      )}
       style={g ? ({ "--link": `oklch(0.66 0.15 ${hue})` } as CSSProperties) : undefined}
     >
-      <span className={cn("flex items-center gap-1.5 text-xs font-medium", L.text)} title={L.hint}>
+      <Pick k={laneKey(a)} mon={mon} label={sessName(a)} />
+      <span className={cn("flex items-center gap-1.5 text-xs font-medium", L.text)} title={r.live === "done" ? whyOf(a) || L.hint : L.hint}>
         <span className={cn("size-2 shrink-0 rounded-full", L.dot, r.live === "doing" && "motion-safe:animate-pulse")} />
         {L.label}
       </span>
@@ -157,7 +214,18 @@ function SessionRow({ r, now, need, child, last }: { r: Row; now: number; need: 
           title={`${title}\n${a.label}${a.agent ? "/" + a.agent : ""}${a.session ? " · 会话 " + a.session : ""} · 打开详情`}
           className="flex min-w-0 items-center gap-2 after:absolute after:inset-0 after:rounded-md"
         >
-          <span className="shrink-0 rounded bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground">{sessName(a)}</span>
+          <span className="shrink-0 rounded bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground">
+            {conn ? `${conn} · ${sessName(a)}` : sessName(a)}
+          </span>
+          {a.fate?.revived && (
+            <span
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-300"
+              title="移除监控后又有了新动作, 自动回到总览"
+            >
+              <RotateCcw className="size-2.5" />
+              重新活跃
+            </span>
+          )}
           <span className={cn("min-w-0 truncate text-[13px]", !title && "text-muted-foreground")}>{title ?? "没有计划项"}</span>
         </a>
       </span>
@@ -175,20 +243,24 @@ function SessionRow({ r, now, need, child, last }: { r: Row; now: number; need: 
           </span>
         )}
       </span>
+      <CIChip ci={a.ci} />
       <Alerts a={a} />
       <span className="text-right text-[11px] tabular-nums text-muted-foreground" title={a.last}>
         {ago(now - ms(a.last))}
       </span>
+      <HideBtn onClick={() => void mon.hide([laneKey(a)], sessName(a))} label={sessName(a)} />
       {g && <span aria-hidden className="absolute inset-y-1 left-0 w-[3px] rounded-full bg-[var(--link)]" />}
     </div>
   );
 }
 
-function ConnBlock({ c, now, need, fold, toggle }: { c: Conn; now: number; need: boolean; fold: Set<string>; toggle: (k: string) => void }) {
+type Folds = { fold: Set<string>; toggle: (k: string) => void };
+
+function ConnBlock({ c, now, need, fold, toggle, mon }: { c: Conn; now: number; need: boolean; mon: Monitor } & Folds) {
   const open = !fold.has(c.key);
   return (
     <div className={cn(GUIDE, "ml-[0.95rem] pl-3 before:left-0")}>
-      <div className="flex h-8 items-center gap-2 pr-3 text-xs">
+      <div className="group flex h-8 items-center gap-2 pr-3 text-xs">
         <Fold open={open} onClick={() => toggle(c.key)} label={c.label} />
         <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="font-medium">{c.label}</span>
@@ -203,16 +275,67 @@ function ConnBlock({ c, now, need, fold, toggle }: { c: Conn; now: number; need:
           </span>
         )}
         <Sum s={c.sum} />
+        <Ends k={connKey(c.tok)} mon={mon} label={`连接 ${c.label}`} />
       </div>
       {open && (
         <div className="grid">
           {c.rows.map((r) => (
             <div key={r.a.id}>
-              <SessionRow r={r} now={now} need={need} />
+              <SessionRow r={r} now={now} need={need} mon={mon} />
               {r.kids.map((k, i) => (
-                <SessionRow key={k.a.id} r={k} now={now} need={need} child last={i === r.kids.length - 1} />
+                <SessionRow key={k.a.id} r={k} now={now} need={need} mon={mon} child last={i === r.kids.length - 1} />
               ))}
             </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Pick and dismiss for a header row, in a fixed-width slot so the rollup never shifts on hover. */
+function Ends({ k, mon, label }: { k: string; mon: Monitor; label: string }) {
+  return (
+    <span className="flex w-[6.5rem] shrink-0 items-center justify-end gap-1">
+      <HideBtn onClick={() => void mon.hide([k], label)} label={label} text />
+      <Pick k={k} mon={mon} label={label} />
+    </span>
+  );
+}
+
+/** Finished sessions at the bottom of a workspace, folded until opened; the fold set holds the key while open. */
+function DoneBlock({ sp, now, fold, toggle, mon, hideMin }: { sp: Space; now: number; mon: Monitor; hideMin: number } & Folds) {
+  const key = `done:${sp.name}`;
+  const open = fold.has(key);
+  return (
+    <div className="ml-[0.95rem] pl-3">
+      <div className="group flex h-8 items-center gap-2 pr-3 text-xs">
+        <Fold open={open} onClick={() => toggle(key)} label={`${sp.name} 已完成`} />
+        <CheckCircle2 className={cn("size-3.5 shrink-0", LIVE.done.text)} />
+        <span className="font-medium">已完成</span>
+        <span className="tabular-nums text-muted-foreground">{sp.done.length}</span>
+        <span className="text-[11px] text-muted-foreground">
+          · 没有新动作 {hideMin >= 60 ? `${+(hideMin / 60).toFixed(1)} 小时` : `${hideMin} 分钟`}后自动收进 已移除
+        </span>
+        <span className="flex-1" />
+        <button
+          type="button"
+          onClick={() =>
+            void mon.hide(
+              sp.done.map((r) => laneKey(r.a)),
+              `${sp.name} 的 ${sp.done.length} 个已完成会话`,
+            )
+          }
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <EyeOff className="size-3.5" />
+          全部移除
+        </button>
+      </div>
+      {open && (
+        <div className="grid">
+          {sp.done.map((r) => (
+            <SessionRow key={r.a.id} r={r} now={now} need={false} mon={mon} conn={r.a.label} />
           ))}
         </div>
       )}
@@ -226,13 +349,15 @@ export default function ActivityTree({
   need,
   fold,
   toggle,
+  mon,
+  hideMin,
 }: {
   spaces: Space[];
   now: number;
   need: boolean;
-  fold: Set<string>;
-  toggle: (k: string) => void;
-}) {
+  mon: Monitor;
+  hideMin: number;
+} & Folds) {
   return (
     <div className="grid gap-1 rounded-xl border bg-card py-2">
       {/* same offsets as a session row: space padding, then the connection's guide indent */}
@@ -246,7 +371,7 @@ export default function ActivityTree({
         const Icon = sp.home ? Library : FolderGit2;
         return (
           <div key={sp.key} className="px-1.5">
-            <div className="flex h-9 items-center gap-2 rounded-md px-1.5 text-sm hover:bg-muted/40">
+            <div className="group flex h-9 items-center gap-2 rounded-md pr-3 pl-1.5 text-sm hover:bg-muted/40">
               <Fold open={open} onClick={() => toggle(sp.key)} label={sp.name} />
               <Icon className="size-4 shrink-0 text-muted-foreground" />
               <span className="font-semibold">{sp.name}</span>
@@ -257,8 +382,10 @@ export default function ActivityTree({
               )}
               <span className="flex-1" />
               <Sum s={sp.sum} conns={sp.conns.length} />
+              <Ends k={spaceKey(sp.name)} mon={mon} label={`工作区 ${sp.name}`} />
             </div>
-            {open && sp.conns.map((c) => <ConnBlock key={c.key} c={c} now={now} need={need} fold={fold} toggle={toggle} />)}
+            {open && sp.conns.map((c) => <ConnBlock key={c.key} c={c} now={now} need={need} fold={fold} toggle={toggle} mon={mon} />)}
+            {open && sp.done.length > 0 && <DoneBlock sp={sp} now={now} fold={fold} toggle={toggle} mon={mon} hideMin={hideMin} />}
           </div>
         );
       })}

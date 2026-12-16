@@ -196,12 +196,14 @@ type ghLinks struct {
 	slugs map[string]ghSlug
 	infos map[string]ghInfo
 	busy  map[string]bool
+	cis   map[string]ciEntry
+	noGh  bool // gh is not installed, so CI is inferred
 	sem   chan struct{}
 	run   func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 }
 
 func newGhLinks() *ghLinks {
-	return &ghLinks{slugs: map[string]ghSlug{}, infos: map[string]ghInfo{}, busy: map[string]bool{}, sem: make(chan struct{}, 2), run: runCmd}
+	return &ghLinks{slugs: map[string]ghSlug{}, infos: map[string]ghInfo{}, busy: map[string]bool{}, cis: map[string]ciEntry{}, sem: make(chan struct{}, 2), run: runCmd}
 }
 
 func runCmd(ctx context.Context, dir, name string, args ...string) ([]byte, error) {

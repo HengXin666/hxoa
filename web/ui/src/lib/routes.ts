@@ -47,10 +47,11 @@ const ROUTES: { [K in Kind]: Route<K> } = {
             agent: agent || undefined,
             step: agent && Number(q.get("step")) >= 0 && q.has("step") ? Number(q.get("step")) - 1 : undefined,
             need: q.get("need") === "1" || undefined,
+            removed: (!agent && q.get("removed") === "1") || undefined,
           },
     format: (v) => ({
       rest: v.agent ? [v.agent] : [],
-      q: { step: !!v.agent && v.step !== undefined && String(Math.max(v.step, -1) + 1), need: !!v.need && "1" },
+      q: { step: !!v.agent && v.step !== undefined && String(Math.max(v.step, -1) + 1), need: !!v.need && "1", removed: !v.agent && !!v.removed && "1" },
     }),
   },
   prompts: {

@@ -23,19 +23,24 @@ export function useActivity(onLogin?: () => void) {
   // server time minus local time, so `serverNow()` matches the times in the payload
   const skew = React.useRef(0);
   const last = React.useRef("");
+  const poke = React.useRef<() => void>(() => {});
 
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let alive = true;
+    // one request at a time; a poke during one asks for another right after it
+    let busy = false;
+    let again = false;
     const tick = async () => {
       timer = undefined;
       if (document.hidden) return;
+      busy = true;
       try {
         const a = await fetchActivity();
         if (!alive) return;
         skew.current = Date.parse(a.now) - Date.now();
         // an unchanged reply keeps the old object, so nothing re-renders
-        const key = JSON.stringify(a.agents);
+        const key = JSON.stringify([a.agents, a.monitor]);
         if (key !== last.current) {
           last.current = key;
           setData(a);
@@ -45,11 +50,22 @@ export function useActivity(onLogin?: () => void) {
         if (!alive) return;
         if (e instanceof ApiError && e.code === "login") onLogin?.();
         else setError((e as Error).message);
+      } finally {
+        busy = false;
       }
-      if (alive && !document.hidden) timer = setTimeout(tick, POLL);
+      if (alive && !document.hidden) timer = setTimeout(tick, again ? 0 : POLL);
+      again = false;
     };
     const onVis = () => {
-      if (!document.hidden && !timer) tick();
+      if (!document.hidden && !timer && !busy) tick();
+    };
+    poke.current = () => {
+      if (busy) {
+        again = true;
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      tick();
     };
     tick();
     document.addEventListener("visibilitychange", onVis);
@@ -60,7 +76,8 @@ export function useActivity(onLogin?: () => void) {
     };
   }, [onLogin]);
 
-  return { data, error, skew };
+  const refresh = React.useCallback(() => poke.current(), []);
+  return { data, error, skew, refresh };
 }
 
 /** Times on the page step by the minute, so a 20s tick keeps them within a third of one. */

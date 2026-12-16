@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import type { Plugin } from "vite";
 import { activityFixture } from "./activity-fixture";
+import { applyMonitor, monitorRoute } from "./activity-monitor";
 
 const PROBE = 5000;
 
@@ -14,7 +15,7 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
     "/api/auth": () => ({ mode: "none", logged_in: true, user: "dev", username: "dev", has_account: false, seeded: false }),
     "/api/ops": () => ({ ops: [] }),
     "/api/update": () => ({ update: null }),
-    "/api/activity": () => (mode === "empty" ? { now: new Date().toISOString(), agents: [] } : activityFixture(t0, Date.now())),
+    "/api/activity": () => (mode === "empty" ? { now: new Date().toISOString(), agents: [] } : applyMonitor(activityFixture(t0, Date.now()))),
     "/api/state": () => {
       // a new probe every PROBE ms, failing in "down" mode, so the disconnect alert can be exercised
       const at = new Date(Math.floor(Date.now() / PROBE) * PROBE).toISOString();
@@ -78,6 +79,16 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
         if ((req.url ?? "").startsWith("/api/activity/diagram?")) {
           res.setHeader("Content-Type", "image/svg+xml");
           return res.end(readFileSync(new URL("./plan-diagram.svg", import.meta.url)));
+        }
+        const mon = (req.url ?? "").match(/^\/api\/activity\/(hide|restore|clear-done|settings)$/);
+        if (mon && (req.method === "POST" || req.method === "PUT")) {
+          let raw = "";
+          req.on("data", (c) => (raw += c));
+          req.on("end", () => {
+            res.setHeader("Content-Type", "application/json");
+            res.end(json(monitorRoute(mon[1], raw ? JSON.parse(raw) : {}, () => applyMonitor(activityFixture(t0, Date.now())))));
+          });
+          return;
         }
         const route = routes[(req.url ?? "").split("?")[0]];
         if (!route) return next();
