@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 func stepLine(x AgentActivity) string {
@@ -38,7 +41,7 @@ func TestStepsFromCheckpoints(t *testing.T) {
 	a.op(w, at(9), "write", "replace", "internal/server/a.go", "internal/server/a.go")
 	run(10, "nice -n 19 ionice -c3 go test ./...", execOK)
 	run(11, "ls", execOK)
-	closed := a.ckpt(w, at(12), Ckpt{Phase: "impl", Decision: "a and b written"}, nil)
+	closed, _ := a.ckpt(w, at(12), Ckpt{Phase: "impl", Decision: "a and b written"}, nil)
 	run(13, "go vet ./...", execOK)
 
 	x := findAgent(t, a.snapshot(at(14)), "t1:")
@@ -151,5 +154,91 @@ func TestShortCmd(t *testing.T) {
 		if got := shortCmd(in); got != want {
 			t.Errorf("%q: got %q want %q", in, got, want)
 		}
+	}
+}
+
+func planCkpt(items ...proto.PlanItem) Ckpt {
+	return Ckpt{Phase: "plan", Decision: "plan", Plan: &proto.PlanSpec{Issue: "#7", Arch: "x", Items: items}}
+}
+
+func pi(id string, files ...string) proto.PlanItem {
+	return proto.PlanItem{ID: id, Title: "T" + id, How: "h", Files: files, Check: "c"}
+}
+
+// Revisions keep a version history with what changed, and items keep their
+// progress across them; an insert is not a move; a no-change revision
+// answers the pending input.
+func TestPlanRevisions(t *testing.T) {
+	var a activity
+	w := actWho{Tok: "t1"}
+	a.ckpt(w, t0, planCkpt(pi("a", "srv/"), pi("b"), pi("c")), nil)
+	a.ckpt(w, t0.Add(time.Minute), Ckpt{Phase: "step", Decision: "go", Item: "a", Status: "start"}, nil)
+	a.ckpt(w, t0.Add(2*time.Minute), Ckpt{Phase: "input", Decision: "去掉 c, 加 d"}, nil)
+	if g := a.gate(w.key()); g.pending == "" || !g.active || g.finished {
+		t.Fatalf("gate after input: %+v", g)
+	}
+	c := planCkpt(pi("a", "srv/", "ui/"), pi("d"), pi("b"))
+	c.Input, c.Reason = "去掉 c, 加 d", "用户改需求"
+	a.ckpt(w, t0.Add(3*time.Minute), c, nil)
+	nc := Ckpt{Phase: "plan", Decision: "不变", NoChange: true, Input: "好的", Reason: "只是确认"}
+	a.ckpt(w, t0.Add(4*time.Minute), nc, nil)
+
+	x := findAgent(t, a.snapshot(t0.Add(5*time.Minute)), "t1:")
+	if x.Spec == nil || x.Spec.V != 3 || x.Spec.Pending != "" || len(x.Spec.Revs) != 3 {
+		t.Fatalf("spec: %+v", x.Spec)
+	}
+	r := x.Spec.Revs[1]
+	if strings.Join(r.Added, ",") != "d" || strings.Join(r.Dropped, ",") != "c" || strings.Join(r.Changed, ",") != "a: files" || r.Moved || r.Input != "去掉 c, 加 d" {
+		t.Fatalf("v2: %+v", r)
+	}
+	if !x.Spec.Revs[2].NoChange {
+		t.Fatalf("v3: %+v", x.Spec.Revs[2])
+	}
+	if got := stepLine(x); got != "c:Ta p:Td p:Tb d:Tc" {
+		t.Fatalf("steps %s", got)
+	}
+	if s := x.Steps[1]; s.V != 2 || x.Steps[0].CV != 2 || x.Steps[3].Note != "用户改需求" {
+		t.Fatalf("versions: %+v %+v", x.Steps[1], x.Steps[3])
+	}
+	if x.Plan == nil || len(x.Plan.Steps) != 3 {
+		t.Fatalf("legacy plan: %+v", x.Plan)
+	}
+}
+
+// Ops count toward the started item; writes outside its planned files,
+// activity with no item started and a slow item are flagged.
+func TestPlanItemStats(t *testing.T) {
+	var a activity
+	w := actWho{Tok: "t1"}
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	a.ckpt(w, at(0), planCkpt(pi("a", "srv/"), pi("b", "ui/"), pi("c")), nil)
+	a.op(w, at(1), "write", "write", "notes.md", "notes.md") // before any item
+	a.ckpt(w, at(2), Ckpt{Phase: "step", Decision: "start", Item: "a", Status: "start"}, nil)
+	a.op(w, at(3), "write", "write", "srv/x.go", "srv/x.go")
+	a.op(w, at(4), "write", "write", "docs/y.md", "docs/y.md")
+	id := a.execStart(w, at(5), "go test ./...", "", false)
+	a.execEnd(w.key(), id, at(6), time.Minute, execFailed)
+	st, _ := a.ckpt(w, at(7), Ckpt{Phase: "step", Decision: "srv 写完", Item: "a", Status: "done"}, nil)
+	if st == nil || st.N["write"] != 2 || st.N["test_fail"] != 1 {
+		t.Fatalf("done stats: %+v", st)
+	}
+	a.ckpt(w, at(8), Ckpt{Phase: "step", Decision: "start", Item: "b", Status: "start"}, nil)
+	a.ckpt(w, at(10), Ckpt{Phase: "step", Decision: "ui", Item: "b", Status: "done"}, nil)
+	a.ckpt(w, at(11), Ckpt{Phase: "step", Decision: "start", Item: "c", Status: "start"}, nil)
+	a.op(w, at(12), "write", "write", "c.go", "c.go")
+
+	x := findAgent(t, a.snapshot(at(60)), "t1:")
+	sa := x.Steps[0]
+	if sa.State != stepDone || strings.Join(sa.Off, ",") != "docs/y.md" || !slices.Contains(sa.Drift, "off_files") || sa.Note != "srv 写完" {
+		t.Fatalf("item a: %+v", sa)
+	}
+	if sc := x.Steps[2]; sc.State != stepCurrent || !slices.Contains(sc.Drift, "slow") {
+		t.Fatalf("item c: %+v", sc)
+	}
+	if l := x.Steps[3]; l.Src != "loose" || l.Stats.N["write"] != 1 {
+		t.Fatalf("loose: %+v", l)
+	}
+	if _, err := a.ckpt(w, at(61), Ckpt{Phase: "step", Decision: "x", Item: "nope", Status: "done"}, nil); err == nil {
+		t.Fatal("unknown item accepted")
 	}
 }

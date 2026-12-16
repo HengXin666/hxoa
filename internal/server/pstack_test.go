@@ -3,11 +3,14 @@ package server
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 // Tests run git in temp repos; a GIT_DIR left by a git hook or rebase --exec
@@ -85,11 +88,24 @@ func TestPstackLevelFromHome(t *testing.T) {
 
 func agentCall(t *testing.T, s *Server, tok *Token, path, body string) (int, string, []string) {
 	t.Helper()
+	return agentCallAs(t, s, tok, proto.ClientVersion, path, body)
+}
+
+// agentCallAs sends the request as the given client version; "" is a client before 2.18.0.
+func agentCallAs(t *testing.T, s *Server, tok *Token, client, path, body string) (int, string, []string) {
+	t.Helper()
 	method := "POST"
 	if body == "" {
 		method = "GET"
 	}
-	w, _ := adminDo(s, method, path, tok.Secret, body)
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = "203.0.113.9:1234"
+	r.Header.Set("Authorization", "Bearer "+tok.Secret)
+	if client != "" {
+		r.Header.Set(proto.ClientHeader, client)
+	}
+	w := httptest.NewRecorder()
+	s.AgentHandler().ServeHTTP(w, r)
 	var notes []string
 	if h := w.Header().Get("X-Hxoa-Notice"); h != "" {
 		raw, _ := base64.StdEncoding.DecodeString(h)
@@ -124,8 +140,33 @@ func TestPstackEnforce(t *testing.T) {
 			t.Fatalf("ckpt: %d %s", code, body)
 		}
 	}
+	old := `{"path":"old.txt","content":"x","if_match":"new"}`
+	if code, body, _ := agentCallAs(t, s, tok, "2.17.1", "/v1/write", old); code != 200 {
+		t.Fatalf("a client before plan must only be warned: %d %s", code, body)
+	}
+	if code, body, _ := agentCall(t, s, tok, "/v1/write", write); code != 403 || !strings.Contains(body, "hxoa plan") {
+		t.Fatalf("write after mode, before a plan: %d %s", code, body)
+	}
+	plan := `{"phase":"plan","decision":"计划 1 项","plan":{"issue":"#1","arch":"one file","items":[{"id":"a","title":"A","how":"write it","files":["a.txt"],"check":"cat a.txt"}]}}`
+	if code, body, _ := agentCall(t, s, tok, "/v1/ckpt", plan); code != 200 {
+		t.Fatalf("plan: %d %s", code, body)
+	}
+	if code, body, _ := agentCall(t, s, tok, "/v1/write", write); code != 403 || !strings.Contains(body, "hxoa step") {
+		t.Fatalf("write with no item started: %d %s", code, body)
+	}
+	if code, body, _ := agentCall(t, s, tok, "/v1/ckpt", `{"phase":"step","decision":"start","item":"zz","status":"start"}`); code != 400 {
+		t.Fatalf("unknown item accepted: %d %s", code, body)
+	}
+	agentCall(t, s, tok, "/v1/ckpt", `{"phase":"step","decision":"start","item":"a","status":"start"}`)
 	if code, body, _ := agentCall(t, s, tok, "/v1/write", write); code != 200 {
-		t.Fatalf("write after mode: %d %s", code, body)
+		t.Fatalf("write in an item: %d %s", code, body)
+	}
+	agentCall(t, s, tok, "/v1/ckpt", `{"phase":"input","decision":"也要支持 b"}`)
+	if code, body, _ := agentCall(t, s, tok, "/v1/write", write); code != 403 || !strings.Contains(body, "也要支持 b") {
+		t.Fatalf("write with an unrevised input: %d %s", code, body)
+	}
+	if code, body, _ := agentCall(t, s, tok, "/v1/ckpt", `{"phase":"plan","decision":"不变","nochange":true,"input":"也要支持 b","reason":"a 已覆盖"}`); code != 200 {
+		t.Fatalf("nochange: %d %s", code, body)
 	}
 	for _, cmd := range []string{"git push origin main", "git push -u origin HEAD:refs/heads/main", "git push", "cd . && git push --force origin +x:master", "git checkout -q main && git push", "git switch main; git push origin HEAD"} {
 		if code, body, _ := agentCall(t, s, tok, "/v1/exec", execBody(cmd)); code != 403 || !strings.Contains(body, "gh pr create") {

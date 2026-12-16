@@ -153,6 +153,7 @@ func edgeBlocked(resp *http.Response, raw []byte) error {
 func setAuth(req *http.Request, c *config) {
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("User-Agent", "hxoa/2")
+	req.Header.Set(proto.ClientHeader, proto.ClientVersion)
 	if homeMode {
 		req.Header.Set(proto.HomeHeader, "1")
 	}
@@ -350,7 +351,7 @@ func run(args []string) error {
 		fmt.Print(guide)
 		return nil
 	case "version":
-		fmt.Println("hxoa 2.17.1 (proto", proto.Version, ")")
+		fmt.Println("hxoa", proto.ClientVersion, "(proto", proto.Version, ")")
 		return nil
 	case "login":
 		f := parse(rest, "base")
@@ -415,6 +416,10 @@ func run(args []string) error {
 		return cmdMerge(c)
 	case "ckpt":
 		return cmdCkpt(c, rest)
+	case "plan":
+		return cmdPlan(c, rest)
+	case "step":
+		return cmdStep(c, rest)
 	case "gh":
 		return cmdGH(c, rest)
 	}
