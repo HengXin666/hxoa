@@ -91,4 +91,21 @@ export function useSeen() {
   return { seen, mark };
 }
 
-export const laneHref = (id: string) => hrefOf({ kind: "activity", agent: id, open: [] });
+export const laneHref = (id: string, step?: number) => hrefOf({ kind: "activity", agent: id, step });
+
+const SCROLL = "hxoa.activity.scroll";
+const scroller = () => document.querySelector("main");
+
+/** Remembers how far the overview was scrolled before a lane's page opens. */
+export const saveScroll = () => sessionStorage.setItem(SCROLL, String(scroller()?.scrollTop ?? 0));
+
+/** Puts the overview back where it was once its lanes have rendered; a detail page starts at the top. */
+export function useScroll(page: "overview" | "detail", ready: boolean) {
+  const done = React.useRef(false);
+  React.useLayoutEffect(() => {
+    if (!ready || done.current) return;
+    done.current = true;
+    const el = scroller();
+    if (el) el.scrollTop = page === "overview" ? Number(sessionStorage.getItem(SCROLL)) || 0 : 0;
+  }, [page, ready]);
+}

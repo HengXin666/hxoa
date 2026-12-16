@@ -1,5 +1,6 @@
-// Dev-only GET /api/activity fixture: 5 agents in 2 workspaces covering every state; kept outside src/.
+// Dev-only GET /api/activity fixture: 9 agents in 2 workspaces covering every state; kept outside src/.
 import type { Activity, ActPhase, AgentActivity } from "../src/lib/api";
+import { DIAGRAM, mainPlan, pendingSpec } from "./activity-plan";
 import { fixtureSteps } from "./activity-steps";
 
 type Rec = AgentActivity["recent"][number];
@@ -350,7 +351,59 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     ]),
   });
 
+  // two more quiet-ish lanes so the overview shows a realistic spread
+  const small = (
+    id: string,
+    agent: string,
+    tok: string,
+    ws: string,
+    home: boolean,
+    state: AgentActivity["state"],
+    last: number,
+    ph: Parameters<typeof phases>[0],
+  ) =>
+    lane({
+      id,
+      ws,
+      home,
+      tok,
+      label: tok === "t5" ? "codex" : "hark",
+      agent,
+      state,
+      ops: 40,
+      writes: 4,
+      files: [],
+      repos: [],
+      started: iso(now, ph[0][1]),
+      last: iso(now, last),
+      recent: [],
+      spark: Array.from({ length: 30 }, (_, i) => (i > 20 ? 1 : 0)),
+      phases: phases(ph),
+    });
+  small("t5:", "", "t5", "HX-Home", true, "working", 0.5, [
+    ["read", 34, 26, "wiki/hxoa/observe/activity-phases.md"],
+    ["code", 26, 0, "wiki/hxoa/observe/todo-plan.md"],
+  ]);
+  small("t2:ci", "ci", "t2", "hxoa", false, "idle", 6, [
+    ["verify", 21, 9, "go test ./...", 1],
+    ["rework", 9, 6, "internal/server/pstack_gate.go"],
+  ]);
+
   for (const a of agents) a.steps = fixtureSteps(now, a);
+  const main = agents.find((a) => a.id === "t1:")!;
+  Object.assign(main, mainPlan(now));
+  main.links.unshift({
+    repo: "HengXin666/hxoa",
+    num: 45,
+    kind: "issue",
+    title: "v2.18.0 计划随用户输入修订, 详情页对照计划和实际",
+    state: "open",
+    url: "https://github.com/HengXin666/hxoa/issues/45",
+    at: iso(now, 112),
+    diagram: DIAGRAM,
+  });
+  const api = agents.find((a) => a.id === "t1:go-api")!;
+  api.spec = pendingSpec(now, api);
 
   const rank = { working: 0, idle: 1, quiet: 2 };
   agents.sort((a, b) => rank[a.state] - rank[b.state] || Date.parse(b.last) - Date.parse(a.last));

@@ -63,7 +63,12 @@ type gateCtx struct {
 	task    pstackTask
 	scripts []script
 	execDir string
+	lane    laneGate
+	oldCli  bool // client predates hxoa plan: plan rules only warn
 }
+
+// planRules gate hard only for clients that can run hxoa plan and hxoa step.
+var planRules = map[string]bool{"plan": true, "revise": true, "item": true}
 
 func newGateCtx(c *reqCtx, g gateReq, now time.Time) *gateCtx {
 	x := &gateCtx{req: g, step: taskStep{at: now}}
@@ -119,6 +124,33 @@ var gateRules = []gateRule{
 	{"push_main", "直推主分支", rulePushMain},
 	{"pr_issue", "PR 没引用 issue", rulePRIssue},
 	{"issue_diagram", "issue 没有 SVG 图", ruleIssueDiagram},
+	{"plan", "没有结构化计划就写", rulePlan},
+	{"revise", "用户新输入后没修订计划", ruleRevise},
+	{"item", "没有进行中的计划项就写", ruleItem},
+}
+
+// planned: the rules on the structured plan apply to writes of a task with a mode other than skip.
+func planned(x *gateCtx) bool { return x.step.write && x.task.mode && x.lane.mode != "skip" }
+
+func rulePlan(x *gateCtx) string {
+	if !planned(x) || x.lane.plan && !x.lane.finished {
+		return ""
+	}
+	return "这个任务还没有结构化计划 (或上一份已全部完成)。开好 issue 后先 hxoa plan -f plan.txt 声明: issue, arch 和每项 id | title | how | files | check, 格式见 hxoa guide (要 hxoa 2.18 以上, 旧客户端先升级)。"
+}
+
+func ruleRevise(x *gateCtx) string {
+	if !planned(x) || x.lane.pending == "" {
+		return ""
+	}
+	return "收到了新的用户输入 (" + clip(x.lane.pending, 60) + ") 还没修订计划。先 hxoa plan -f plan.txt --input \"<这条输入>\" --reason \"<为什么这样改>\", 不用改就 hxoa plan --nochange \"<为什么>\" --input \"<这条输入>\"。"
+}
+
+func ruleItem(x *gateCtx) string {
+	if !planned(x) || !x.lane.plan || x.lane.finished || x.lane.active {
+		return ""
+	}
+	return "现在没有进行中的计划项。先 hxoa step <id> start, 做完 hxoa step <id> done \"<实际做了什么>\"。"
 }
 
 func ruleMode(x *gateCtx) string {
@@ -190,16 +222,22 @@ func (s *Server) pstackGate(c *reqCtx, key string, lvl PstackLevel, x *gateCtx) 
 		return nil
 	}
 	x.task = s.tasks.get(key, x.step)
+	x.lane = s.activity.gate(s.actWhoOf(c).key())
+	x.oldCli = !proto.AtLeast(c.client, proto.PlanSince)
 	for _, r := range gateRules {
 		msg := r.msg(x)
 		if msg == "" {
 			continue
 		}
 		s.pstackEvent(c, r.id, lvl, x.req)
-		if lvl == PstackEnforce {
+		soft := planRules[r.id] && x.oldCli
+		if soft {
+			msg += " (客户端旧于 " + proto.PlanSince + ", 现在只提示; 升级 hxoa 后这条会拦写入)"
+		}
+		if lvl == PstackEnforce && !soft {
 			return errf(proto.CodeDenied, "pstack 强制, 这次请求没有执行: "+msg)
 		}
-		if r.id != "mode" || !x.task.warned {
+		if r.id != "mode" && s.tasks.hintOnce(key, r.id, msg) || r.id == "mode" && !x.task.warned {
 			s.collab.push(key, "pstack 提示: "+msg)
 		}
 		if r.id == "mode" {

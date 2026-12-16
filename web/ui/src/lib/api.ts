@@ -322,17 +322,48 @@ export type AgentActivity = {
   reworks: number;
   /** its todo: done steps, the current one, then pending items */
   steps: ActStep[];
+  /** its structured plan with the revision history; absent until declared with hxoa plan */
+  spec?: ActSpec;
 };
+
+export type PlanItem = { id: string; title: string; how: string; files?: string[]; check: string };
+
+/** One plan version: the user input it answers, why, and what changed against the version before. */
+export type PlanRev = {
+  v: number;
+  at: string;
+  input?: string;
+  reason?: string;
+  nochange?: boolean;
+  added?: string[];
+  dropped?: string[];
+  changed?: string[];
+  moved?: boolean;
+};
+
+/** pending: a user input no revision answered yet */
+export type ActSpec = { issue: string; arch: string; v: number; revs: PlanRev[]; pending?: string };
+
+/** slow: far slower than the lane's other items; off_files: wrote outside the planned files; unplanned: activity under no item */
+export type Drift = "slow" | "off_files" | "unplanned";
 
 /** n counts by kind (cmd, read, write, test, test_fail, build, build_fail, commit, rework, or any later kind); top is the most frequent items of a kind */
 export type StepStats = { n: Record<string, number>; top?: Record<string, { v: string; n: number; fail?: number }[]> };
 
-/** src: ckpt (closed by a checkpoint), plan (a planned item), phase (no checkpoint yet, a derived phase) */
+/** src: ckpt (closed by a checkpoint), plan (a planned item), phase (no checkpoint yet, a derived phase), loose (activity under no plan item) */
 export type ActStep = {
+  /** structured plan item id, with the item as planned and the versions that added and last changed it */
+  id?: string;
+  plan?: PlanItem;
+  v?: number;
+  cv?: number;
+  drift?: Drift[];
+  /** written files outside the planned ones */
+  off?: string[];
   title?: string;
   note?: string;
-  state: "done" | "current" | "pending";
-  src: "ckpt" | "plan" | "phase";
+  state: "done" | "current" | "pending" | "blocked" | "dropped";
+  src: "ckpt" | "plan" | "phase" | "loose";
   phase?: PhaseKind;
   start?: string;
   end?: string;
@@ -345,7 +376,17 @@ export type PhaseKind = "read" | "code" | "verify" | "review" | "rework" | "ship
 /** hint: a checkpoint named the phase; otherwise it was worked out from reads, writes and commands */
 export type ActPhase = { phase: PhaseKind; start: string; end: string; n: number; fail?: number; detail?: string; hint?: boolean };
 
-export type ActLink = { repo: string; num: number; kind?: "issue" | "pr"; title?: string; state?: "open" | "closed" | "merged"; url: string; at: string };
+/** diagram: the GitHub attachment URL of the first SVG in an issue body */
+export type ActLink = {
+  repo: string;
+  num: number;
+  kind?: "issue" | "pr";
+  title?: string;
+  state?: "open" | "closed" | "merged";
+  url: string;
+  at: string;
+  diagram?: string;
+};
 
 export type AttnKind = "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled";
 export type Attn = { kind: AttnKind; at: string; text: string };

@@ -69,9 +69,21 @@ GitHub 附件 (issue / PR 里的图片和文件)
 检查点 (用户在面板上看你读了哪些 AGENTS.md / rules / skill, 是否按步骤做)
   hxoa ckpt <阶段> <决定> [--why 原因] [--evidence <sha|file:line|命令>] [--result 结果]
       按 skill 或任务的步骤, 每完成一步记一条, 如 hxoa ckpt verify "go test 通过" --evidence "go test ./..."
-  hxoa ckpt plan "步骤一; 步骤二; 步骤三"   可选: 开工先报计划 (按 ; 或 ； 分步, 最多 20 步), 新计划覆盖旧的; 面板 Todo 用它, 不写时用 mode 的 playbook 步骤
-  任意 ckpt 加 --step N                  表示计划第 N 步完成, 面板显示进度
   面板的阶段 (编码, 验证, PR/CI ...) 从你的操作自动推出, 不用为它报; 只有等用户或在审查时可以顺手一条: hxoa ckpt blocked "等用户确认" / hxoa ckpt review "盲审第 2 轮"
+
+计划 (pstack 强制时必做; 面板详情页按它对照计划和实际)
+  1. ckpt mode 和开 issue 之后, 第一次写之前: hxoa plan -f plan.txt   (-f - 读 stdin; 也收 JSON)
+       issue: #N
+       arch: 怎么搭, 几行
+       id | 标题 | 怎么做 (1-2 行) | 要动的文件或目录, 逗号分隔 | 怎么算做完
+  2. 每收到一条用户消息, 先改计划再干活:
+       hxoa plan -f plan.txt --input "<这条消息一句话>" --reason "<为什么这样改>"   (增删改项, 换顺序都靠改文件)
+       hxoa plan --nochange "<为什么不用改>" --input "<这条消息一句话>"
+     集成能拿到用户消息时可自动记一条待修订: hxoa plan input "<消息>" (Claude Code 的 UserPromptSubmit hook 用 hxoa plan input --hook)
+  3. 每项开始和结束各一行: hxoa step <id> start / hxoa step <id> done "<实际做了什么>" / hxoa step <id> blocked "<卡在哪>"
+     读写, 命令, 测试和用时自动记到进行中的那一项; 强制时没有计划, 有没修订的用户消息, 或没有进行中的项, 写入会被拒
+  兼容: 这三条只对 hxoa 2.18.0 以上的客户端拦写入; 旧客户端在强制下也只收到提示, 升级后才拦 (hxoa version 看版本)
+  旧的 hxoa ckpt plan "a; b" 和 --step N 还能用, 但不算结构化计划
 
 规则
   1. 改文件前先读; 冲突 (退出码 3) 就重新读, 在新内容上重做修改, 不要 --force.

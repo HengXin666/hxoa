@@ -187,6 +187,15 @@ type CkptReq struct {
 	Steps []string `json:"steps,omitempty"`
 	// Step N (1 based) marks step N of the current plan done.
 	Step int `json:"step,omitempty"`
+	// Phase plan with Plan declares or revises the structured plan; NoChange
+	// records that a user input left it as it was. Input is that input.
+	Plan     *PlanSpec `json:"plan,omitempty"`
+	Input    string    `json:"input,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
+	NoChange bool      `json:"nochange,omitempty"`
+	// Phase step: Item moves to Status (start, done, blocked); Decision is what was done.
+	Item   string `json:"item,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 type ExecReply struct {

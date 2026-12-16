@@ -1,4 +1,4 @@
-// One agent's page: its step flow, open reasons, its issues and pull requests, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
+// One agent's page: its plan (issue diagram, versions, plan against actual) or its step flow when it declared none, open reasons, its issues and pull requests, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
 import * as React from "react";
 import type { CSSProperties } from "react";
 import { ArrowLeft, FolderGit2, KeyRound } from "lucide-react";
@@ -8,17 +8,18 @@ import { Card } from "@hx/ui/ui/card";
 import { Empty, EmptyDescription, EmptyTitle } from "@hx/ui/ui/empty";
 import type { AgentActivity } from "@/lib/api";
 import { hrefOf } from "@/lib/routes";
-import { LaneTitle, LastErr, NewSince } from "./AgentCard";
+import { LaneTitle, LastErr, NewSince } from "./LaneHead";
 import AttentionList, { attentionRows } from "./AttentionList";
 import CkptLine from "./CkptLine";
 import FileChips from "./FileChips";
 import LinkChips from "./LinkChips";
 import NowDoing from "./NowDoing";
 import { StatusBadge } from "./StatusDot";
+import { Arch, NoPlan, Pending, PlanSteps, Versions } from "./PlanView";
 import StepFlow from "./StepFlow";
 import { defaultStep } from "./steps";
 import Timeline from "./Timeline";
-import { status, type Seen } from "./model";
+import { status, useScroll, type Seen } from "./model";
 import { agentHue } from "./ops";
 import { hm } from "./time";
 
@@ -51,6 +52,7 @@ export default function AgentDetail({
   onStep: (i: number) => void;
 }) {
   const a = agents.find((x) => x.id === id);
+  useScroll("detail", true);
   // what was seen before this visit, so the marks stay while the page is open
   const [before] = React.useState(() => seen[id]);
   const latest = React.useRef(a);
@@ -64,7 +66,7 @@ export default function AgentDetail({
 
   const back = (
     <Button variant="ghost" size="sm" asChild className="-ml-2 w-fit text-muted-foreground">
-      <a href={hrefOf({ kind: "activity", open: [] })}>
+      <a href={hrefOf({ kind: "activity" })}>
         <ArrowLeft />
         实时活动
       </a>
@@ -109,9 +111,29 @@ export default function AgentDetail({
 
       <AttentionList rows={attentionRows([a], { [a.id]: before } as Record<string, Seen>)} now={now} />
 
-      <Section>
-        <StepFlow a={a} now={now} step={step ?? defaultStep(a)} onStep={onStep} />
-      </Section>
+      {a.spec ? (
+        <>
+          <Pending spec={a.spec} />
+          <Section>
+            <Arch spec={a.spec} links={a.links} />
+          </Section>
+          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,17rem)_minmax(0,1fr)]">
+            <Section title={`计划版本 · ${a.spec.revs.length} 次`}>
+              <Versions spec={a.spec} />
+            </Section>
+            <Section title="计划 vs 实际">
+              <PlanSteps a={a} now={now} step={step ?? defaultStep(a)} onStep={onStep} />
+            </Section>
+          </div>
+        </>
+      ) : (
+        <>
+          <NoPlan />
+          <Section>
+            <StepFlow a={a} now={now} step={step !== undefined && step >= 0 ? step : defaultStep(a)} onStep={onStep} />
+          </Section>
+        </>
+      )}
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 grid-cols-1 gap-4">

@@ -278,21 +278,27 @@ func (s *Server) gateEvent(c *reqCtx, st *CheckState) {
 }
 
 // ckptEvent records an agent checkpoint in the event log and the activity registry.
-func (s *Server) ckptEvent(c *reqCtx, req *proto.CkptReq) time.Time {
+func (s *Server) ckptEvent(c *reqCtx, req *proto.CkptReq) (time.Time, error) {
 	now := time.Now()
-	ck := ckptFrom(req)
+	ck, err := ckptFrom(req)
+	if err != nil {
+		return now, errf(proto.CodeBadRequest, err.Error())
+	}
 	if modePhases[ck.Phase] {
 		ck.Steps = playbookSteps(s.homeOf(c.ws), ck.Decision)
 	}
-	stats := s.activity.ckpt(s.actWhoOf(c), now, ck, nil)
+	stats, err := s.activity.ckpt(s.actWhoOf(c), now, ck, nil)
+	if err != nil {
+		return now, errf(proto.CodeBadRequest, err.Error())
+	}
 	if s.Events == nil {
-		return now
+		return now, nil
 	}
 	e := s.eventBase(c, now)
 	e.Op = "ckpt"
 	e.Ckpt, e.Stats = &ck, stats
 	s.Events.Add(func() []Event { return []Event{e} })
-	return now
+	return now, nil
 }
 
 // conflictEvent records a write refused because the file changed since the

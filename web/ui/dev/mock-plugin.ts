@@ -1,4 +1,5 @@
 // Dev-only vite plugin: HXOA_MOCK=1|empty|down answers the panel's API from fixtures instead of hxoad.
+import { readFileSync } from "node:fs";
 import type { Plugin } from "vite";
 import { activityFixture } from "./activity-fixture";
 
@@ -62,6 +63,10 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
     apply: "serve",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
+        if ((req.url ?? "").startsWith("/api/activity/diagram?")) {
+          res.setHeader("Content-Type", "image/svg+xml");
+          return res.end(readFileSync(new URL("./plan-diagram.svg", import.meta.url)));
+        }
         const route = routes[(req.url ?? "").split("?")[0]];
         if (!route) return next();
         res.setHeader("Content-Type", "application/json");
