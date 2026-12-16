@@ -149,6 +149,16 @@ AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间�
 
 检查点的阶段名按词映射 (英文短词要整词相等, 长词可作前缀, 中文包含即可), 认出的是强信号并标 `hint`: blocked/wait/ask/阻塞/等, rework/fixup/返工/打回, review/audit/审, merge/land/合并/合入, ship/pr/ci/push/release/推送/发布, verify/test/check/验证/测试, code/build/impl/fix/编码/实现, mode/plan/design/read/issue/investigate/计划/设计/阅读/调研。`hxoa ckpt phase <名> [说明]` 用说明的第一个词当阶段名。
 
+步骤 (`steps`) 是每条 lane 的 Todo, 同样不要 Agent 多报:
+
+- 一条检查点结束当前一步, 起点是上一条检查点 (或 lane 的第一次操作)。`mode` / `entry` / `playbook` / `plan` 检查点之前没有任何操作时不算一步
+- 待做项: `hxoa ckpt plan` 的步骤; 没有 plan 时, `hxoa ckpt mode <playbook>` 读 home 库 `.agents/pstack/skills/poteto-mode/playbooks/<playbook>.md` 的编号步骤 (每步取第一句, 最多 20 步) 预填, 这些步骤也记进那条检查点事件的 `ckpt.steps`, 重启可回放。新的 plan 或 mode 换掉待做项
+- 对应: 带 `--step N` 的检查点完成第 N 项; 不带的按顺序完成下一项, 但这份待做项里用过 `--step` 之后, 只有 `--step` 推进, 其余检查点按自己的阶段名单列一步
+- 统计: 每步累计 `stats.n` (cmd, read, write, test, test_fail, build, build_fail, commit, rework, 以后可加) 和 `stats.top` (每类最多 12 个不同条目, 带次数和失败数)。测试和构建按观测的 `verifyCmd` 认, 命令里有 test, pytest, vitest, playwright, 截图的算测试, 其余算构建
+- 摘要 `summary` 由统计拼出: 写了几个文件和共同目录, 前两个测试/构建命令的次数和失败, 没有写和检查时是读和命令数, 再加返工和提交次数
+- 持久化: 结束一步的检查点事件带 `stats` (这一步的统计), 回放时用它, 所以重启后已结束的步骤不变; 当前未结束的一步按日志重建, 是下限
+- 一条检查点都没有的 lane 退回阶段: 最近 12 段阶段各算一步, `src` 为 `phase`
+
 接口: 本机面板 `GET /api/activity` (面板登录保护), 远程 `GET /v1/admin/activity` (管理令牌)。两者返回同一形状:
 
 ```ts
@@ -184,6 +194,17 @@ type AgentActivity = {
   phases: Phase[];       // 阶段段落, 最旧在前, 最多 60 段; 最后一段是当前阶段; 没有时为 []
   reviews: number;       // 进入审查阶段的次数
   reworks: number;       // 被打回的次数: 审查或推送之后又开始写
+  steps: Step[];         // Todo: 已完成, 当前一步 (最多一个), 待做; 没有时为 []
+};
+type Step = {
+  title?: string;        // 待做项, 或检查点的阶段名; 空时按 phase 显示
+  note?: string;         // 结束它的检查点 decision, 或阶段最近的信号
+  state: "done" | "current" | "pending";
+  src: "ckpt" | "plan" | "phase";
+  phase?: Phase["phase"];
+  start?: string; end?: string;   // 待做项没有; 当前一步没有 end
+  stats?: { n: Record<string, number>; top?: Record<string, { v: string; n: number; fail?: number }[]> };
+  summary?: string;
 };
 type Phase = {
   phase: "read" | "code" | "verify" | "review" | "rework" | "ship" | "merge" | "blocked";

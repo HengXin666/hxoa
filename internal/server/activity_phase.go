@@ -37,6 +37,7 @@ type ActPhase struct {
 	Fail   int       `json:"fail,omitempty"`
 	Detail string    `json:"detail,omitempty"` // its latest command, file or checkpoint
 	Hint   bool      `json:"hint,omitempty"`   // a checkpoint named it
+	stats  *StepStats
 }
 
 // phaseSig is one signal. A weak one (a read, an unclassified command) only

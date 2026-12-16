@@ -281,13 +281,16 @@ func (s *Server) gateEvent(c *reqCtx, st *CheckState) {
 func (s *Server) ckptEvent(c *reqCtx, req *proto.CkptReq) time.Time {
 	now := time.Now()
 	ck := ckptFrom(req)
-	s.activity.ckpt(s.actWhoOf(c), now, ck)
+	if modePhases[ck.Phase] {
+		ck.Steps = playbookSteps(s.homeOf(c.ws), ck.Decision)
+	}
+	stats := s.activity.ckpt(s.actWhoOf(c), now, ck, nil)
 	if s.Events == nil {
 		return now
 	}
 	e := s.eventBase(c, now)
 	e.Op = "ckpt"
-	e.Ckpt = &ck
+	e.Ckpt, e.Stats = &ck, stats
 	s.Events.Add(func() []Event { return []Event{e} })
 	return now
 }

@@ -76,6 +76,8 @@ type AgentActivity struct {
 	Phases  []ActPhase `json:"phases"`
 	Reviews int        `json:"reviews"`
 	Reworks int        `json:"reworks"`
+	// Steps is its todo: done, the current step, then pending items.
+	Steps []ActStep `json:"steps"`
 }
 
 type ActCurrent struct {
@@ -110,6 +112,8 @@ type ActItem struct {
 type actExec struct {
 	seq    int
 	kind   phaseKind
+	check  string // test or build, for the step stats
+	line   string // the check's command
 	op     string
 	target string
 	since  time.Time
@@ -135,6 +139,7 @@ type actEntry struct {
 	refs    []actRef // newest first
 	dir     string   // last directory it worked in, for mentions that name no repository
 	ph      lanePhases
+	st      laneSteps
 }
 
 func (e *actEntry) state(now time.Time) actState {
@@ -164,6 +169,7 @@ func (a *activity) entry(w actWho, at time.Time) *actEntry {
 	e := a.m[w.key()]
 	if e == nil {
 		e = &actEntry{started: at, perMin: map[int64]int{}}
+		e.st.since = at
 		a.m[w.key()] = e
 	}
 	e.who = w
@@ -232,8 +238,10 @@ func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
 		e.writes++
 		e.wrote(file)
 		e.ph.see(at, phaseSig{kind: phCode, strong: true, detail: file})
+		e.tally("write", file)
 	case "read", "commit":
 		e.ph.see(at, phaseSig{kind: phRead, detail: target})
+		e.tally(op, target)
 	}
 	if op == "write" || op == "commit" {
 		e.clear(attnDenied)
@@ -254,7 +262,8 @@ func (a *activity) execStart(w actWho, at time.Time, cmd, dir string, bg bool) i
 	id := a.count(e, at, ActItem{At: at, Op: "exec", Act: act, Target: clip(cmd, actCmdMax)})
 	sig := execSig(cmd)
 	e.ph.see(at, sig)
-	e.running = append(e.running, actExec{seq: id, kind: sig.kind, op: "exec", target: cmd, since: at})
+	check, line := e.tallyExec(cmd, sig)
+	e.running = append(e.running, actExec{seq: id, kind: sig.kind, check: check, line: line, op: "exec", target: cmd, since: at})
 	return id
 }
 
@@ -273,6 +282,10 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, re
 			if res == execFailed {
 				e.fault(ActAttn{Kind: attnExecFailed, At: at, Text: x.target})
 				e.ph.failed(x.kind, at)
+				e.tallyFail("cmd", clip(x.target, 120))
+				if x.check != "" {
+					e.tallyFail(x.check, x.line)
+				}
 			} else {
 				e.ph.ended(x.kind, at)
 				e.clear(attnExecFailed)
@@ -293,8 +306,10 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, re
 	}
 }
 
-// ckpt records a checkpoint: plan steps replace the plan, Step advances it.
-func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
+// ckpt records a checkpoint: it closes the open step, plan steps replace the
+// plan, Step advances it. It returns the closed step's stats for the event
+// log; saved, when replaying, is what that log recorded.
+func (a *activity) ckpt(w actWho, at time.Time, c Ckpt, saved *StepStats) *StepStats {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
@@ -303,7 +318,12 @@ func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
 	e.noteRefs(refsIn(strings.Join([]string{c.Decision, c.Why, c.Evidence, c.Result}, "\n"), true), "", at)
 	e.ckpt = &ActCkpt{Phase: c.Phase, Decision: c.Decision, Result: c.Result, At: at}
 	e.ph.see(at, ckptSig(c))
-	if len(c.Steps) > 0 {
+	ph := phaseKind("")
+	if p := e.ph.cur(); p != nil {
+		ph = p.Phase
+	}
+	closed := e.st.close(at, c, ph, e.ph.reworks, saved)
+	if len(c.Steps) > 0 && c.Phase == "plan" {
 		e.plan = &ActPlan{Steps: append([]string(nil), c.Steps...), At: at}
 	}
 	if c.Step > 0 && e.plan != nil {
@@ -312,6 +332,7 @@ func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
 		}
 		e.plan.At = at
 	}
+	return closed
 }
 
 // sweep drops expired execs and idle lanes; the caller holds a.mu.
@@ -369,6 +390,7 @@ func (e *actEntry) view(now time.Time, gh *ghLinks) AgentActivity {
 		Recent: make([]ActItem, len(e.recent)), Spark: make([]int, actSparkMins),
 		Ckpts: e.ckpts, Fails: e.fails, Attention: e.attention(now), Links: e.links(gh),
 		Phases: append([]ActPhase{}, e.ph.list...), Reviews: e.ph.reviews, Reworks: e.ph.reworks,
+		Steps: e.steps(now),
 	}
 	if e.lastErr != nil {
 		x := *e.lastErr

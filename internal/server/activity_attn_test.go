@@ -45,8 +45,8 @@ func TestActivityAttentionExec(t *testing.T) {
 func TestActivityAttentionStalledPlan(t *testing.T) {
 	var a activity
 	w := actWho{Tok: "t1"}
-	a.ckpt(w, t0, Ckpt{Phase: "plan", Decision: "a; b", Steps: []string{"a", "b"}})
-	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "a", Step: 1})
+	a.ckpt(w, t0, Ckpt{Phase: "plan", Decision: "a; b", Steps: []string{"a", "b"}}, nil)
+	a.ckpt(w, t0, Ckpt{Phase: "impl", Decision: "a", Step: 1}, nil)
 	if k := kinds(findAgent(t, a.snapshot(t0.Add(9*time.Minute)), "t1:")); len(k) != 0 {
 		t.Fatalf("not quiet long enough: %v", k)
 	}
@@ -54,7 +54,7 @@ func TestActivityAttentionStalledPlan(t *testing.T) {
 	if k := kinds(x); len(k) != 1 || k[0] != attnStalled || x.Attention[0].Text != "b" || x.Ckpts != 2 {
 		t.Fatalf("stalled: %+v ckpts %d", x.Attention, x.Ckpts)
 	}
-	a.ckpt(w, t0.Add(12*time.Minute), Ckpt{Phase: "verify", Decision: "b", Step: 2})
+	a.ckpt(w, t0.Add(12*time.Minute), Ckpt{Phase: "verify", Decision: "b", Step: 2}, nil)
 	if k := kinds(findAgent(t, a.snapshot(t0.Add(30*time.Minute)), "t1:")); len(k) != 0 {
 		t.Fatalf("a finished plan is not stalled: %v", k)
 	}

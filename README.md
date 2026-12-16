@@ -123,7 +123,7 @@ hxoa ckpt plan "读契约; 写注册表; 测试"      # 开工先报计划
 hxoa ckpt impl "注册表写完" --step 2        # 第 2 步完成
 ```
 
-hxoad 在内存里按 (令牌, 子 Agent) 记: 正在跑的命令和跑了多久, 计划进度, 最近检查点, 写过的文件和仓库, 关联的 issue / PR (从命令, `gh` 的输出, 分支名和检查点里认出, 标题和状态用本机 `gh` 查), 最近 40 条操作, 30 分钟的每分钟操作数。页面顶部是阶段泳道: 每个 Agent 一行 (子 Agent 挂在主 Agent 下面), 大字显示当前阶段 (阅读/规划, 编码, 验证, 审查, 返工, PR/CI, 合并, 等你) 和它持续了多久, 右边是过去最多 3 小时的阶段时间线, 返工段带斜纹, 有失败的段底部标红, 旁边计审查和被打回的次数; 没有在跑的命令又 10 分钟没信号的标 "无信号", 等你处理的整行标红。阶段从读写, 命令 (测试, 推送, `gh pr ...`) 和检查点自动推出, Agent 不用为它多报, 规则见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。下面是需要你看的事和每个 Agent 的卡片。启动时从观测日志回放。数据来自本机 `GET /api/activity`, 远程 `GET /v1/admin/activity`, 形状见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。
+hxoad 在内存里按 (令牌, 子 Agent) 记: 正在跑的命令和跑了多久, 计划进度, 最近检查点, 写过的文件和仓库, 关联的 issue / PR (从命令, `gh` 的输出, 分支名和检查点里认出, 标题和状态用本机 `gh` 查), 最近 40 条操作, 30 分钟的每分钟操作数。页面顶部是各 Agent 的 Todo, 一列一个并排 (子 Agent 单独一列): 已完成的步骤和各自用时, 当前一步高亮并显示已用时间和一句摘要 (如 "改 6 个文件 (internal/server/), go test ×3 (1 失败)"), 后面是待做项; 没有在跑的命令又 10 分钟没信号的标 "无信号"。点任一步, 下面展开这条 lane 的步骤图: 每步用时, 摘要, 命令 / 读 / 写的数量和可展开的前 12 条, 测试和构建的通过失败, 返工次数。步骤按 `hxoa ckpt` 切分, 待做项来自 `ckpt plan` 或 `ckpt mode <playbook>` 的 playbook 步骤, 没有检查点时按自动推出的阶段 (阅读/规划, 编码, 验证, 审查, 返工, PR/CI, 合并, 等你) 显示, Agent 不用为它多报, 规则见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。下面是需要你看的事和每个 Agent 的卡片。启动时从观测日志回放。数据来自本机 `GET /api/activity`, 远程 `GET /v1/admin/activity`, 形状见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。
 
 ## GitHub 附件 (issue / PR 里的图片)
 
