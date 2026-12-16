@@ -73,6 +73,7 @@ type stateFile struct {
 	Update     *UpdateConfig `json:"update,omitempty"`
 	Observe    *Baseline     `json:"observe,omitempty"`
 	Push       *PushConfig   `json:"push,omitempty"`
+	Monitor    *MonitorState `json:"monitor,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -86,6 +87,7 @@ type Store struct {
 	update    UpdateConfig
 	baseline  Baseline
 	push      PushConfig
+	monitor   MonitorState
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -128,6 +130,9 @@ func OpenStore(dir string) (*Store, error) {
 		if f.Push != nil {
 			s.push = *f.Push
 		}
+		if f.Monitor != nil {
+			s.monitor = *f.Monitor
+		}
 		if s.migrateHomeLibsLocked() {
 			if err := s.saveLocked(); err != nil {
 				return nil, err
@@ -152,52 +157,6 @@ func (s *Store) migrateHomeLibsLocked() bool {
 		}
 	}
 	return changed
-}
-
-func (s *Store) flushLoop() {
-	for range time.Tick(5 * time.Second) {
-		s.mu.Lock()
-		if s.dirty {
-			s.saveLocked()
-		}
-		s.mu.Unlock()
-	}
-}
-
-func (s *Store) saveLocked() error {
-	tc := s.tunnel
-	f := stateFile{Tunnel: &tc}
-	if s.update != (UpdateConfig{}) {
-		uc := s.update
-		f.Update = &uc
-	}
-	if s.baseline.Cutoff != nil || s.baseline.Locked {
-		b := s.baseline
-		f.Observe = &b
-	}
-	if s.push.URL != "" {
-		pc := s.push
-		f.Push = &pc
-	}
-	for _, w := range s.ws {
-		f.Workspaces = append(f.Workspaces, w)
-	}
-	for _, t := range s.tokens {
-		f.Tokens = append(f.Tokens, t)
-	}
-	for _, a := range s.admins {
-		f.Admins = append(f.Admins, a)
-	}
-	sort.Slice(f.Admins, func(i, j int) bool { return f.Admins[i].Created.Before(f.Admins[j].Created) })
-	sort.Slice(f.Workspaces, func(i, j int) bool { return f.Workspaces[i].Created.Before(f.Workspaces[j].Created) })
-	sort.Slice(f.Tokens, func(i, j int) bool { return f.Tokens[i].Created.Before(f.Tokens[j].Created) })
-	raw, _ := json.MarshalIndent(f, "", "  ")
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	s.dirty = false
-	return os.Rename(tmp, s.path)
 }
 
 func randHex(n int) string {

@@ -53,8 +53,8 @@ func TestActivityStates(t *testing.T) {
 	if r := x.Recent[0]; r.Op != "exec" || r.Dur == nil || *r.Dur != (15*time.Minute).Milliseconds() || r.OK == nil || !*r.OK {
 		t.Fatalf("exec recent: %+v", r)
 	}
-	// idle a day: gone
-	if n := len(a.snapshot(t0.Add(40 * time.Hour)).Agents); n != 0 {
+	// idle past the lane ttl: gone
+	if n := len(a.snapshot(t0.Add(16*time.Minute + actLaneTTL + time.Minute)).Agents); n != 0 {
 		t.Fatalf("stale entry kept: %d", n)
 	}
 }
@@ -230,7 +230,7 @@ func TestActivityEndpoint(t *testing.T) {
 	}
 }
 
-// Idle lanes go after 2h, finished execs leave recent 30m after they end, a
+// Idle lanes go after the lane ttl, finished execs leave recent 30m after they end, a
 // running exec stays until its job must be gone (past the exec time limit).
 func TestActivityReclaim(t *testing.T) {
 	var a activity
@@ -238,10 +238,12 @@ func TestActivityReclaim(t *testing.T) {
 	ran := actWho{Tok: "t1", Agent: "ran"}
 	long := actWho{Tok: "t1", Agent: "long"}
 	a.op(idle, t0, "read", "", "a.go", "")
-	id := a.execStart(ran, t0, "make", "", false)
-	a.execEnd(ran.key(), id, t0.Add(time.Minute), time.Minute, execOK)
-	a.op(ran, t0.Add(90*time.Minute), "read", "", "b.go", "")
-	a.execStart(long, t0.Add(100*time.Minute), "sleep 1700", "", true)
+	// the other lanes start late enough that idle reaches the ttl while they are fresh
+	t1 := t0.Add(actLaneTTL - 2*time.Hour)
+	id := a.execStart(ran, t1, "make", "", false)
+	a.execEnd(ran.key(), id, t1.Add(time.Minute), time.Minute, execOK)
+	a.op(ran, t1.Add(90*time.Minute), "read", "", "b.go", "")
+	a.execStart(long, t1.Add(100*time.Minute), "sleep 1700", "", true)
 
 	ids := func(s Activity) (out []string) {
 		for _, x := range s.Agents {
@@ -250,7 +252,7 @@ func TestActivityReclaim(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
-	s := a.snapshot(t0.Add(119 * time.Minute))
+	s := a.snapshot(t1.Add(119 * time.Minute))
 	if got := ids(s); !reflect.DeepEqual(got, []string{"idle", "long", "ran"}) {
 		t.Fatalf("before the lane ttl: %v", got)
 	}
@@ -261,17 +263,17 @@ func TestActivityReclaim(t *testing.T) {
 	if l := findAgent(t, s, "t1:long"); l.Current == nil || len(l.Recent) != 1 {
 		t.Fatalf("running exec dropped: %+v", l)
 	}
-	if got := ids(a.snapshot(t0.Add(150 * time.Minute))); !reflect.DeepEqual(got, []string{"long", "ran"}) {
+	if got := ids(a.snapshot(t1.Add(150 * time.Minute))); !reflect.DeepEqual(got, []string{"long", "ran"}) {
 		t.Fatalf("after the lane ttl: %v", got)
 	}
 	// its job hit the 30m limit over 30m ago, so it is gone; the lane then idles out
 	for range 2 {
-		s = a.snapshot(t0.Add(3 * time.Hour))
+		s = a.snapshot(t1.Add(3 * time.Hour))
 		if l := findAgent(t, s, "t1:long"); l.Current != nil || len(l.Recent) != 0 || len(s.Agents) != 2 {
 			t.Fatalf("exec past its time limit kept: %+v", s.Agents)
 		}
 	}
-	if got := ids(a.snapshot(t0.Add(4 * time.Hour))); len(got) != 0 {
+	if got := ids(a.snapshot(t1.Add(100*time.Minute + actLaneTTL + time.Hour))); len(got) != 0 {
 		t.Fatalf("all idle: %v", got)
 	}
 }

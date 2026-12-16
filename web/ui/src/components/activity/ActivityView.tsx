@@ -1,18 +1,21 @@
 // 「实时活动」: the overview is a tree of workspaces, connections and sessions; a session row opens its own page.
 import * as React from "react";
-import { Radio, WifiOff } from "lucide-react";
+import { EyeOff, Radio, WifiOff, X } from "lucide-react";
 import { Skeleton } from "@hx/ui/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { AgentActivity } from "@/lib/api";
+import type { ActMonitor, AgentActivity } from "@/lib/api";
 import AgentDetail from "./AgentDetail";
 import EmptyState from "./EmptyState";
 import ActivityTree from "./ActivityTree";
+import MonitorSettings from "./MonitorSettings";
+import RemovedView from "./RemovedView";
+import { removed, useMonitor, type Monitor } from "./monitor";
 import { buildTree, LIVE, useFold, type Rollup, type Space } from "./tree";
 import { useScroll, useSeen, type Seen } from "./model";
 import { useActivity, useNow } from "./useActivity";
 
-/** URL state of the page: /activity, or /activity/<lane id>[?step=<n>] with step 1-based in the URL; need=1 keeps only what needs the owner */
-export type ActivityRoute = { agent?: string; step?: number; need?: boolean };
+/** URL state of the page: /activity, or /activity/<lane id>[?step=<n>] with step 1-based in the URL; need=1 keeps only what needs the owner, removed=1 lists what left the overview */
+export type ActivityRoute = { agent?: string; step?: number; need?: boolean; removed?: boolean };
 
 function Totals({ spaces, all }: { spaces: Space[]; all: Space[] }) {
   const sum = (k: keyof Rollup, list = all) => list.reduce((t, s) => t + s.sum[k], 0);
@@ -26,20 +29,23 @@ function Totals({ spaces, all }: { spaces: Space[]; all: Space[] }) {
       {sum("wait") > 0 && <span className={LIVE.wait.text}>{sum("wait")} 等你</span>}
       {sum("fail") > 0 && <span className={LIVE.fail.text}>{sum("fail")} 阻塞</span>}
       {sum("quiet") > 0 && <span>{sum("quiet")} 无信号</span>}
+      {sum("done") > 0 && <span className={LIVE.done.text}>{sum("done")} 已完成</span>}
       {spaces !== all && <span>· 显示 {sum("sessions", spaces)} 个</span>}
     </span>
   );
 }
 
-function NeedToggle({ need, count, onRoute }: { need: boolean; count: number; onRoute: (r: ActivityRoute) => void }) {
-  const opt = (on: boolean, label: React.ReactNode) => (
+type ViewKind = "all" | "need" | "removed";
+
+function ViewToggle({ view, count, gone, onRoute }: { view: ViewKind; count: number; gone: number; onRoute: (r: ActivityRoute) => void }) {
+  const opt = (v: ViewKind, label: React.ReactNode) => (
     <button
       type="button"
-      onClick={() => onRoute({ need: on || undefined })}
-      aria-pressed={need === on}
+      onClick={() => onRoute({ need: v === "need" || undefined, removed: v === "removed" || undefined })}
+      aria-pressed={view === v}
       className={cn(
         "rounded-md px-2.5 py-1 text-xs",
-        need === on ? "bg-background font-medium shadow-sm ring-1 ring-border" : "text-muted-foreground hover:text-foreground",
+        view === v ? "bg-background font-medium shadow-sm ring-1 ring-border" : "text-muted-foreground hover:text-foreground",
       )}
     >
       {label}
@@ -47,20 +53,53 @@ function NeedToggle({ need, count, onRoute }: { need: boolean; count: number; on
   );
   return (
     <span className="inline-flex rounded-lg bg-muted p-0.5">
-      {opt(false, "全部")}
+      {opt("all", "全部")}
       {opt(
-        true,
+        "need",
         <>
           需要你处理
           <span className={cn("ml-1 tabular-nums", count > 0 && LIVE.wait.text)}>{count}</span>
+        </>,
+      )}
+      {opt(
+        "removed",
+        <>
+          已移除
+          <span className="ml-1 tabular-nums text-muted-foreground">{gone}</span>
         </>,
       )}
     </span>
   );
 }
 
+function BulkBar({ mon }: { mon: Monitor }) {
+  if (!mon.sel.size) return null;
+  return (
+    <div className="sticky top-0 z-20 flex items-center gap-2 rounded-lg border bg-background/95 px-3 py-1.5 text-xs shadow-sm backdrop-blur">
+      <span className="tabular-nums">已选 {mon.sel.size} 项</span>
+      <button
+        type="button"
+        onClick={() => void mon.hide([...mon.sel], `${mon.sel.size} 项`)}
+        className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primary/90"
+      >
+        <EyeOff className="size-3.5" />
+        移除监控
+      </button>
+      <button
+        type="button"
+        onClick={mon.clearSel}
+        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+      >
+        <X className="size-3.5" />
+        取消选择
+      </button>
+    </div>
+  );
+}
+
 export default function ActivityView({ route, onRoute, onLogin }: { route: ActivityRoute; onRoute: (r: ActivityRoute) => void; onLogin?: () => void }) {
-  const { data, error, skew } = useActivity(onLogin);
+  const { data, error, skew, refresh } = useActivity(onLogin);
+  const mon = useMonitor(refresh);
   const now = useNow(skew);
   const { seen, mark } = useSeen();
   const agents = data?.agents ?? [];
@@ -89,42 +128,67 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
         step={route.step}
         need={!!route.need}
         onStep={(step) => onRoute({ ...route, step })}
+        onRestore={(a) => void mon.restore([`lane:${a.id}`], a.agent || a.label)}
       />
     );
   }
-  return <Overview agents={agents} seen={seen} loaded={!!data} error={error} live={live} now={now} need={!!route.need} onRoute={onRoute} />;
+  const view: ViewKind = route.removed ? "removed" : route.need ? "need" : "all";
+  return (
+    <Overview
+      agents={agents}
+      monitor={data?.monitor}
+      seen={seen}
+      loaded={!!data}
+      error={error}
+      live={live}
+      now={now}
+      view={view}
+      onRoute={onRoute}
+      mon={mon}
+      refresh={refresh}
+    />
+  );
 }
 
 function Overview({
   agents,
+  monitor,
   seen,
   loaded,
   error,
   live,
   now,
-  need,
+  view,
   onRoute,
+  mon,
+  refresh,
 }: {
   agents: AgentActivity[];
+  monitor?: ActMonitor;
   seen: Record<string, Seen>;
   loaded: boolean;
   error?: string | null;
   live: boolean;
   now: number;
-  need: boolean;
+  view: ViewKind;
   onRoute: (r: ActivityRoute) => void;
+  mon: Monitor;
+  refresh: () => void;
 }) {
+  const need = view === "need";
   const { fold, toggle } = useFold();
+  const gone = React.useMemo(() => removed(agents, monitor?.hidden ?? []), [agents, monitor]);
   const all = React.useMemo(() => buildTree(agents, seen, now), [agents, seen, now]);
   const spaces = React.useMemo(() => (need ? buildTree(agents, seen, now, true) : all), [agents, seen, now, need, all]);
   const count = all.reduce((t, s) => t + s.sum.need, 0);
+  const doneCount = all.reduce((t, s) => t + s.done.length, 0);
   useScroll("overview", loaded);
   return (
     <section className="grid grid-cols-1 gap-3">
       <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold">实时活动</h1>
-          <p className="text-muted-foreground mt-1 text-sm">按工作区 › 连接 › 会话排开; 等你和阻塞的排在每组前面, 点一行看它的计划和实际</p>
+          <p className="text-muted-foreground mt-1 text-sm">按工作区 › 连接 › 会话排开; 等你和阻塞的排在每组前面, 做完的收在组底部, 点一行看它的计划和实际</p>
         </div>
         <span className="text-muted-foreground ml-auto inline-flex items-center gap-1.5 pb-0.5 text-xs">
           {error ? (
@@ -145,13 +209,32 @@ function Overview({
       {agents.length > 0 && (
         <>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <NeedToggle need={need} count={count} onRoute={onRoute} />
-            <Totals spaces={spaces} all={all} />
+            <ViewToggle view={view} count={count} gone={gone.count} onRoute={onRoute} />
+            {view !== "removed" && <Totals spaces={spaces} all={all} />}
+            <span className="ml-auto flex items-center gap-1">
+              {doneCount > 0 && view !== "removed" && (
+                <button
+                  type="button"
+                  onClick={() => void mon.clearDone()}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <EyeOff className="size-3.5" />
+                  清除所有已完成
+                  <span className="tabular-nums">{doneCount}</span>
+                </button>
+              )}
+              <MonitorSettings mon={monitor} onSaved={refresh} />
+            </span>
           </div>
-          {spaces.length ? (
-            <ActivityTree spaces={spaces} now={now} need={need} fold={fold} toggle={toggle} />
+          {view !== "removed" && <BulkBar mon={mon} />}
+          {view === "removed" ? (
+            <RemovedView agents={agents} hidden={monitor?.hidden ?? []} now={now} mon={mon} />
+          ) : spaces.length ? (
+            <ActivityTree spaces={spaces} now={now} need={need} fold={fold} toggle={toggle} mon={mon} hideMin={monitor?.done_hide_min ?? 30} />
           ) : (
-            <p className="rounded-xl border bg-card px-4 py-6 text-center text-sm text-muted-foreground">现在没有需要你处理的会话</p>
+            <p className="rounded-xl border bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+              {need ? "现在没有需要你处理的会话" : "所有会话都已移除或收起, 在 已移除 里可以恢复"}
+            </p>
           )}
         </>
       )}

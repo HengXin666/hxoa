@@ -2,6 +2,7 @@
 import type { Activity, ActPhase, AgentActivity } from "../src/lib/api";
 import { DIAGRAM, mainPlan, pendingSpec } from "./activity-plan";
 import { fixtureSteps } from "./activity-steps";
+import { monitorLanes } from "./activity-monitor";
 import { placeLanes } from "./activity-tree";
 
 type Rec = AgentActivity["recent"][number];
@@ -407,6 +408,7 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
   api.spec = pendingSpec(now, api);
 
   placeLanes(now, agents);
+  monitorLanes(now, agents);
   const rank = { working: 0, idle: 1, quiet: 2 };
   agents.sort((a, b) => rank[a.state] - rank[b.state] || Date.parse(b.last) - Date.parse(a.last));
   return { now: new Date(clock).toISOString(), agents };
