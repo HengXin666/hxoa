@@ -32,15 +32,41 @@ const (
 	stateQuiet   actState = "quiet"
 )
 
-type actKey struct{ tok, agent string }
+// actKey is one lane: a token, its sub-agent and the login session it runs in.
+type actKey struct{ tok, agent, sess string }
 
-// actWho is the connection an op belongs to.
+// actWho is the connection an op belongs to. Space and Root are the token's own
+// workspace; WS is the one this request touched.
 type actWho struct {
-	Tok, Label, Agent, WS string
-	Home                  bool
+	Tok, Label, Agent, Sess, WS string
+	Home                        bool
+	Space, Root                 string
+	Client, Pstack, Branch      string
+	Attach                      bool
 }
 
-func (w actWho) key() actKey { return actKey{w.Tok, w.Agent} }
+func (w actWho) key() actKey { return actKey{w.Tok, w.Agent, w.Sess} }
+
+// merge keeps what an earlier op knew when this one (a replayed event) does not carry it.
+func (w actWho) merge(old actWho) actWho {
+	for _, f := range [][2]*string{{&w.Client, &old.Client}, {&w.Pstack, &old.Pstack}, {&w.Branch, &old.Branch}} {
+		if *f[0] == "" {
+			*f[0] = *f[1]
+		}
+	}
+	if w.Space == "" {
+		w.Space, w.Root, w.Attach = old.Space, old.Root, old.Attach
+	}
+	return w
+}
+
+// laneID is tok:agent, with @session for clients that send one.
+func (k actKey) id() string {
+	if k.sess == "" {
+		return k.tok + ":" + k.agent
+	}
+	return k.tok + ":" + k.agent + "@" + k.sess
+}
 
 // Activity is the reply of GET /api/activity and /v1/admin/activity.
 type Activity struct {
@@ -49,12 +75,21 @@ type Activity struct {
 }
 
 type AgentActivity struct {
-	ID      string      `json:"id"`
-	WS      string      `json:"ws"`
-	Home    bool        `json:"home"`
-	Tok     string      `json:"tok"`
-	Label   string      `json:"label"`
-	Agent   string      `json:"agent"`
+	ID    string `json:"id"`
+	WS    string `json:"ws"`
+	Home  bool   `json:"home"`
+	Tok   string `json:"tok"`
+	Label string `json:"label"`
+	Agent string `json:"agent"`
+	// Session is the login session; parallel sessions on one token are separate lanes
+	Session string `json:"session,omitempty"`
+	// Space and Root are the connection's own workspace, the tree the overview groups by
+	Space   string      `json:"space,omitempty"`
+	Root    string      `json:"root,omitempty"`
+	Client  string      `json:"client,omitempty"`
+	Pstack  string      `json:"pstack,omitempty"`
+	Attach  bool        `json:"attach"`
+	Branch  string      `json:"branch,omitempty"`
 	State   actState    `json:"state"`
 	Current *ActCurrent `json:"current,omitempty"`
 	Plan    *ActPlan    `json:"plan,omitempty"`
@@ -175,7 +210,7 @@ func (a *activity) entry(w actWho, at time.Time) *actEntry {
 		e.st.since = at
 		a.m[w.key()] = e
 	}
-	e.who = w
+	e.who = w.merge(e.who)
 	if at.Before(e.started) {
 		e.started = at
 	}
@@ -422,7 +457,8 @@ func (a *activity) snapshot(now time.Time) Activity {
 
 func (e *actEntry) view(now time.Time, gh *ghLinks) AgentActivity {
 	v := AgentActivity{
-		ID: e.who.Tok + ":" + e.who.Agent, WS: e.who.WS, Home: e.who.Home, Tok: e.who.Tok, Label: e.who.Label, Agent: e.who.Agent,
+		ID: e.who.key().id(), WS: e.who.WS, Home: e.who.Home, Tok: e.who.Tok, Label: e.who.Label, Agent: e.who.Agent,
+		Session: e.who.Sess, Space: e.who.Space, Root: e.who.Root, Client: e.who.Client, Pstack: e.who.Pstack, Attach: e.who.Attach, Branch: e.who.Branch,
 		State: e.state(now), Ops: e.ops, Writes: e.writes, Started: e.started, Last: e.last,
 		Files: append([]string{}, e.files...), Repos: append([]string{}, e.repos...),
 		Recent: make([]ActItem, len(e.recent)), Spark: make([]int, actSparkMins),

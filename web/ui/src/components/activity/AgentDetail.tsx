@@ -1,25 +1,26 @@
-// One agent's page: its plan (issue diagram, versions, plan against actual) or its step flow when it declared none, open reasons, its issues and pull requests, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
+// One session's page: where it sits (workspace, connection, sibling sessions), its plan (issue diagram, versions, plan against actual) or its step flow when it declared none, open reasons, its issues and pull requests, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
 import * as React from "react";
 import type { CSSProperties } from "react";
-import { ArrowLeft, FolderGit2, KeyRound } from "lucide-react";
+import { ChevronRight, FolderGit2, KeyRound } from "lucide-react";
 import { Sparkline } from "@hx/ui/data";
-import { Button } from "@hx/ui/ui/button";
 import { Card } from "@hx/ui/ui/card";
 import { Empty, EmptyDescription, EmptyTitle } from "@hx/ui/ui/empty";
 import type { AgentActivity } from "@/lib/api";
 import { hrefOf } from "@/lib/routes";
+import { cn } from "@/lib/utils";
 import { LaneTitle, LastErr, NewSince } from "./LaneHead";
 import AttentionList, { attentionRows } from "./AttentionList";
 import CkptLine from "./CkptLine";
 import FileChips from "./FileChips";
 import LinkChips from "./LinkChips";
 import NowDoing from "./NowDoing";
-import { StatusBadge } from "./StatusDot";
+import { LiveBadge } from "./LiveBadge";
 import { Arch, NoPlan, Pending, PlanSteps, Versions } from "./PlanView";
 import StepFlow from "./StepFlow";
-import { defaultStep } from "./steps";
+import { defaultStep, stepTitle } from "./steps";
 import Timeline from "./Timeline";
-import { status, useScroll, type Seen } from "./model";
+import { laneHref, useScroll, type Seen } from "./model";
+import { live, LIVE, PSTACK, sessName, shown } from "./tree";
 import { agentHue } from "./ops";
 import { hm } from "./time";
 
@@ -32,6 +33,67 @@ function Section({ title, children }: { title?: string; children: React.ReactNod
   );
 }
 
+/** 实时活动 › workspace › connection › session; every crumb but the last goes back to the overview, keeping its filter. */
+function Crumbs({ a, need }: { a?: AgentActivity; need: boolean }) {
+  const home = hrefOf({ kind: "activity", need: need || undefined });
+  const sep = <ChevronRight className="size-3.5 shrink-0 opacity-50" />;
+  return (
+    <nav aria-label="位置" className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground">
+      <a href={home} className="hover:text-foreground">
+        实时活动
+      </a>
+      {a && (
+        <>
+          {sep}
+          <a href={home} className="truncate hover:text-foreground" title={a.root}>
+            {a.space || a.ws}
+          </a>
+          {sep}
+          <a href={home} className="truncate hover:text-foreground" title={`令牌 ${a.tok}`}>
+            {a.label}
+          </a>
+          {sep}
+          <span className="truncate font-medium text-foreground">{sessName(a)}</span>
+        </>
+      )}
+    </nav>
+  );
+}
+
+/** The other sessions on the same connection, to switch without going back. */
+function Siblings({ a, agents, seen, now, need }: { a: AgentActivity; agents: AgentActivity[]; seen: Record<string, Seen>; now: number; need: boolean }) {
+  const key = (x: AgentActivity) => `${x.session ?? ""}\u0000${x.agent}`;
+  const sib = agents.filter((x) => x.tok === a.tok && (x.space || x.ws) === (a.space || a.ws)).sort((x, y) => key(x).localeCompare(key(y)));
+  if (sib.length < 2) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <span className="mr-1 text-xs text-muted-foreground">同连接的会话</span>
+      {sib.map((x) => {
+        const L = LIVE[live(x, seen[x.id], now)];
+        const steps = (x.steps ?? []).filter(shown);
+        const cur = steps.find((s) => s.state === "current" || s.state === "blocked");
+        const me = x.id === a.id;
+        return (
+          <a
+            key={x.id}
+            href={laneHref(x.id, undefined, need)}
+            aria-current={me ? "page" : undefined}
+            title={`${L.label} · ${cur ? stepTitle(cur) : "没有进行中的项"}`}
+            className={cn(
+              "inline-flex max-w-64 min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
+              me ? "border-foreground/40 bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+            )}
+          >
+            <span className={cn("size-2 shrink-0 rounded-full", L.dot)} />
+            <span className="shrink-0 font-mono text-[11px]">{sessName(x)}</span>
+            {cur && <span className="min-w-0 truncate">{stepTitle(cur)}</span>}
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function AgentDetail({
   id,
   agents,
@@ -40,6 +102,7 @@ export default function AgentDetail({
   seen,
   onSeen,
   step,
+  need,
   onStep,
 }: {
   id: string;
@@ -49,6 +112,7 @@ export default function AgentDetail({
   seen: Record<string, Seen>;
   onSeen: (a: AgentActivity) => void;
   step?: number;
+  need: boolean;
   onStep: (i: number) => void;
 }) {
   const a = agents.find((x) => x.id === id);
@@ -64,14 +128,7 @@ export default function AgentDetail({
     [onSeen],
   );
 
-  const back = (
-    <Button variant="ghost" size="sm" asChild className="-ml-2 w-fit text-muted-foreground">
-      <a href={hrefOf({ kind: "activity" })}>
-        <ArrowLeft />
-        实时活动
-      </a>
-    </Button>
-  );
+  const back = <Crumbs a={a} need={need} />;
   if (!a) {
     return (
       <section className="grid gap-4">
@@ -94,20 +151,25 @@ export default function AgentDetail({
         <h1 className="text-xl font-semibold">
           <LaneTitle a={a} />
         </h1>
-        <StatusBadge status={status(a)} />
+        <LiveBadge live={live(a, before, now)} />
         <NewSince a={a} seen={before} />
         <span className="ml-auto inline-flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <FolderGit2 className="size-3.5" />
-            {a.ws}
-          </span>
+          {a.ws !== (a.space || a.ws) && (
+            <span className="inline-flex items-center gap-1" title="最后一次请求在 home 库">
+              <FolderGit2 className="size-3.5" />
+              {a.ws}
+            </span>
+          )}
+          {a.branch && <span className="font-mono">{a.branch}</span>}
           <span className="inline-flex items-center gap-1" title={`令牌 ${a.tok}`}>
             <KeyRound className="size-3.5" />
-            {a.label}
+            {a.label} {a.client ? `v${a.client}` : ""} {a.pstack ? `· pstack ${PSTACK[a.pstack] ?? a.pstack}` : ""}
           </span>
           <span>{hm(a.started)} 开始</span>
         </span>
       </header>
+
+      <Siblings a={a} agents={agents} seen={seen} now={now} need={need} />
 
       <AttentionList rows={attentionRows([a], { [a.id]: before } as Record<string, Seen>)} now={now} />
 

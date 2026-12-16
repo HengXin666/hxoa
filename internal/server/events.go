@@ -25,6 +25,7 @@ type Event struct {
 	Tok     string     `json:"tok"`             // token id, never the secret
 	Label   string     `json:"label"`           // token label: "hark", "codex"
 	Agent   string     `json:"agent,omitempty"` // sub-agent from X-Hxoa-Agent
+	Sess    string     `json:"sess,omitempty"`  // login session from X-Hxoa-Session
 	Link    string     `json:"link,omitempty"`  // paired home-repo token the request came through
 	WS      string     `json:"ws"`              // workspace name
 	Root    string     `json:"root"`            // workspace root (worktree in worker mode)

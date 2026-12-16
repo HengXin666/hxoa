@@ -1,25 +1,10 @@
-// What the owner reads off a lane: its status in words, why it needs a look, and what changed since they last looked.
+// What the owner reads off a lane: why it needs a look, and what changed since they last looked.
 import * as React from "react";
 import type { AgentActivity, Attn, AttnKind } from "@/lib/api";
 import { hrefOf } from "@/lib/routes";
 import { ms } from "./time";
 
-export type Status = "doing" | "waiting" | "idle" | "done";
-
 type Tone = "success" | "warning" | "muted" | "info" | "destructive";
-
-export const STATUS: Record<Status, { label: string; tone: Tone; hint: string }> = {
-  doing: { label: "在做", tone: "success", hint: "在跑命令, 或 2 分钟内有操作" },
-  waiting: { label: "等待", tone: "warning", hint: "2 到 30 分钟没有操作" },
-  idle: { label: "空闲", tone: "muted", hint: "超过 30 分钟没有操作" },
-  done: { label: "已结束", tone: "info", hint: "计划全部完成, 没有在跑的命令" },
-};
-
-export function status(a: AgentActivity): Status {
-  if (a.state === "working") return "doing";
-  if (a.plan && a.plan.steps.length > 0 && a.plan.done >= a.plan.steps.length) return "done";
-  return a.state === "idle" ? "waiting" : "idle";
-}
 
 /** event: raised by one outcome, so viewing the lane acknowledges it; otherwise it lasts while the state does. */
 export const ATTN: Record<AttnKind, { label: string; event: boolean; tone: Tone }> = {
@@ -91,7 +76,7 @@ export function useSeen() {
   return { seen, mark };
 }
 
-export const laneHref = (id: string, step?: number) => hrefOf({ kind: "activity", agent: id, step });
+export const laneHref = (id: string, step?: number, need?: boolean) => hrefOf({ kind: "activity", agent: id, step, need });
 
 const SCROLL = "hxoa.activity.scroll";
 const scroller = () => document.querySelector("main");

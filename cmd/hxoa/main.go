@@ -11,7 +11,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +41,15 @@ type config struct {
 	Versions map[string]string `json:"versions,omitempty"`
 	// Remote is the ssh host plain exec runs on, set by hxoa ssh
 	Remote string `json:"remote,omitempty"`
+	// Session tells this login apart from parallel ones on the same token; -H shares it
+	Session string `json:"session,omitempty"`
+}
+
+// newSession is a fresh login session id.
+func newSession() string {
+	b := make([]byte, 4)
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // homeMode is set by -H (or HXOA_HOME=1): requests go to the paired home library.
@@ -103,10 +114,17 @@ func loadCfg() (*config, error) {
 		if raw, err := os.ReadFile(mainCfgPath()); err == nil {
 			json.Unmarshal(raw, m)
 		}
-		c.Base, c.Token, c.Remote = m.Base, m.Token, m.Remote
+		if m.Session == "" && m.Token != "" {
+			m.Session = newSession()
+			saveCfgAt(mainCfgPath(), m)
+		}
+		c.Base, c.Token, c.Remote, c.Session = m.Base, m.Token, m.Remote, m.Session
 		if c.Base != "" && c.Token != "" {
 			saveCfg(c)
 		}
+	} else if c.Session == "" && c.Token != "" {
+		c.Session = newSession()
+		saveCfg(c)
 	}
 	if v := os.Getenv("HXOA_BASE"); v != "" {
 		c.Base = v
@@ -159,6 +177,9 @@ func setAuth(req *http.Request, c *config) {
 	}
 	if agentName != "" {
 		req.Header.Set(proto.AgentHeader, agentName)
+	}
+	if c.Session != "" {
+		req.Header.Set(proto.SessionHeader, c.Session)
 	}
 }
 
@@ -433,7 +454,7 @@ func cmdLogin(token, base string) error {
 	if token == "" || base == "" {
 		return usage("login <token> --base <url>")
 	}
-	c := &config{Base: strings.TrimRight(base, "/"), Token: token}
+	c := &config{Base: strings.TrimRight(base, "/"), Token: token, Session: newSession()}
 	var h proto.Hello
 	if err := call(c, "GET", "/v1/hello", url.Values{"via": {"login"}}, nil, &h); err != nil {
 		return err
