@@ -1,4 +1,4 @@
-// 「实时活动」: one phase swimlane per agent on top as the overview, what needs the owner, then one card per agent grouped by workspace.
+// 「实时活动」: one todo column per agent on top as the overview with the picked lane's step flow under it, what needs the owner, then one card per agent grouped by workspace.
 import * as React from "react";
 import { BookOpen, FolderGit2, Radio, WifiOff } from "lucide-react";
 import { Card } from "@hx/ui/ui/card";
@@ -9,13 +9,15 @@ import AgentCard from "./AgentCard";
 import AgentDetail from "./AgentDetail";
 import AttentionList, { attentionRows } from "./AttentionList";
 import EmptyState from "./EmptyState";
-import PhaseLanes from "./PhaseLanes";
+import StepFlow from "./StepFlow";
+import TodoLanes, { type StepSel } from "./TodoLanes";
+import { defaultStep } from "./steps";
 import { current, PHASE, PHASE_ORDER, silence } from "./phases";
 import { useSeen } from "./model";
 import { useActivity, useNow } from "./useActivity";
 
-/** URL state of the page: /activity[/<lane id>][?open=<id>,<id>] */
-export type ActivityRoute = { agent?: string; open: string[] };
+/** URL state of the page: /activity[/<lane id>][?open=<id>,<id>][&lane=<id>][&step=<n>]; step is 1-based in the URL */
+export type ActivityRoute = { agent?: string; open: string[]; lane?: string; step?: number };
 
 type Group = { ws: string; home: boolean; agents: AgentActivity[] };
 
@@ -30,14 +32,15 @@ function group(agents: AgentActivity[]): Group[] {
   return out;
 }
 
-function Overview({ agents, now }: { agents: AgentActivity[]; now: number }) {
+function Overview({ agents, now, sel, onSelect }: { agents: AgentActivity[]; now: number; sel?: StepSel; onSelect: (s?: StepSel) => void }) {
+  const lane = sel && agents.find((a) => a.id === sel.lane);
   const working = agents.filter((a) => a.state === "working").length;
   const blocked = agents.filter((a) => current(a)?.phase === "blocked").length;
   const stale = agents.filter((a) => silence(a, now) > 0 && a.state !== "quiet").length;
   return (
     <Card className="gap-3 px-4 py-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 className="text-sm font-semibold">阶段泳道</h2>
+        <h2 className="text-sm font-semibold">各 Agent 的 Todo</h2>
         <span className="text-muted-foreground text-xs tabular-nums">
           {agents.length} 个 Agent · {working} 个在做
           {blocked > 0 && <span className="text-rose-600 dark:text-rose-400"> · {blocked} 个等你</span>}
@@ -52,7 +55,12 @@ function Overview({ agents, now }: { agents: AgentActivity[]; now: number }) {
           ))}
         </span>
       </div>
-      <PhaseLanes agents={agents} now={now} />
+      <TodoLanes agents={agents} now={now} sel={sel} onSelect={onSelect} />
+      {lane && sel && (
+        <div className="border-t pt-3">
+          <StepFlow a={lane} now={now} step={sel.step} onStep={(step) => onSelect({ lane: lane.id, step })} onClose={() => onSelect(undefined)} />
+        </div>
+      )}
     </Card>
   );
 }
@@ -97,7 +105,19 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
   );
 
   if (route.agent) {
-    return <AgentDetail key={route.agent} id={route.agent} agents={agents} loaded={!!data} now={now} seen={seen} onSeen={onSeen} />;
+    return (
+      <AgentDetail
+        key={route.agent}
+        id={route.agent}
+        agents={agents}
+        loaded={!!data}
+        now={now}
+        seen={seen}
+        onSeen={onSeen}
+        step={route.step}
+        onStep={(step) => onRoute({ ...route, step })}
+      />
+    );
   }
 
   const rows = attentionRows(agents, seen);
@@ -109,7 +129,14 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
       {head}
       {!data && !error && <Skeleton className="h-40 rounded-xl" />}
       {data && agents.length === 0 && <EmptyState />}
-      {agents.length > 0 && <Overview agents={agents} now={now} />}
+      {agents.length > 0 && (
+        <Overview
+          agents={agents}
+          now={now}
+          sel={route.lane ? { lane: route.lane, step: route.step ?? defaultStep(agents.find((a) => a.id === route.lane) ?? agents[0]) } : undefined}
+          onSelect={(s) => onRoute({ ...route, lane: s?.lane, step: s?.step })}
+        />
+      )}
       <AttentionList rows={rows} now={now} />
 
       {group(agents).map((g) => (

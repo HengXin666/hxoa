@@ -25,7 +25,7 @@ func TestPhasesOfATask(t *testing.T) {
 	}
 
 	a.op(w, at(0), "read", "", "AGENTS.md", "")
-	a.ckpt(w, at(1), Ckpt{Phase: "mode", Decision: "feature"})
+	a.ckpt(w, at(1), Ckpt{Phase: "mode", Decision: "feature"}, nil)
 	a.op(w, at(2), "write", "replace", "a.go", "a.go")
 	a.op(w, at(3), "read", "", "b.go", "") // reading while coding stays coding
 	a.op(w, at(4), "write", "replace", "b.go", "b.go")
@@ -34,7 +34,7 @@ func TestPhasesOfATask(t *testing.T) {
 	run(9, "go test ./...", 1, execOK)
 	run(11, "git push -u origin feat/37-x", 0, execOK)
 	run(12, "gh pr create --title x --body 'Closes #37'", 0, execOK)
-	a.ckpt(w, at(13), Ckpt{Phase: "blind-review", Decision: "盲审第 1 轮"})
+	a.ckpt(w, at(13), Ckpt{Phase: "blind-review", Decision: "盲审第 1 轮"}, nil)
 	a.op(w, at(30), "write", "replace", "a.go", "a.go") // sent back
 	run(32, "go test ./...", 1, execOK)
 	run(34, "git push", 0, execOK)
@@ -101,7 +101,7 @@ func TestBlockedThenResume(t *testing.T) {
 	var a activity
 	w := actWho{Tok: "t2", Agent: "cr", WS: "proj"}
 	a.op(w, t0, "write", "write", "a.go", "a.go")
-	a.ckpt(w, t0.Add(time.Minute), Ckpt{Phase: "blocked", Decision: "等用户给 token"})
+	a.ckpt(w, t0.Add(time.Minute), Ckpt{Phase: "blocked", Decision: "等用户给 token"}, nil)
 	x := findAgent(t, a.snapshot(t0.Add(50*time.Minute)), "t2:cr")
 	if got := phaseNames(x); got != "code blocked" {
 		t.Fatalf("waiting: %s", got)

@@ -320,6 +320,24 @@ export type AgentActivity = {
   /** review phases begun, and times it went back to writing after a review or a push */
   reviews: number;
   reworks: number;
+  /** its todo: done steps, the current one, then pending items */
+  steps: ActStep[];
+};
+
+/** n counts by kind (cmd, read, write, test, test_fail, build, build_fail, commit, rework, or any later kind); top is the most frequent items of a kind */
+export type StepStats = { n: Record<string, number>; top?: Record<string, { v: string; n: number; fail?: number }[]> };
+
+/** src: ckpt (closed by a checkpoint), plan (a planned item), phase (no checkpoint yet, a derived phase) */
+export type ActStep = {
+  title?: string;
+  note?: string;
+  state: "done" | "current" | "pending";
+  src: "ckpt" | "plan" | "phase";
+  phase?: PhaseKind;
+  start?: string;
+  end?: string;
+  stats?: StepStats;
+  summary?: string;
 };
 
 export type PhaseKind = "read" | "code" | "verify" | "review" | "rework" | "ship" | "merge" | "blocked";

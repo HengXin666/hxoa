@@ -108,6 +108,7 @@ func (a *activity) enrich(e Event) {
 		x.writes++
 		x.wrote(e.Path)
 		x.ph.see(e.TS, phaseSig{kind: phCode, strong: true, detail: e.Path})
+		x.tally("write", e.Path)
 	}
 	x.gateOutcome(e)
 }
@@ -144,15 +145,20 @@ func (a *activity) replay(dir string, store *Store, now time.Time) {
 				x.noteRefs(refsIn(e.Cmd, false), execDir(e.Root, "", e.Cmd), e.TS)
 				sig := execSig(e.Cmd)
 				x.ph.see(e.TS, sig)
+				check, line := x.tallyExec(e.Cmd, sig)
 				if e.Code != nil && execResult(e.Cmd, *e.Code) == execFailed {
 					x.ph.failed(sig.kind, e.TS)
+					x.tallyFail("cmd", clip(e.Cmd, 120))
+					if check != "" {
+						x.tallyFail(check, line)
+					}
 				}
 				a.mu.Unlock()
 			}
 		}
 		switch {
 		case e.Op == "ckpt" && e.Ckpt != nil:
-			a.ckpt(w, e.TS, *e.Ckpt)
+			a.ckpt(w, e.TS, *e.Ckpt, e.Stats)
 		case e.Op == "connect":
 			a.op(w, e.TS, "connect", "", "", "")
 		case e.Op == "read":

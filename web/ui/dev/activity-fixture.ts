@@ -1,5 +1,6 @@
 // Dev-only GET /api/activity fixture: 5 agents in 2 workspaces covering every state; kept outside src/.
 import type { Activity, ActPhase, AgentActivity } from "../src/lib/api";
+import { fixtureSteps } from "./activity-steps";
 
 type Rec = AgentActivity["recent"][number];
 const MIN = 60_000;
@@ -44,9 +45,9 @@ const iso = (now: number, m: number) => new Date(now - m * MIN).toISOString();
 export function activityFixture(anchor = Date.now(), clock = Date.now()): Activity {
   const now = anchor;
   const agents: AgentActivity[] = [];
-  type LaneIn = Omit<AgentActivity, "ckpts" | "fails" | "attention" | "links" | "phases" | "reviews" | "reworks"> &
-    Partial<Pick<AgentActivity, "links" | "phases" | "reviews" | "reworks">>;
-  const lane = (a: LaneIn) => agents.push({ ckpts: 0, fails: 0, attention: [], links: [], phases: [], reviews: 0, reworks: 0, ...a });
+  type LaneIn = Omit<AgentActivity, "ckpts" | "fails" | "attention" | "links" | "phases" | "reviews" | "reworks" | "steps"> &
+    Partial<Pick<AgentActivity, "links" | "phases" | "reviews" | "reworks" | "steps">>;
+  const lane = (a: LaneIn) => agents.push({ ckpts: 0, fails: 0, attention: [], links: [], phases: [], reviews: 0, reworks: 0, steps: [], ...a });
 
   const uiRecent = history(now, [
     [0.3, "ckpt", "", "[hxoa-panel-ui] lane 卡片和并行时间轴写完, 开始 build"],
@@ -284,7 +285,17 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     last: iso(now, 0.4),
     recent: [],
     spark: Array.from({ length: 30 }, (_, i) => (i > 22 ? 1 : 0)),
-    links: [{ repo: "HengXin666/hxoa", num: 41, kind: "pr", title: "实时活动阶段泳道", state: "open", url: "https://github.com/HengXin666/hxoa/pull/41", at: iso(now, 6) }],
+    links: [
+      {
+        repo: "HengXin666/hxoa",
+        num: 41,
+        kind: "pr",
+        title: "实时活动阶段泳道",
+        state: "open",
+        url: "https://github.com/HengXin666/hxoa/pull/41",
+        at: iso(now, 6),
+      },
+    ],
     phases: phases([
       ["read", 118, 109, "issue #37, internal/server/events_flow.go", 0, true],
       ["code", 109, 93, "internal/server/activity_phase.go"],
@@ -320,7 +331,17 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     last: iso(now, 14),
     recent: [],
     spark: Array.from({ length: 30 }, (_, i) => (i < 16 ? 2 : 0)),
-    links: [{ repo: "HengXin666/hxoa", num: 39, kind: "pr", title: "wsync 冲突重放", state: "open", url: "https://github.com/HengXin666/hxoa/pull/39", at: iso(now, 15) }],
+    links: [
+      {
+        repo: "HengXin666/hxoa",
+        num: 39,
+        kind: "pr",
+        title: "wsync 冲突重放",
+        state: "open",
+        url: "https://github.com/HengXin666/hxoa/pull/39",
+        at: iso(now, 15),
+      },
+    ],
     phases: phases([
       ["read", 52, 45, "docs/SYNC.md"],
       ["code", 45, 22, "internal/wsync/scan.go"],
@@ -328,6 +349,8 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
       ["ship", 16.5, 14, "git push -u origin fix/39-wsync-replay"],
     ]),
   });
+
+  for (const a of agents) a.steps = fixtureSteps(now, a);
 
   const rank = { working: 0, idle: 1, quiet: 2 };
   agents.sort((a, b) => rank[a.state] - rank[b.state] || Date.parse(b.last) - Date.parse(a.last));
