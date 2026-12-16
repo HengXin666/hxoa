@@ -42,8 +42,16 @@ const ROUTES: { [K in Kind]: Route<K> } = {
     parse: ([agent, ...more], q) =>
       more.length
         ? null
-        : { kind: "activity", agent: agent || undefined, step: agent && Number(q.get("step")) >= 0 && q.has("step") ? Number(q.get("step")) - 1 : undefined },
-    format: (v) => ({ rest: v.agent ? [v.agent] : [], q: { step: !!v.agent && v.step !== undefined && String(Math.max(v.step, -1) + 1) } }),
+        : {
+            kind: "activity",
+            agent: agent || undefined,
+            step: agent && Number(q.get("step")) >= 0 && q.has("step") ? Number(q.get("step")) - 1 : undefined,
+            need: q.get("need") === "1" || undefined,
+          },
+    format: (v) => ({
+      rest: v.agent ? [v.agent] : [],
+      q: { step: !!v.agent && v.step !== undefined && String(Math.max(v.step, -1) + 1), need: !!v.need && "1" },
+    }),
   },
   prompts: {
     parse: (rest, q) => {

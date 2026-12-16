@@ -289,6 +289,17 @@ export type AgentActivity = {
   label: string;
   /** sub-agent name from HXOA_AGENT / --as, may be "" */
   agent: string;
+  /** login session; parallel sessions on one token are separate lanes; absent before client 2.19 */
+  session?: string;
+  /** the connection's own workspace and its root; ws is the one the last request touched (-H goes to the home repo) */
+  space?: string;
+  root?: string;
+  /** client version, absent before 2.18 */
+  client?: string;
+  pstack?: "enforce" | "hint" | "off" | "";
+  attach?: boolean;
+  /** worker branch, absent in direct mode */
+  branch?: string;
   /** working: running exec or an op within 2 min; idle: 2 to 30 min; quiet: over 30 min */
   state: "working" | "idle" | "quiet";
   current?: { op: string; target: string; since: string };

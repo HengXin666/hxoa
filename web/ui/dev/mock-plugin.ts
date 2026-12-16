@@ -36,6 +36,18 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
             tokens: [],
           },
           {
+            id: "w3",
+            name: "HX-AIOA",
+            path: "/home/dev/code/HX-AIOA",
+            workers: true,
+            exec: true,
+            pstack_default: "enforce",
+            git: true,
+            branch: "main",
+            online: 3,
+            tokens: [],
+          },
+          {
             id: "w2",
             name: "HX-Home",
             path: "/home/dev/code/HX-Home",
