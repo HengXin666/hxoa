@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,7 +88,7 @@ func newGateCtx(c *reqCtx, g gateReq, now time.Time) *gateCtx {
 // pushes or opens / merges a PR.
 func execChanges(scripts []script) bool {
 	for _, sc := range scripts {
-		if isCommit(sc.Text) || isPush(sc.Text) || len(ghPRs(sc)) > 0 {
+		if isCommit(sc.Text) || isPush(sc.Text) || slices.ContainsFunc(ghPRs(sc), func(p ghPR) bool { return p.verb != "issue" }) {
 			return true
 		}
 		if sc.Remote {
@@ -117,6 +118,7 @@ var gateRules = []gateRule{
 	{"mode", "记 mode 之前写入", ruleMode},
 	{"push_main", "直推主分支", rulePushMain},
 	{"pr_issue", "PR 没引用 issue", rulePRIssue},
+	{"issue_diagram", "issue 没有 SVG 图", ruleIssueDiagram},
 }
 
 func ruleMode(x *gateCtx) string {
@@ -136,9 +138,38 @@ func rulePushMain(x *gateCtx) string {
 	return ""
 }
 
+// svgAttach is a GitHub attachment of an SVG, as hxoa gh attach prints it.
+var svgAttach = regexp.MustCompile(`(?i)!\[[^\]]*\.svg\]\(https://github\.com/user-attachments/assets/[0-9a-f-]+\)|<img[^>]+src="https://github\.com/user-attachments/assets/[0-9a-f-]+"[^>]*alt="[^"]*\.svg"`)
+
+// ruleIssueDiagram: every issue explains itself with at least one SVG
+// flowchart or architecture diagram uploaded by hxoa gh attach.
+func ruleIssueDiagram(x *gateCtx) string {
+	for _, sc := range x.scripts {
+		for _, pr := range ghPRs(sc) {
+			if pr.verb != "issue" {
+				continue
+			}
+			if !pr.hasBody && !pr.hasFile {
+				return "gh issue create 要用 --body 或 --body-file 给正文, 正文里放一张 SVG 流程图或架构图。"
+			}
+			text, err := pr.text(sc, x)
+			if err != nil {
+				return "读不到 issue 正文 (" + err.Error() + ")。用 --body-file 写正文, 里面放一张 SVG 图。"
+			}
+			if !svgAttach.MatchString(text) {
+				return "issue 正文里要有至少一张 SVG 流程图或架构图, 用 hxoa gh attach <图.svg> --repo <owner/name> 上传后把它打印的 ![名.svg](https://github.com/user-attachments/assets/...) 放进正文; 不要引用分支里的文件。"
+			}
+		}
+	}
+	return ""
+}
+
 func rulePRIssue(x *gateCtx) string {
 	for _, sc := range x.scripts {
 		for _, pr := range ghPRs(sc) {
+			if pr.verb == "issue" {
+				continue
+			}
 			text, err := pr.text(sc, x)
 			switch {
 			case err != nil:
@@ -294,10 +325,18 @@ func ghPRs(sc script) []ghPR {
 			dir = joinDir(dir, w[1])
 			continue
 		}
-		if len(w) < 3 || path.Base(w[0]) != "gh" || w[1] != "pr" || (w[2] != "create" && w[2] != "merge") {
+		if len(w) < 3 || path.Base(w[0]) != "gh" {
 			continue
 		}
-		pr := ghPR{verb: w[2], dir: dir}
+		verb := w[2]
+		switch {
+		case w[1] == "pr" && (verb == "create" || verb == "merge"):
+		case w[1] == "issue" && verb == "create":
+			verb = "issue"
+		default:
+			continue
+		}
+		pr := ghPR{verb: verb, dir: dir}
 		for j := 3; j < len(w); j++ {
 			a, val := w[j], ""
 			if k := strings.IndexByte(a, '='); strings.HasPrefix(a, "--") && k > 0 {
