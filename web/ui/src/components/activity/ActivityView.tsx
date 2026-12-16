@@ -1,4 +1,4 @@
-// 「实时活动」: the parallel strip of every agent on top as the overview, what needs the owner, then one card per agent grouped by workspace.
+// 「实时活动」: one phase swimlane per agent on top as the overview, what needs the owner, then one card per agent grouped by workspace.
 import * as React from "react";
 import { BookOpen, FolderGit2, Radio, WifiOff } from "lucide-react";
 import { Card } from "@hx/ui/ui/card";
@@ -9,8 +9,8 @@ import AgentCard from "./AgentCard";
 import AgentDetail from "./AgentDetail";
 import AttentionList, { attentionRows } from "./AttentionList";
 import EmptyState from "./EmptyState";
-import ParallelTimeline from "./ParallelTimeline";
-import { KIND_ORDER, KIND_STYLE } from "./ops";
+import PhaseLanes from "./PhaseLanes";
+import { current, PHASE, PHASE_ORDER, silence } from "./phases";
 import { useSeen } from "./model";
 import { useActivity, useNow } from "./useActivity";
 
@@ -32,24 +32,27 @@ function group(agents: AgentActivity[]): Group[] {
 
 function Overview({ agents, now }: { agents: AgentActivity[]; now: number }) {
   const working = agents.filter((a) => a.state === "working").length;
-  const links = new Set(agents.flatMap((a) => a.links.filter((l) => l.state === "open").map((l) => `${l.repo}#${l.num}`))).size;
+  const blocked = agents.filter((a) => current(a)?.phase === "blocked").length;
+  const stale = agents.filter((a) => silence(a, now) > 0 && a.state !== "quiet").length;
   return (
     <Card className="gap-3 px-4 py-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 className="text-sm font-semibold">并行时间线</h2>
+        <h2 className="text-sm font-semibold">阶段泳道</h2>
         <span className="text-muted-foreground text-xs tabular-nums">
-          {agents.length} 个 Agent · {working} 个在做 · {links} 个进行中的 issue / PR · 近 30 分钟
+          {agents.length} 个 Agent · {working} 个在做
+          {blocked > 0 && <span className="text-rose-600 dark:text-rose-400"> · {blocked} 个等你</span>}
+          {stale > 0 && <span className="text-amber-600 dark:text-amber-400"> · {stale} 个无信号</span>}
         </span>
         <span className="text-muted-foreground ml-auto flex flex-wrap gap-x-2.5 gap-y-1 text-[11px]">
-          {KIND_ORDER.map((k) => (
+          {PHASE_ORDER.map((k) => (
             <span key={k} className="inline-flex items-center gap-1">
-              <span className={cn("h-2.5 w-[3px] rounded-full", KIND_STYLE[k].fill)} />
-              {KIND_STYLE[k].label}
+              <span className={cn("h-2.5 w-2.5 rounded-[3px]", PHASE[k].fill)} />
+              {PHASE[k].label}
             </span>
           ))}
         </span>
       </div>
-      <ParallelTimeline agents={agents} now={now} />
+      <PhaseLanes agents={agents} now={now} />
     </Card>
   );
 }
