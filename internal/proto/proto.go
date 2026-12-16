@@ -57,6 +57,7 @@ type Hello struct {
 	Branch    string `json:"branch,omitempty"`
 	Base      string `json:"base_branch,omitempty"`
 	Exec      bool   `json:"exec"`
+	Attach    bool   `json:"attach"`           // hxoa gh attach works on this connection
 	Home      string `json:"home,omitempty"`   // paired home library, reached with hxoa -H
 	Pstack    string `json:"pstack,omitempty"` // hint or enforce: how hxoad holds this connection to pstack
 	// RO: this connection may only read (no write, patch, rm, mv, mkdir,
