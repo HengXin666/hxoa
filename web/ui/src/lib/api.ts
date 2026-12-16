@@ -277,7 +277,27 @@ export interface UpdateInfo {
 }
 
 /** GET /api/activity: what every agent connected through hxoa is doing (contract section 4). */
-export type Activity = { now: string; agents: AgentActivity[] };
+export type Activity = { now: string; agents: AgentActivity[]; monitor?: ActMonitor };
+
+/** Overview section of a lane, worked out by hxoad: why is lane | conn | space for a dismissal, plan | merged | closed | bye when done, idle when archived; at is the dismissal or the lane's last move. */
+export type ActFate = { status: "active" | "done" | "archived" | "dismissed"; why?: string; at: string; hidden?: boolean; revived?: boolean };
+
+/** GitHub check rollup of the lane's PR; url is the first failing run, else the checks page; inferred when gh is unavailable. */
+export type ActCI = {
+  repo: string;
+  num: number;
+  state: "pass" | "fail" | "pending" | "none";
+  pass: number;
+  fail: number;
+  pending: number;
+  skip: number;
+  url: string;
+  inferred?: boolean;
+  at: string;
+};
+
+/** Owner's monitor settings; hidden lists dismissed connections (conn:<tok>) and workspaces (space:<name>). */
+export type ActMonitor = { hidden: { key: string; at: string }[]; done_hide_min: number; idle_archive_min: number };
 
 export type AgentActivity = {
   /** `${tok}:${agent}`, stable */
@@ -324,6 +344,8 @@ export type AgentActivity = {
   attention: Attn[];
   /** the latest failure, kept after it is resolved */
   last_err?: Attn;
+  fate?: ActFate;
+  ci?: ActCI;
   /** issues and pull requests it works on, newest mention first; title and state empty until GitHub answers */
   links: ActLink[];
   /** what it has been doing, oldest first; the last one is the current phase. End is its latest signal. */

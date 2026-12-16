@@ -1,7 +1,7 @@
 // One session's page: where it sits (workspace, connection, sibling sessions), its plan (issue diagram, versions, plan against actual) or its step flow when it declared none, open reasons, its issues and pull requests, last checkpoint, now, files and the raw op stream; leaving it counts as having looked.
 import * as React from "react";
 import type { CSSProperties } from "react";
-import { ChevronRight, FolderGit2, KeyRound } from "lucide-react";
+import { ChevronRight, EyeOff, FolderGit2, KeyRound, RotateCcw } from "lucide-react";
 import { Sparkline } from "@hx/ui/data";
 import { Card } from "@hx/ui/ui/card";
 import { Empty, EmptyDescription, EmptyTitle } from "@hx/ui/ui/empty";
@@ -20,7 +20,8 @@ import StepFlow from "./StepFlow";
 import { defaultStep, stepTitle } from "./steps";
 import Timeline from "./Timeline";
 import { laneHref, useScroll, type Seen } from "./model";
-import { live, LIVE, PSTACK, sessName, shown } from "./tree";
+import { live, LIVE, PSTACK, sessName, shown, visible } from "./tree";
+import { whyOf } from "./monitor";
 import { agentHue } from "./ops";
 import { hm } from "./time";
 
@@ -104,6 +105,7 @@ export default function AgentDetail({
   step,
   need,
   onStep,
+  onRestore,
 }: {
   id: string;
   agents: AgentActivity[];
@@ -114,6 +116,7 @@ export default function AgentDetail({
   step?: number;
   need: boolean;
   onStep: (i: number) => void;
+  onRestore: (a: AgentActivity) => void;
 }) {
   const a = agents.find((x) => x.id === id);
   useScroll("detail", true);
@@ -136,7 +139,7 @@ export default function AgentDetail({
         {loaded && (
           <Empty>
             <EmptyTitle>这个 Agent 不在实时活动里了</EmptyTitle>
-            <EmptyDescription>没有在跑的命令且 2 小时没有操作的 Agent 会被回收; 它的记录还在观测页</EmptyDescription>
+            <EmptyDescription>没有在跑的命令且 48 小时没有操作的 Agent 会被回收; 它的记录还在观测页</EmptyDescription>
           </Empty>
         )}
       </section>
@@ -168,6 +171,21 @@ export default function AgentDetail({
           <span>{hm(a.started)} 开始</span>
         </span>
       </header>
+
+      {!visible(a) && (
+        <div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+          <EyeOff className="size-3.5" />
+          <span>这个会话不在总览里: {whyOf(a)}; 有新动作会自动回到总览</span>
+          <button
+            type="button"
+            onClick={() => onRestore(a)}
+            className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-foreground hover:bg-muted"
+          >
+            <RotateCcw className="size-3.5" />
+            恢复监控
+          </button>
+        </div>
+      )}
 
       <Siblings a={a} agents={agents} seen={seen} now={now} need={need} />
 

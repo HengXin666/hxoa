@@ -313,8 +313,12 @@ func (s *Server) heartbeat(now time.Time, wss []Workspace, ts []Token) PushMsg {
 		m.Workspaces = append(m.Workspaces, v)
 	}
 	act := s.activity.snapshot(now)
-	a := &PushActivity{Agents: len(act.Agents), Lanes: []PushActivity1{}}
+	a := &PushActivity{Lanes: []PushActivity1{}}
 	for _, g := range act.Agents {
+		if !g.Fate.shown() {
+			continue
+		}
+		a.Agents++
 		switch g.State {
 		case stateWorking:
 			a.Working++

@@ -274,4 +274,9 @@ func (s *Server) startActivity() {
 		s.activity.replay(s.Events.Dir(), s.Store, time.Now())
 		s.Events.addTap(s.activity.enrich)
 	})
+	if s.Store != nil && s.activity.fateIn == nil {
+		s.activity.mu.Lock()
+		s.activity.fateIn = func() fateIn { return fateIn{mon: s.Store.Monitor(), bye: s.Store.Byes()} }
+		s.activity.mu.Unlock()
+	}
 }

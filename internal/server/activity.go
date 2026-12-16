@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +13,7 @@ import (
 const (
 	actWorkingFor = 2 * time.Minute  // an op this recent means working
 	actQuietAfter = 30 * time.Minute // no op for this long means quiet
-	actLaneTTL    = 2 * time.Hour    // a lane with nothing running and no op for this long is dropped
+	actLaneTTL    = 48 * time.Hour   // a lane with nothing running and no op for this long is dropped; hidden lanes keep their page until then
 	actExecTTL    = 30 * time.Minute // a finished exec leaves recent this long after it ends, as its job does
 	actRecentMax  = 40
 	actFilesMax   = 30
@@ -70,8 +69,9 @@ func (k actKey) id() string {
 
 // Activity is the reply of GET /api/activity and /v1/admin/activity.
 type Activity struct {
-	Now    time.Time       `json:"now"`
-	Agents []AgentActivity `json:"agents"`
+	Now     time.Time       `json:"now"`
+	Agents  []AgentActivity `json:"agents"`
+	Monitor *ActMonitor     `json:"monitor,omitempty"`
 }
 
 type AgentActivity struct {
@@ -116,6 +116,9 @@ type AgentActivity struct {
 	Steps []ActStep `json:"steps"`
 	// Spec is its structured plan with the revision history; nil until declared.
 	Spec *ActSpec `json:"spec,omitempty"`
+	// Fate is the overview section it belongs in; CI the check rollup of its PR.
+	Fate *ActFate `json:"fate,omitempty"`
+	CI   *ActCI   `json:"ci,omitempty"`
 }
 
 type ActCurrent struct {
@@ -197,6 +200,7 @@ type activity struct {
 	seq      int
 	replayed sync.Once
 	gh       *ghLinks
+	fateIn   func() fateIn // the owner's dismissals and logged out tokens; nil places every lane as active
 }
 
 // entry finds or creates the entry; the caller holds a.mu.
@@ -430,67 +434,4 @@ func (a *activity) sweep(now time.Time) {
 			delete(a.m, k)
 		}
 	}
-}
-
-// snapshot sweeps, then returns the lanes in the order they first appeared,
-// so a lane keeps its place however often its state or last op changes.
-func (a *activity) snapshot(now time.Time) Activity {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.sweep(now)
-	out := Activity{Now: now, Agents: []AgentActivity{}}
-	if a.gh == nil {
-		a.gh = newGhLinks()
-	}
-	for _, e := range a.m {
-		out.Agents = append(out.Agents, e.view(now, a.gh))
-	}
-	sort.Slice(out.Agents, func(i, j int) bool {
-		x, y := out.Agents[i], out.Agents[j]
-		if !x.Started.Equal(y.Started) {
-			return x.Started.Before(y.Started)
-		}
-		return x.ID < y.ID
-	})
-	return out
-}
-
-func (e *actEntry) view(now time.Time, gh *ghLinks) AgentActivity {
-	v := AgentActivity{
-		ID: e.who.key().id(), WS: e.who.WS, Home: e.who.Home, Tok: e.who.Tok, Label: e.who.Label, Agent: e.who.Agent,
-		Session: e.who.Sess, Space: e.who.Space, Root: e.who.Root, Client: e.who.Client, Pstack: e.who.Pstack, Attach: e.who.Attach, Branch: e.who.Branch,
-		State: e.state(now), Ops: e.ops, Writes: e.writes, Started: e.started, Last: e.last,
-		Files: append([]string{}, e.files...), Repos: append([]string{}, e.repos...),
-		Recent: make([]ActItem, len(e.recent)), Spark: make([]int, actSparkMins),
-		Ckpts: e.ckpts, Fails: e.fails, Attention: e.attention(now), Links: e.links(gh),
-		Phases: append([]ActPhase{}, e.ph.list...), Reviews: e.ph.reviews, Reworks: e.ph.reworks,
-		Steps: e.steps(now),
-	}
-	if e.st.plan != nil {
-		v.Spec = e.st.plan.spec()
-	}
-	if e.lastErr != nil {
-		x := *e.lastErr
-		v.LastErr = &x
-	}
-	copy(v.Recent, e.recent)
-	// the newest running command is what it is doing now
-	if n := len(e.running); n > 0 {
-		x := e.running[n-1]
-		v.Current = &ActCurrent{Op: x.op, Target: x.target, Since: x.since}
-	}
-	if e.plan != nil {
-		p := *e.plan
-		p.Steps = append([]string(nil), p.Steps...)
-		v.Plan = &p
-	}
-	if e.ckpt != nil {
-		c := *e.ckpt
-		v.Ckpt = &c
-	}
-	m := now.Unix() / 60
-	for i := range v.Spark {
-		v.Spark[i] = e.perMin[m-int64(actSparkMins-1-i)]
-	}
-	return v
 }
