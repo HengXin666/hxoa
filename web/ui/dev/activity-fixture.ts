@@ -1,5 +1,5 @@
 // Dev-only GET /api/activity fixture: 5 agents in 2 workspaces covering every state; kept outside src/.
-import type { Activity, AgentActivity } from "../src/lib/api";
+import type { Activity, ActPhase, AgentActivity } from "../src/lib/api";
 
 type Rec = AgentActivity["recent"][number];
 const MIN = 60_000;
@@ -44,8 +44,9 @@ const iso = (now: number, m: number) => new Date(now - m * MIN).toISOString();
 export function activityFixture(anchor = Date.now(), clock = Date.now()): Activity {
   const now = anchor;
   const agents: AgentActivity[] = [];
-  const lane = (a: Omit<AgentActivity, "ckpts" | "fails" | "attention" | "links"> & Partial<Pick<AgentActivity, "links">>) =>
-    agents.push({ ckpts: 0, fails: 0, attention: [], links: [], ...a });
+  type LaneIn = Omit<AgentActivity, "ckpts" | "fails" | "attention" | "links" | "phases" | "reviews" | "reworks"> &
+    Partial<Pick<AgentActivity, "links" | "phases" | "reviews" | "reworks">>;
+  const lane = (a: LaneIn) => agents.push({ ckpts: 0, fails: 0, attention: [], links: [], phases: [], reviews: 0, reworks: 0, ...a });
 
   const uiRecent = history(now, [
     [0.3, "ckpt", "", "[hxoa-panel-ui] lane 卡片和并行时间轴写完, 开始 build"],
@@ -211,6 +212,121 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
     last: iso(now, 48),
     recent: revRecent,
     spark: Array.from({ length: 30 }, () => 0),
+  });
+
+  // phases per lane: [phase, from minutes ago, to minutes ago, detail, fails?, hint?]
+  type P = [ActPhase["phase"], number, number, string, number?, boolean?];
+  const phases = (list: P[]): ActPhase[] =>
+    list.map(([phase, from, to, detail, fail, hint]) => ({
+      phase,
+      start: iso(now, from),
+      end: iso(now, to),
+      n: Math.max(1, Math.round((from - to) * 1.7)),
+      detail,
+      ...(fail ? { fail } : {}),
+      ...(hint ? { hint } : {}),
+    }));
+  const PH: Record<string, { phases: ActPhase[]; reviews?: number; reworks?: number }> = {
+    "t1:panel-ui": {
+      phases: phases([
+        ["read", 24, 18.5, "web/ui/src/pages/Dashboard.tsx"],
+        ["code", 18, 7.2, "web/ui/src/components/activity/ParallelTimeline.tsx"],
+        ["verify", 7.05, 0.3, "npm run build && node shoot.mjs /tmp/a.png", 1],
+      ]),
+    },
+    "t1:go-api": {
+      phases: phases([
+        ["read", 27, 21, "internal/server/activity.go"],
+        ["code", 21, 12.5, "internal/server/activity_phase.go"],
+        ["verify", 12, 10.4, "go test ./internal/server/...", 1],
+        ["code", 10, 1, "internal/server/activity_phase.go"],
+        ["verify", 0.7, 0.15, "go test ./internal/server/... -run Activity -count=1"],
+      ]),
+    },
+    "t2:": {
+      phases: phases([
+        ["read", 23, 19, "docs/PROTOCOL.md"],
+        ["code", 19, 9.5, "internal/proto/activity.go"],
+        ["blocked", 8.2, 8.2, "等你确认: phases 字段名要不要跟 observe 的 stage 统一", 0, true],
+      ]),
+    },
+    "t1:docs": {
+      phases: phases([
+        ["read", 15, 9, "wiki/hxoa/index.md"],
+        ["code", 9, 0.5, "wiki/hxoa/observe/activity-lanes.md"],
+      ]),
+    },
+    "t3:reviewer": {
+      phases: phases([
+        ["read", 70, 66, "notes/review-1204.md"],
+        ["review", 66, 48, "盲审 hxoa#41 第 1 轮", 0, true],
+      ]),
+      reviews: 1,
+    },
+  };
+  for (const a of agents) Object.assign(a, PH[a.id] ?? {});
+
+  // the orchestrator: two blind-review rounds sent it back twice, now waiting on CI
+  lane({
+    id: "t1:",
+    ws: "hxoa",
+    home: false,
+    tok: "t1",
+    label: "hark",
+    agent: "",
+    state: "working",
+    current: { op: "exec", target: "gh pr checks 41 --watch", since: iso(now, 5.5) },
+    ops: 214,
+    writes: 31,
+    files: ["internal/server/activity_phase.go"],
+    repos: ["infra/hxoa"],
+    started: iso(now, 118),
+    last: iso(now, 0.4),
+    recent: [],
+    spark: Array.from({ length: 30 }, (_, i) => (i > 22 ? 1 : 0)),
+    links: [{ repo: "HengXin666/hxoa", num: 41, kind: "pr", title: "实时活动阶段泳道", state: "open", url: "https://github.com/HengXin666/hxoa/pull/41", at: iso(now, 6) }],
+    phases: phases([
+      ["read", 118, 109, "issue #37, internal/server/events_flow.go", 0, true],
+      ["code", 109, 93, "internal/server/activity_phase.go"],
+      ["verify", 93, 89, "go test ./..."],
+      ["ship", 89, 86, "gh pr create --title ... --body 'Closes #37'"],
+      ["review", 86, 61, "盲审 第 1 轮", 0, true],
+      ["rework", 60, 44, "internal/server/activity_phase.go"],
+      ["verify", 44, 40, "go test ./...", 1],
+      ["ship", 40, 37, "git push"],
+      ["review", 37, 21, "盲审 第 2 轮", 0, true],
+      ["rework", 20, 10, "web/ui/src/components/activity/PhaseLanes.tsx"],
+      ["verify", 10, 6.5, "npm run build"],
+      ["ship", 6, 0.4, "gh pr checks 41 --watch"],
+    ]),
+    reviews: 2,
+    reworks: 2,
+  });
+
+  // pushed, then went silent with nothing running
+  lane({
+    id: "t4:",
+    ws: "hxoa",
+    home: false,
+    tok: "t4",
+    label: "claude",
+    agent: "",
+    state: "idle",
+    ops: 58,
+    writes: 9,
+    files: ["internal/wsync/scan.go"],
+    repos: ["infra/hxoa"],
+    started: iso(now, 52),
+    last: iso(now, 14),
+    recent: [],
+    spark: Array.from({ length: 30 }, (_, i) => (i < 16 ? 2 : 0)),
+    links: [{ repo: "HengXin666/hxoa", num: 39, kind: "pr", title: "wsync 冲突重放", state: "open", url: "https://github.com/HengXin666/hxoa/pull/39", at: iso(now, 15) }],
+    phases: phases([
+      ["read", 52, 45, "docs/SYNC.md"],
+      ["code", 45, 22, "internal/wsync/scan.go"],
+      ["verify", 22, 17, "go test ./internal/wsync/..."],
+      ["ship", 16.5, 14, "git push -u origin fix/39-wsync-replay"],
+    ]),
   });
 
   const rank = { working: 0, idle: 1, quiet: 2 };

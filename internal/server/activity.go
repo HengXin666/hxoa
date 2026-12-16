@@ -72,6 +72,10 @@ type AgentActivity struct {
 	Attention []ActAttn `json:"attention"`
 	LastErr   *ActAttn  `json:"last_err,omitempty"`
 	Links     []ActLink `json:"links"`
+	// Phases is what it has been doing, oldest first; the last one is now.
+	Phases  []ActPhase `json:"phases"`
+	Reviews int        `json:"reviews"`
+	Reworks int        `json:"reworks"`
 }
 
 type ActCurrent struct {
@@ -105,6 +109,7 @@ type ActItem struct {
 
 type actExec struct {
 	seq    int
+	kind   phaseKind
 	op     string
 	target string
 	since  time.Time
@@ -129,6 +134,7 @@ type actEntry struct {
 	lastErr *ActAttn
 	refs    []actRef // newest first
 	dir     string   // last directory it worked in, for mentions that name no repository
+	ph      lanePhases
 }
 
 func (e *actEntry) state(now time.Time) actState {
@@ -221,9 +227,13 @@ func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
 	a.count(e, at, ActItem{At: at, Op: op, Act: act, Target: target})
-	if op == "write" {
+	switch op {
+	case "write":
 		e.writes++
 		e.wrote(file)
+		e.ph.see(at, phaseSig{kind: phCode, strong: true, detail: file})
+	case "read", "commit":
+		e.ph.see(at, phaseSig{kind: phRead, detail: target})
 	}
 	if op == "write" || op == "commit" {
 		e.clear(attnDenied)
@@ -242,7 +252,9 @@ func (a *activity) execStart(w actWho, at time.Time, cmd, dir string, bg bool) i
 		act = "bg"
 	}
 	id := a.count(e, at, ActItem{At: at, Op: "exec", Act: act, Target: clip(cmd, actCmdMax)})
-	e.running = append(e.running, actExec{seq: id, op: "exec", target: cmd, since: at})
+	sig := execSig(cmd)
+	e.ph.see(at, sig)
+	e.running = append(e.running, actExec{seq: id, kind: sig.kind, op: "exec", target: cmd, since: at})
 	return id
 }
 
@@ -260,7 +272,9 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, re
 			e.running = append(e.running[:i:i], e.running[i+1:]...)
 			if res == execFailed {
 				e.fault(ActAttn{Kind: attnExecFailed, At: at, Text: x.target})
+				e.ph.failed(x.kind, at)
 			} else {
+				e.ph.ended(x.kind, at)
 				e.clear(attnExecFailed)
 			}
 			break
@@ -288,6 +302,7 @@ func (a *activity) ckpt(w actWho, at time.Time, c Ckpt) {
 	e.ckpts++
 	e.noteRefs(refsIn(strings.Join([]string{c.Decision, c.Why, c.Evidence, c.Result}, "\n"), true), "", at)
 	e.ckpt = &ActCkpt{Phase: c.Phase, Decision: c.Decision, Result: c.Result, At: at}
+	e.ph.see(at, ckptSig(c))
 	if len(c.Steps) > 0 {
 		e.plan = &ActPlan{Steps: append([]string(nil), c.Steps...), At: at}
 	}
@@ -353,6 +368,7 @@ func (e *actEntry) view(now time.Time, gh *ghLinks) AgentActivity {
 		Files: append([]string{}, e.files...), Repos: append([]string{}, e.repos...),
 		Recent: make([]ActItem, len(e.recent)), Spark: make([]int, actSparkMins),
 		Ckpts: e.ckpts, Fails: e.fails, Attention: e.attention(now), Links: e.links(gh),
+		Phases: append([]ActPhase{}, e.ph.list...), Reviews: e.ph.reviews, Reworks: e.ph.reworks,
 	}
 	if e.lastErr != nil {
 		x := *e.lastErr
