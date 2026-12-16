@@ -32,6 +32,8 @@ type ActLink struct {
 	State string    `json:"state,omitempty"` // open, closed, merged
 	URL   string    `json:"url"`
 	At    time.Time `json:"at"` // last mention
+	// Diagram is the first SVG attachment in an issue body, the architecture or flow chart the repo rule asks for.
+	Diagram string `json:"diagram,omitempty"`
 }
 
 // actRef is a mention; repo is empty when only the directory says which repository.
@@ -165,7 +167,7 @@ func (e *actEntry) links(gh *ghLinks) []ActLink {
 		}
 		l := ActLink{Repo: repo, Num: r.num, Kind: r.kind, At: r.at, URL: "https://github.com/" + repo + "/issues/" + strconv.Itoa(r.num)}
 		if ok && in.URL != "" {
-			l.Kind, l.Title, l.State, l.URL = in.Kind, in.Title, in.State, in.URL
+			l.Kind, l.Title, l.State, l.URL, l.Diagram = in.Kind, in.Title, in.State, in.URL, in.Diagram
 		}
 		out = append(out, l)
 		if len(out) == actLinksMax {
@@ -177,6 +179,7 @@ func (e *actEntry) links(gh *ghLinks) []ActLink {
 
 type ghInfo struct {
 	Kind, Title, State, URL string
+	Diagram                 string
 	missing                 bool // GitHub has no such issue, so the mention named the wrong repository
 	at                      time.Time
 	ttl                     time.Duration
@@ -272,12 +275,16 @@ func (g *ghLinks) info(repo string, num int) (ghInfo, bool) {
 				Title string `json:"title"`
 				State string `json:"state"`
 				URL   string `json:"html_url"`
+				Body  string `json:"body"`
 				Pull  *struct {
 					Merged *string `json:"merged_at"`
 				} `json:"pull_request"`
 			}
 			if err == nil && json.Unmarshal(out, &v) == nil && v.URL != "" {
 				got.Kind, got.Title, got.State, got.URL = "issue", v.Title, v.State, v.URL
+				if m := svgAsset.FindStringSubmatch(v.Body); m != nil {
+					got.Diagram = firstOf(m[1], m[2])
+				}
 				if v.Pull != nil {
 					got.Kind = "pr"
 					if v.Pull.Merged != nil {
@@ -291,7 +298,7 @@ func (g *ghLinks) info(repo string, num int) (ghInfo, bool) {
 			} else if notFound(out, err) {
 				got.missing, got.ttl = true, ghDoneTTL
 			} else if ok {
-				got.Kind, got.Title, got.State, got.URL = in.Kind, in.Title, in.State, in.URL
+				got.Kind, got.Title, got.State, got.URL, got.Diagram = in.Kind, in.Title, in.State, in.URL, in.Diagram
 			}
 			g.mu.Lock()
 			g.infos[key] = got

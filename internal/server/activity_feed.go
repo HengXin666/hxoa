@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -71,7 +73,7 @@ func absIn(root, p string) string {
 
 // ckptFrom cleans a checkpoint request. Steps belong to phase plan only; an
 // older client's plan is split from its decision when it has separators.
-func ckptFrom(req *proto.CkptReq) Ckpt {
+func ckptFrom(req *proto.CkptReq) (Ckpt, error) {
 	c := Ckpt{Phase: clip(req.Phase, 80), Decision: clip(req.Decision, 500), Why: clip(req.Why, 500),
 		Evidence: clip(req.Evidence, 300), Result: clip(req.Result, 300)}
 	if strings.TrimSpace(req.Phase) == "plan" {
@@ -86,7 +88,50 @@ func ckptFrom(req *proto.CkptReq) Ckpt {
 	if req.Step > 0 && req.Step <= 1000 {
 		c.Step = req.Step
 	}
-	return c
+	c.Input, c.Reason = clip(req.Input, 200), clip(req.Reason, 300)
+	switch strings.TrimSpace(req.Phase) {
+	case "plan":
+		switch {
+		case req.NoChange:
+			if strings.TrimSpace(req.Reason) == "" {
+				return c, errors.New("--nochange 要写为什么不用改")
+			}
+			c.NoChange = true
+		case req.Plan != nil:
+			if err := req.Plan.Check(); err != nil {
+				return c, err
+			}
+			p := *req.Plan
+			p.Items = append([]proto.PlanItem(nil), p.Items...)
+			p.Clip()
+			p.Arch = redact(p.Arch)
+			for i := range p.Items {
+				p.Items[i].How = redact(p.Items[i].How)
+			}
+			c.Plan = &p
+		}
+	case "step":
+		if !proto.StepStatus[req.Status] || strings.TrimSpace(req.Item) == "" {
+			return c, errors.New("hxoa step <id> start|done|blocked \"<这一步实际做了什么>\"")
+		}
+		c.Item, c.Status = clip(req.Item, 24), req.Status
+	}
+	return c, nil
+}
+
+// planVersion is the lane's plan version and a one-line count of its last change.
+func (a *activity) planVersion(k actKey) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.m[k]
+	if e == nil || e.st.plan == nil || len(e.st.plan.revs) == 0 {
+		return ""
+	}
+	r := e.st.plan.revs[len(e.st.plan.revs)-1]
+	if r.NoChange {
+		return fmt.Sprintf("计划 v%d (未改)", r.V)
+	}
+	return fmt.Sprintf("计划 v%d: +%d -%d ~%d", r.V, len(r.Added), len(r.Dropped), len(r.Changed))
 }
 
 // enrich adds what only the event log works out (repositories, files a

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -78,6 +79,8 @@ type AgentActivity struct {
 	Reworks int        `json:"reworks"`
 	// Steps is its todo: done, the current step, then pending items.
 	Steps []ActStep `json:"steps"`
+	// Spec is its structured plan with the revision history; nil until declared.
+	Spec *ActSpec `json:"spec,omitempty"`
 }
 
 type ActCurrent struct {
@@ -307,23 +310,58 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, re
 }
 
 // ckpt records a checkpoint: it closes the open step, plan steps replace the
-// plan, Step advances it. It returns the closed step's stats for the event
-// log; saved, when replaying, is what that log recorded.
-func (a *activity) ckpt(w actWho, at time.Time, c Ckpt, saved *StepStats) *StepStats {
+// plan, Step advances it; plan revisions, user inputs and item moves go to
+// the structured plan. It returns the stats of the step it closed for the
+// event log; saved, when replaying, is what that log recorded.
+func (a *activity) ckpt(w actWho, at time.Time, c Ckpt, saved *StepStats) (*StepStats, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
+	if c.Phase == "step" {
+		if e.st.plan == nil {
+			return nil, fmt.Errorf("%w: 还没有计划, 先 hxoa plan", errNoItem)
+		}
+		if it := e.st.plan.item(c.Item); it == nil || it.state == stepDropped {
+			return nil, fmt.Errorf("%w: 计划里没有 %q (先 hxoa plan 修订)", errNoItem, c.Item)
+		}
+	}
 	a.count(e, at, ActItem{At: at, Op: "ckpt", Act: c.Phase, Target: c.Decision})
 	e.ckpts++
-	e.noteRefs(refsIn(strings.Join([]string{c.Decision, c.Why, c.Evidence, c.Result}, "\n"), true), "", at)
+	refText := []string{c.Decision, c.Why, c.Evidence, c.Result}
+	if c.Plan != nil {
+		refText = append(refText, c.Plan.Issue)
+	}
+	e.noteRefs(refsIn(strings.Join(refText, "\n"), true), "", at)
 	e.ckpt = &ActCkpt{Phase: c.Phase, Decision: c.Decision, Result: c.Result, At: at}
 	e.ph.see(at, ckptSig(c))
 	ph := phaseKind("")
 	if p := e.ph.cur(); p != nil {
 		ph = p.Phase
 	}
-	closed := e.st.close(at, c, ph, e.ph.reworks, saved)
-	if len(c.Steps) > 0 && c.Phase == "plan" {
+	var closed *StepStats
+	switch {
+	case c.Phase == "step":
+		closed, _ = e.st.plan.move(at, c, saved)
+	case c.Phase == "input":
+		if e.st.plan != nil {
+			e.st.plan.pending = c.Decision
+		}
+	case c.Phase == "plan" && (c.Plan != nil || c.NoChange):
+		if e.st.plan == nil {
+			e.st.plan = &lanePlan{}
+		}
+		e.st.plan.revise(at, c)
+		e.plan = e.st.plan.legacy(at)
+	default:
+		closed = e.st.close(at, c, ph, e.ph.reworks, saved)
+	}
+	if modePhases[c.Phase] {
+		e.st.mode = strings.ToLower(firstLine(c.Decision))
+	}
+	if e.st.plan != nil && c.Phase == "step" {
+		e.plan = e.st.plan.legacy(at)
+	}
+	if len(c.Steps) > 0 && c.Phase == "plan" && c.Plan == nil {
 		e.plan = &ActPlan{Steps: append([]string(nil), c.Steps...), At: at}
 	}
 	if c.Step > 0 && e.plan != nil {
@@ -332,7 +370,7 @@ func (a *activity) ckpt(w actWho, at time.Time, c Ckpt, saved *StepStats) *StepS
 		}
 		e.plan.At = at
 	}
-	return closed
+	return closed, nil
 }
 
 // sweep drops expired execs and idle lanes; the caller holds a.mu.
@@ -391,6 +429,9 @@ func (e *actEntry) view(now time.Time, gh *ghLinks) AgentActivity {
 		Ckpts: e.ckpts, Fails: e.fails, Attention: e.attention(now), Links: e.links(gh),
 		Phases: append([]ActPhase{}, e.ph.list...), Reviews: e.ph.reviews, Reworks: e.ph.reworks,
 		Steps: e.steps(now),
+	}
+	if e.st.plan != nil {
+		v.Spec = e.st.plan.spec()
 	}
 	if e.lastErr != nil {
 		x := *e.lastErr

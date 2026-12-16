@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 // Observability log: which AGENTS.md, rules, skill and wiki files each
@@ -77,6 +79,14 @@ type Ckpt struct {
 	Result   string   `json:"result,omitempty"`
 	Steps    []string `json:"steps,omitempty"` // phase plan: the plan's steps
 	Step     int      `json:"step,omitempty"`  // step N of the plan is done
+	// structured plan: a revision (Plan or NoChange, with the user Input it
+	// answers), a user input still waiting on one, or an item moving (Item, Status)
+	Plan     *proto.PlanSpec `json:"plan,omitempty"`
+	Input    string          `json:"input,omitempty"`
+	Reason   string          `json:"reason,omitempty"`
+	NoChange bool            `json:"nochange,omitempty"`
+	Item     string          `json:"item,omitempty"`
+	Status   string          `json:"status,omitempty"`
 }
 
 const (

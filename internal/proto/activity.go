@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -9,6 +10,32 @@ import (
 // absent when none is set. Several workers sharing one token tell themselves
 // apart with it.
 const AgentHeader = "X-Hxoa-Agent"
+
+// ClientHeader carries the client version; clients before 2.18.0 send none.
+const (
+	ClientHeader  = "X-Hxoa-Client"
+	ClientVersion = "2.18.0"
+	PlanSince     = "2.18.0" // first client with hxoa plan and hxoa step
+)
+
+// AtLeast compares dotted versions numerically; "" is older than any.
+func AtLeast(v, min string) bool {
+	a, b := strings.Split(v, "."), strings.Split(min, ".")
+	if v == "" {
+		return false
+	}
+	for i := range b {
+		x, y := 0, 0
+		if i < len(a) {
+			fmt.Sscan(a[i], &x)
+		}
+		fmt.Sscan(b[i], &y)
+		if x != y {
+			return x > y
+		}
+	}
+	return true
+}
 
 var agentRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`)
 

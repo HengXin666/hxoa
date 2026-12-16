@@ -125,8 +125,23 @@ func isEntry(p string) bool {
 
 // pstackTasks holds each connection's task, keyed by the token that owns the session.
 type pstackTasks struct {
-	mu sync.Mutex
-	m  map[string]pstackTask
+	mu    sync.Mutex
+	m     map[string]pstackTask
+	hints map[string]string // key + rule -> the hint last pushed, so a hint repeats only when it changes
+}
+
+func (p *pstackTasks) hintOnce(key, rule, msg string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hints == nil {
+		p.hints = map[string]string{}
+	}
+	k := key + "\x00" + rule
+	if p.hints[k] == msg {
+		return false
+	}
+	p.hints[k] = msg
+	return true
 }
 
 func (p *pstackTasks) get(key string, s taskStep) pstackTask {

@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 // A lane's todo: steps cut by its checkpoints, each with what it consumed.
@@ -27,6 +29,8 @@ const (
 	stepDone    stepState = "done"
 	stepCurrent stepState = "current"
 	stepPending stepState = "pending"
+	stepBlocked stepState = "blocked"
+	stepDropped stepState = "dropped"
 )
 
 // StepStats is what a step consumed. N counts by kind (cmd, read, write,
@@ -44,17 +48,24 @@ type StatItem struct {
 }
 
 // ActStep is one todo item. Src says where it came from: ckpt (closed by a
-// checkpoint), plan (a planned item) or phase (no checkpoint, a phase).
+// checkpoint), plan (a planned item), phase (no checkpoint, a phase) or
+// loose (activity while no item of the structured plan was started).
 type ActStep struct {
-	Title   string     `json:"title,omitempty"`
-	Note    string     `json:"note,omitempty"` // the closing checkpoint's decision, or the phase's latest signal
-	State   stepState  `json:"state"`
-	Src     string     `json:"src"`
-	Phase   phaseKind  `json:"phase,omitempty"`
-	Start   *time.Time `json:"start,omitempty"`
-	End     *time.Time `json:"end,omitempty"`
-	Stats   *StepStats `json:"stats,omitempty"`
-	Summary string     `json:"summary,omitempty"`
+	ID      string          `json:"id,omitempty"` // structured plan item
+	Plan    *proto.PlanItem `json:"plan,omitempty"`
+	V       int             `json:"v,omitempty"`  // plan version that added it
+	CV      int             `json:"cv,omitempty"` // and that last changed it
+	Drift   []string        `json:"drift,omitempty"`
+	Off     []string        `json:"off,omitempty"` // written files outside the planned ones
+	Title   string          `json:"title,omitempty"`
+	Note    string          `json:"note,omitempty"` // the closing checkpoint's decision, or the phase's latest signal
+	State   stepState       `json:"state"`
+	Src     string          `json:"src"`
+	Phase   phaseKind       `json:"phase,omitempty"`
+	Start   *time.Time      `json:"start,omitempty"`
+	End     *time.Time      `json:"end,omitempty"`
+	Stats   *StepStats      `json:"stats,omitempty"`
+	Summary string          `json:"summary,omitempty"`
 }
 
 func (s *StepStats) empty() bool { return s == nil || len(s.N) == 0 }
@@ -131,6 +142,8 @@ type laneSteps struct {
 	cursor   int  // todo items before it are done
 	explicit bool // --step was used since the todo was set, so only --step moves the cursor
 	ckpts    int
+	plan     *lanePlan // the structured plan, once declared
+	mode     string    // the last mode checkpoint's playbook
 }
 
 // close ends the open step at a checkpoint and returns its stats for the
@@ -181,6 +194,9 @@ func (l *laneSteps) close(at time.Time, c Ckpt, ph phaseKind, reworks int, saved
 // view lists the steps: closed ones, the open one, then pending items.
 func (e *actEntry) steps(now time.Time) []ActStep {
 	l := &e.st
+	if l.plan != nil {
+		return l.plan.steps(now)
+	}
 	cur := e.ph.cur()
 	if l.ckpts == 0 && len(l.todo) == 0 {
 		return e.phaseSteps(now)
@@ -244,7 +260,11 @@ func tp(t time.Time) *time.Time {
 
 // tally counts an item on the open step and on the phase it landed in.
 func (e *actEntry) tally(kind, item string) {
-	e.st.open.add(kind, item)
+	if e.st.plan != nil {
+		e.st.plan.tally(kind, item, e.last)
+	} else {
+		e.st.open.add(kind, item)
+	}
 	if c := e.ph.cur(); c != nil {
 		if c.stats == nil {
 			c.stats = &StepStats{}
@@ -254,7 +274,11 @@ func (e *actEntry) tally(kind, item string) {
 }
 
 func (e *actEntry) tallyFail(kind, item string) {
-	e.st.open.fail(kind, item)
+	if e.st.plan != nil {
+		e.st.plan.tallyFail(kind, item)
+	} else {
+		e.st.open.fail(kind, item)
+	}
 	if c := e.ph.cur(); c != nil && c.stats != nil {
 		c.stats.fail(kind, item)
 	}

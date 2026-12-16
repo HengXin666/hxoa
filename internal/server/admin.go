@@ -35,6 +35,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 	}
 	s.activityRoute(mux)
+	s.diagramRoute(mux)
 	s.observeRoute(mux)
 	s.pushRoutes(mux)
 	s.syncRoutes(mux)
