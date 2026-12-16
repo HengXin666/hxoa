@@ -153,7 +153,7 @@ AGENTS.md 链在读取时计算, 不存: 同一令牌的事件按时间排, 间�
 
 - 一条检查点结束当前一步, 起点是上一条检查点 (或 lane 的第一次操作)。`mode` / `entry` / `playbook` / `plan` 检查点之前没有任何操作时不算一步
 - 待做项: `hxoa ckpt plan` 的步骤; 没有 plan 时, `hxoa ckpt mode <playbook>` 读 home 库 `.agents/pstack/skills/poteto-mode/playbooks/<playbook>.md` 的编号步骤 (每步取第一句, 最多 20 步) 预填, 这些步骤也记进那条检查点事件的 `ckpt.steps`, 重启可回放。新的 plan 或 mode 换掉待做项
-- 对应: 带 `--step N` 的检查点完成第 N 项; 不带的按顺序完成下一项, 但这份待做项里用过 `--step` 之后, 只有 `--step` 推进, 其余检查点按自己的阶段名单列一步
+- 对应: 带 `--step N` 的检查点完成第 N 项; 不带的按顺序完成下一项, 但这份待做项里用过 `--step` 之后, 只有 `--step` 推进, 其余检查点按自己 decision 的第一行单列一步
 - 统计: 每步累计 `stats.n` (cmd, read, write, test, test_fail, build, build_fail, commit, rework, 以后可加) 和 `stats.top` (每类最多 12 个不同条目, 带次数和失败数)。测试和构建按观测的 `verifyCmd` 认, 命令里有 test, pytest, vitest, playwright, 截图的算测试, 其余算构建
 - 摘要 `summary` 由统计拼出: 写了几个文件和共同目录, 前两个测试/构建命令的次数和失败, 没有写和检查时是读和命令数, 再加返工和提交次数
 - 持久化: 结束一步的检查点事件带 `stats` (这一步的统计), 回放时用它, 所以重启后已结束的步骤不变; 当前未结束的一步按日志重建, 是下限
@@ -197,7 +197,7 @@ type AgentActivity = {
   steps: Step[];         // Todo: 已完成, 当前一步 (最多一个), 待做; 没有时为 []
 };
 type Step = {
-  title?: string;        // 待做项, 或检查点的阶段名; 空时按 phase 显示
+  title?: string;        // 待做项, 或检查点 decision 的第一行; 空时按 phase 显示
   note?: string;         // 结束它的检查点 decision, 或阶段最近的信号
   state: "done" | "current" | "pending";
   src: "ckpt" | "plan" | "phase";
