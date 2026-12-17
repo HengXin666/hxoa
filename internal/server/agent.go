@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.24.0"
+const ServerVersion = "hxoad/2.25.0"
 
 type Server struct {
 	Store  *Store
@@ -69,19 +69,20 @@ func (l *opLog) list() []opEntry {
 }
 
 type reqCtx struct {
-	tok    *Token
-	ws     *Workspace
-	pstack PstackLevel // resolved for the connection that owns the session
-	root   string
-	branch string
-	base   string
-	secret string
-	agent  string // sub-agent from X-Hxoa-Agent, "" when none
-	sess   string // login session from X-Hxoa-Session, "" before 2.19.0
-	client string // client version from X-Hxoa-Client, "" before 2.18.0
-	obs    *obsCtx
-	ro     bool     // read only, from the login or the token in use
-	scope  []string // paths of the token in use; empty is the whole workspace
+	homeSync HomeSync // -H requests: the home checkout's last sync
+	tok      *Token
+	ws       *Workspace
+	pstack   PstackLevel // resolved for the connection that owns the session
+	root     string
+	branch   string
+	base     string
+	secret   string
+	agent    string // sub-agent from X-Hxoa-Agent, "" when none
+	sess     string // login session from X-Hxoa-Session, "" before 2.19.0
+	client   string // client version from X-Hxoa-Client, "" before 2.18.0
+	obs      *obsCtx
+	ro       bool     // read only, from the login or the token in use
+	scope    []string // paths of the token in use; empty is the whole workspace
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -127,6 +128,7 @@ func bearer(r *http.Request) string {
 // AgentHandler is the API exposed through the tunnel.
 func (s *Server) AgentHandler() http.Handler {
 	jobNotify = s.jobEnded
+	s.startHomeSync()
 	s.tasks.mu.Lock()
 	s.tasks.store = s.Store
 	s.tasks.mu.Unlock()
@@ -168,11 +170,10 @@ func (s *Server) AgentHandler() http.Handler {
 				return
 			}
 			c.root, c.branch, c.base = root, branch, base
-			if r.Header.Get(proto.HomeHeader) != "" && r.Header.Get(proto.HomeViewHeader) == "origin" && homeViewOps[op] {
-				if c.root, err = originView(root); err != nil {
-					writeErr(w, errf(proto.CodeBadRequest, "home 库 origin 视图不可用: "+err.Error()))
-					return
-				}
+			homeNote := ""
+			if r.Header.Get(proto.HomeHeader) != "" && ws.HomeLib && !ws.Workers {
+				c.homeSync = homeSyncFresh(ws.Name, ws.Path)
+				homeNote = homeSyncNote(c.homeSync)
 			}
 			if c.sess != "" && op != "bye" {
 				s.Store.ByeSession(who.ID, c.sess, false)
@@ -198,6 +199,9 @@ func (s *Server) AgentHandler() http.Handler {
 				if id != "" {
 					notes = append(notes, s.collab.drain(id)...)
 				}
+			}
+			if homeNote != "" {
+				notes = append(notes, homeNote)
 			}
 			setNotices(w, notes)
 			target, err := fn(w, r, c)
@@ -228,7 +232,7 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
 			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Attach: !c.ws.NoAttach, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack),
-			RO: c.ro, Paths: c.scope})
+			RO: c.ro, Paths: c.scope, HomeSync: homeSyncLine(c.homeSync)})
 		return "", nil
 	})
 	// Agent 自己把 worker 分支合进用户当前分支: 与面板的合并相同, 有冲突或用户目录有未提交修改就撤销并报错
