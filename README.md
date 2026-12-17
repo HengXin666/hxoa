@@ -60,6 +60,8 @@ docker compose up -d --build
 
 不管哪种, 新版都先放到数据目录 (`<数据目录>/bin/hxoad`), 跑 `-version` 校验通过才原地 exec 成新版 (PID 不变, systemd / Docker / 手动运行都一样); 任何一步失败, 正在运行的版本都不受影响。以后重启时, 装的旧二进制发现数据目录里有更新的版本 (版本号更高, 或同版本但构建得更晚) 会自动交给它。想回退就删掉 `<数据目录>/bin/hxoad`。更新和重启只在本机面板可用, 走不了 agent API, 远程管理令牌也调不到。2.8.0 之前的版本没有这个按钮, 需要手动换一次二进制。
 
+命令行: `hxoad upgrade [vX.Y.Z]` (不写版本就取最新) 下载本机架构的发布包, 按发布里的 `SHA256SUMS` 校验, 然后在后台 (setsid, 日志 `/tmp/hxoad-upgrade.log`) 备份并替换正在用的二进制 (`<文件>.bak-<旧版本>-<时间>`) 并重启: 有 HX-webx (`~/.hxwebx/agent-token`) 时经它的 API 停启服务 (`HXOA_WEBX_SERVICE`, 默认 `hxoa`), 保留它的启动包装; 否则按原命令行和环境直接重启。之后探 7070/7071, 30 秒内起不来就换回备份。可以从 `hxoa exec` 里跑, 后台那半不随 hxoad 退出。会话的 pstack mode 存在 `state.json` 的 `pstack_tasks`, 换版后不用重记; 计划和步骤从事件日志重放。
+
 ## 两种模式
 
 **direct (workers 关)**: AI 直接改你的目录, 改动马上能看到。适合只有一个 AI 在改, 或者你不熟悉 git。

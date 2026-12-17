@@ -128,7 +128,7 @@ func finished(v AgentActivity, in fateIn) string {
 		}
 		break
 	}
-	if in.bye[v.Tok] {
+	if in.bye[v.Tok] || in.bye[v.Tok+"|"+v.Session] {
 		return "bye"
 	}
 	return ""
@@ -152,6 +152,9 @@ func (s *Store) Byes() map[string]bool {
 		if t.Bye {
 			out[t.ID] = true
 		}
+	}
+	for k := range s.byeSess {
+		out[k] = true
 	}
 	return out
 }
