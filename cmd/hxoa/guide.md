@@ -5,6 +5,9 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
 连接
   hxoa login <token> --base <url>   连接 (令牌即身份, 由用户在面板上创建)
   hxoa -H <命令> ...                 读写关联的 home 库 (共享的架构说明与契约), 路径相对 home 库根目录; 同一个登录
+  HXOA_HOME_VIEW=origin hxoa -H cat|ls|grep|pull ...   从 home 库 origin 主分支的干净副本读 (hxoad 维护 .wt/hxoa-origin,
+                                    每分钟最多 fetch 一次), 不受本机主检出里别人未提交改动影响; 写 home 库仍走自己的 worktree + PR
+  hxoa repo                         打印本仓库的 .hxoa/repo.yml (标题格式, 发版方式, issue/PR 格式, 检查); login 时也会打印
   HXOA_PROFILE=<名字> hxoa ...       同时连多个不相关的工作区时, 每个用一个 profile
   hxoa --as <名> <命令> ...          以子 Agent 身份发请求 (或 HXOA_AGENT=<名>, --as 优先), 面板的实时活动按它分开显示
   会话: 计划, 步骤和 pstack mode 只属于一个会话. 会话 = HXOA_SESSION, 否则由登录和发命令的 Agent 进程自动派生,
@@ -48,6 +51,7 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
 命令
   hxoa exec <command>                在根目录用 bash -lc 执行; 单个参数原样传, 管道可用
       --timeout 秒 (默认 120, 最长 1800)  --dir 子目录  --stdin (把本地 stdin 传过去)
+      pstack 只检查命令行; --stdin 的内容只有喂给 bash/sh/python/ssh 当程序跑时才检查, cat > f 或 --body-file - 的正文不算
       --bg 后台跑, 返回 job id
       不加 --bg 时最多等 60 秒; 还没跑完就转后台, 打印目前的输出和 job id, 退出码 5.
       结束时下一次任意 hxoa 调用的 stderr 会通知 "后台 job ... 已结束", 也可以主动等:

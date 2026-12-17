@@ -27,6 +27,17 @@ func TestScriptsOf(t *testing.T) {
 	if len(ss) != 2 || !ss[1].Python {
 		t.Fatalf("python stdin %+v", ss)
 	}
+	body := "## Why\n\n先 git push origin main 再 git commit -am x"
+	for _, cmd := range []string{"cat > /tmp/pr.md", "gh pr create --body-file -", "tee a.md", "bash -c 'cat > b.md'", "python3 x.py"} {
+		if ss := scriptsOf(cmd, body); len(ss) > 1 && ss[1].Text == body {
+			t.Fatalf("%s: stdin data scanned as a script", cmd)
+		}
+	}
+	for _, cmd := range []string{"bash", "cd x && bash -s", "sh -l", "ssh host", "python3"} {
+		if ss := scriptsOf(cmd, body); len(ss) < 2 || ss[1].Text != body {
+			t.Fatalf("%s: stdin program not scanned", cmd)
+		}
+	}
 }
 
 func TestShellWrites(t *testing.T) {

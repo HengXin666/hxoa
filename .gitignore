@@ -3,4 +3,5 @@
 /.env
 /hxoa
 /hxoad
-/.hxoa/
+/.hxoa/*
+!/.hxoa/repo.yml

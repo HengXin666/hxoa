@@ -45,11 +45,8 @@ func UpgradeCLI(args []string, out io.Writer) int {
 }
 
 func upgrade(tag string, out io.Writer) error {
-	bin, err := os.Executable()
+	bin, err := serverBin()
 	if err != nil {
-		return err
-	}
-	if bin, err = filepath.EvalSymlinks(bin); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -154,7 +151,7 @@ func swapCLI(newBin, bin, v string) int {
 	old, _ := binaryVersion(bin)
 	bak := fmt.Sprintf("%s.bak-%s-%s", bin, strings.TrimPrefix(plainVersion(old), "v"), time.Now().Format("20060102150405"))
 	logf("== 切换 %s: %s -> %s, 备份 %s", bin, old, v, bak)
-	if err := installBin(bin, bak); err != nil {
+	if err := installBin(bak, bin); err != nil {
 		logf("备份失败, 不切换: %v", err)
 		return 1
 	}
@@ -327,4 +324,18 @@ func portsUp() bool {
 		time.Sleep(time.Second)
 	}
 	return false
+}
+
+// serverBin is the binary the running hxoad server started from, else this one.
+func serverBin() (string, error) {
+	for _, pid := range hxoadPids() {
+		if p, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
+			return strings.TrimSuffix(p, " (deleted)"), nil
+		}
+	}
+	p, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
 }

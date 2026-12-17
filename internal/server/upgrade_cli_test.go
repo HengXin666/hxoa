@@ -20,3 +20,15 @@ func TestCheckSum(t *testing.T) {
 		t.Fatal("a missing asset passed")
 	}
 }
+
+func TestInstallBinCopiesSrcToDst(t *testing.T) {
+	d := t.TempDir()
+	bin, bak := filepath.Join(d, "hxoad"), filepath.Join(d, "hxoad.bak")
+	os.WriteFile(bin, []byte("old"), 0o755)
+	if err := installBin(bak, bin); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(bak); string(raw) != "old" {
+		t.Fatalf("backup holds %q", raw)
+	}
+}
