@@ -221,8 +221,36 @@ func TestPstackTaskCuts(t *testing.T) {
 	if p.get("k", taskStep{at: t0.Add(2 * time.Minute), start: true}).mode {
 		t.Fatal("entry read after a write kept the mode")
 	}
-	if p.get("k", taskStep{at: t0.Add(EpisodeGap + 2*time.Minute), write: true}).mode {
+	if !p.get("k", taskStep{at: t0.Add(EpisodeGap + 2*time.Minute), write: true}).mode {
+		t.Fatal("waiting on CI lost the mode")
+	}
+	if p.get("k", taskStep{at: t0.Add(taskGap + 2*time.Minute), write: true}).mode {
 		t.Fatal("idle gap kept the mode")
+	}
+}
+
+func TestPstackModePerSessionAndRestart(t *testing.T) {
+	st, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now()
+	a, b := taskKey("t1", &reqCtx{sess: "s1"}), taskKey("t1", &reqCtx{sess: "s2"})
+	p := pstackTasks{store: st}
+	p.record(a, taskStep{at: t0, mode: true})
+	if p.get(b, taskStep{at: t0, write: true}).mode {
+		t.Fatal("a parallel session shares the mode")
+	}
+	st.mu.Lock()
+	st.saveLocked()
+	st.mu.Unlock()
+	st2, err := OpenStore(filepath.Dir(st.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := pstackTasks{store: st2}
+	if !q.get(a, taskStep{at: t0.Add(time.Minute), write: true}).mode {
+		t.Fatal("restart lost the mode")
 	}
 }
 

@@ -43,6 +43,8 @@ type config struct {
 	Remote string `json:"remote,omitempty"`
 	// Session tells this login apart from parallel ones on the same token; -H shares it
 	Session string `json:"session,omitempty"`
+	// sess is the session this command speaks for (sessionFor), never saved
+	sess string
 }
 
 // newSession is a fresh login session id.
@@ -135,7 +137,9 @@ func loadCfg() (*config, error) {
 	if c.Base == "" || c.Token == "" {
 		return nil, errors.New("还没连接, 先运行: hxoa login <token> --base <url>")
 	}
-	return c, nil
+	var err error
+	c.sess, err = sessionFor(c.Session)
+	return c, err
 }
 
 func saveCfg(c *config) error { return saveCfgAt(cfgPath(), c) }
@@ -178,8 +182,8 @@ func setAuth(req *http.Request, c *config) {
 	if agentName != "" {
 		req.Header.Set(proto.AgentHeader, agentName)
 	}
-	if c.Session != "" {
-		req.Header.Set(proto.SessionHeader, c.Session)
+	if s := firstNonEmpty(c.sess, c.Session); s != "" {
+		req.Header.Set(proto.SessionHeader, s)
 	}
 }
 
@@ -389,10 +393,7 @@ func run(args []string) error {
 	case "status", "hello", "whoami":
 		return cmdHello(c)
 	case "logout":
-		call(c, "POST", "/v1/bye", nil, nil, nil)
-		os.Remove(cfgPath())
-		fmt.Println("已断开")
-		return nil
+		return cmdLogout(c, rest)
 	case "ls":
 		return cmdLs(c, rest)
 	case "cat", "read":
@@ -455,6 +456,10 @@ func cmdLogin(token, base string) error {
 		return usage("login <token> --base <url>")
 	}
 	c := &config{Base: strings.TrimRight(base, "/"), Token: token, Session: newSession()}
+	var err error
+	if c.sess, err = sessionFor(c.Session); err != nil {
+		return err
+	}
 	var h proto.Hello
 	if err := call(c, "GET", "/v1/hello", url.Values{"via": {"login"}}, nil, &h); err != nil {
 		return err
@@ -463,6 +468,7 @@ func cmdLogin(token, base string) error {
 		return err
 	}
 	printHello(&h)
+	fmt.Println(sessionLine(c))
 	if h.Home != "" {
 		homeMode = true
 		printAgents(c, "home 库 "+h.Home+" 根目录, 先按它读相关契约, 读写 home 库用 hxoa -H")
@@ -511,6 +517,7 @@ func cmdHello(c *config) error {
 		return err
 	}
 	printHello(&h)
+	fmt.Println(sessionLine(c))
 	if c.Remote != "" {
 		fmt.Println(remoteLine(c.Remote))
 	}

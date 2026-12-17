@@ -221,7 +221,8 @@ func (s *Server) pstackGate(c *reqCtx, key string, lvl PstackLevel, x *gateCtx) 
 	if lvl == PstackOff {
 		return nil
 	}
-	x.task = s.tasks.get(key, x.step)
+	tk := taskKey(key, c)
+	x.task = s.tasks.get(tk, x.step)
 	x.lane = s.activity.gate(s.actWhoOf(c).key())
 	x.oldCli = !proto.AtLeast(c.client, proto.PlanSince)
 	for _, r := range gateRules {
@@ -237,11 +238,11 @@ func (s *Server) pstackGate(c *reqCtx, key string, lvl PstackLevel, x *gateCtx) 
 		if lvl == PstackEnforce && !soft {
 			return errf(proto.CodeDenied, "pstack 强制, 这次请求没有执行: "+msg)
 		}
-		if r.id != "mode" && s.tasks.hintOnce(key, r.id, msg) || r.id == "mode" && !x.task.warned {
+		if r.id != "mode" && s.tasks.hintOnce(tk, r.id, msg) || r.id == "mode" && !x.task.warned {
 			s.collab.push(key, "pstack 提示: "+msg)
 		}
 		if r.id == "mode" {
-			s.tasks.warn(key, x.step)
+			s.tasks.warn(tk, x.step)
 		}
 	}
 	return nil

@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.22.0"
+const ServerVersion = "hxoad/2.23.0"
 
 type Server struct {
 	Store  *Store
@@ -127,6 +127,9 @@ func bearer(r *http.Request) string {
 // AgentHandler is the API exposed through the tunnel.
 func (s *Server) AgentHandler() http.Handler {
 	jobNotify = s.jobEnded
+	s.tasks.mu.Lock()
+	s.tasks.store = s.Store
+	s.tasks.mu.Unlock()
 	s.startActivity()
 	s.startPush()
 	s.startSync()
@@ -165,6 +168,9 @@ func (s *Server) AgentHandler() http.Handler {
 				return
 			}
 			c.root, c.branch, c.base = root, branch, base
+			if c.sess != "" && op != "bye" {
+				s.Store.ByeSession(who.ID, c.sess, false)
+			}
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			s.watch(ws)
 			paths := peekPaths(r)
@@ -190,7 +196,7 @@ func (s *Server) AgentHandler() http.Handler {
 			setNotices(w, notes)
 			target, err := fn(w, r, c)
 			if err == nil {
-				s.tasks.record(owner, gx.step)
+				s.tasks.record(taskKey(owner, c), gx.step)
 				s.track(c, op, paths)
 				s.actOp(c, op, target, paths)
 				s.observe(c, op, r, paths)
@@ -235,7 +241,11 @@ func (s *Server) AgentHandler() http.Handler {
 		return c.ws.Branch(), nil
 	})
 	h("/v1/bye", "bye", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
-		s.Store.Bye(c.secret)
+		if c.sess == "" || r.URL.Query().Get("all") != "" {
+			s.Store.Bye(c.secret)
+		} else {
+			s.Store.ByeSession(c.tok.ID, c.sess, true)
+		}
 		s.tokenEvent("bye", c.tok, c.ws)
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return "", nil
