@@ -25,8 +25,8 @@ func cmdGH(c *config, args []string) error {
 // cmdGHAttach: a path that exists here is sent inline, any other path is
 // read from the workspace (the home repo with -H) by hxoad.
 func cmdGHAttach(c *config, args []string) error {
-	f := parse(args, "repo", "issue", "body-file", "edit-comment", "browser", "profile")
-	if len(f.pos) == 0 || f.str("repo") == "" {
+	f := parse(args, "repo", "issue", "body-file", "edit-comment", "browser", "profile", "from-plan")
+	if (len(f.pos) == 0 && f.str("from-plan") == "") || f.str("repo") == "" {
 		return usage(ghAttachUsage)
 	}
 	req := &proto.GHAttachReq{Repo: f.str("repo"), Browser: f.str("browser"), Profile: f.str("profile")}
@@ -42,6 +42,17 @@ func cmdGHAttach(c *config, args []string) error {
 		}
 	}
 	total := 0
+	if pf := f.str("from-plan"); pf != "" {
+		raw, err := os.ReadFile(pf)
+		if err != nil {
+			return err
+		}
+		p, err := parseDraftPlan(string(raw), !issueLine.MatchString(string(raw)))
+		if err != nil {
+			return usage(err.Error())
+		}
+		req.Files = append(req.Files, proto.AttachFile{Name: "plan-flow.svg", Data: planSVG(p)})
+	}
 	for _, p := range f.pos {
 		if b, err := os.ReadFile(p); err == nil {
 			total += len(b)

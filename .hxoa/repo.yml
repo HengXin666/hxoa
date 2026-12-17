@@ -1,0 +1,10 @@
+# hxoa 的流程约定 (hxoa login / hxoa repo 打印)
+title: "vX.Y.Z: 说明"   # PR 标题和 squash 提交标题; 要升次版本同时改 ServerVersion 和 proto.ClientVersion
+release: auto            # 推到 main 自动定版本发布, 不手推 tag
+issue: 正文至少一张 SVG 流程图或架构图 (hxoa start 或 hxoa gh attach --from-plan 自动画)
+pr: 正文 "## Why" + "Closes #N", squash 合并
+checks:
+  - go vet ./... && go test ./...
+  - 改了 web/ui 就 npm --prefix web/ui run build 并一起提交 web/static
+frontend: 面板组件用 @hx/ui; 截图 hxoa shot <路由>
+after_merge: 发版后 hxoad upgrade vX.Y.Z 换上
