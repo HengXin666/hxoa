@@ -991,6 +991,14 @@ func cmdExec(c *config, args []string) error {
 // not the job failing: retry with backoff; when the server stays unreachable,
 // say how to keep waiting instead of losing the job.
 func waitJob(c *config, r *proto.ExecReply) error {
+	if err := pollJob(c, r); err != nil {
+		return err
+	}
+	return printExec(r)
+}
+
+// pollJob waits for the job in r to finish, leaving its final reply in r.
+func pollJob(c *config, r *proto.ExecReply) error {
 	id, fails := r.Job, 0
 	for r.Running {
 		var next proto.ExecReply
@@ -1008,7 +1016,7 @@ func waitJob(c *config, r *proto.ExecReply) error {
 		meta("查询 job %s 失败 (%v), %d 秒后重试", id, err, 2*fails)
 		time.Sleep(time.Duration(2*fails) * time.Second)
 	}
-	return printExec(r)
+	return nil
 }
 
 // commitRe matches the server's: a git commit anywhere in the command line.

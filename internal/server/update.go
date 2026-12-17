@@ -245,28 +245,120 @@ func (u *Updater) apply(ctx context.Context) (string, error) {
 }
 
 func download(ctx context.Context, url, dst string) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("下载失败 HTTP %d", resp.StatusCode)
-	}
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, 200<<20))
-	f.Close()
-	if err == nil && n < 1<<20 {
-		err = fmt.Errorf("下载不完整 (%d 字节)", n)
-	}
+	os.Remove(dst)
+	err := downloadResume(ctx, url, dst, io.Discard)
 	if err != nil {
 		os.Remove(dst)
 	}
 	return err
+}
+
+// downloadIdle is how long a download may go without receiving a byte.
+var downloadIdle = 60 * time.Second
+
+const downloadTries = 3
+
+// downloadResume fetches url into dst, continuing a partial dst with an HTTP
+// Range request. There is no overall deadline: an attempt fails only when no
+// bytes arrive for downloadIdle, and each retry resumes where it stopped.
+// Progress lines go to progress. A failed download leaves dst for a later resume.
+func downloadResume(ctx context.Context, url, dst string, progress io.Writer) error {
+	var err error
+	for try := 1; try <= downloadTries; try++ {
+		if err = fetchRange(ctx, url, dst, progress); err == nil || ctx.Err() != nil {
+			break
+		}
+		fmt.Fprintf(progress, "%s 第 %d/%d 次下载中断: %v\n", time.Now().Format("15:04:05"), try, downloadTries, err)
+	}
+	if err != nil {
+		return err
+	}
+	if st, e := os.Stat(dst); e != nil || st.Size() < 1<<20 {
+		os.Remove(dst)
+		return fmt.Errorf("下载不完整 (%s)", dst)
+	}
+	return nil
+}
+
+func fetchRange(ctx context.Context, url, dst string, progress io.Writer) error {
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	have, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	idle := time.AfterFunc(downloadIdle, cancel)
+	defer idle.Stop()
+	stalled := func(err error) error {
+		if ctx.Err() != nil && !idle.Stop() {
+			return fmt.Errorf("%v 内没收到数据", downloadIdle)
+		}
+		return err
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if have > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return stalled(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && have > 0:
+		return nil // already complete; the checksum decides
+	case resp.StatusCode == http.StatusOK:
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		have = 0
+	case resp.StatusCode != http.StatusPartialContent:
+		return fmt.Errorf("下载失败 HTTP %d", resp.StatusCode)
+	}
+	total := int64(-1)
+	if resp.ContentLength >= 0 {
+		total = have + resp.ContentLength
+	}
+	buf, last := make([]byte, 64<<10), time.Now()
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			idle.Reset(downloadIdle)
+			if _, err := f.Write(buf[:n]); err != nil {
+				return err
+			}
+			have += int64(n)
+			if have > 200<<20 {
+				return errors.New("下载超过 200 MB")
+			}
+		}
+		done := rerr == io.EOF
+		if done || time.Since(last) >= 15*time.Second {
+			last = time.Now()
+			pct := ""
+			if total > 0 {
+				pct = fmt.Sprintf(" %d%%", have*100/total)
+			}
+			fmt.Fprintf(progress, "%s 已下载 %.1f MB%s\n", last.Format("15:04:05"), float64(have)/(1<<20), pct)
+		}
+		if done {
+			if total > 0 && have < total {
+				return fmt.Errorf("连接提前结束 (%d/%d 字节)", have, total)
+			}
+			return nil
+		}
+		if rerr != nil {
+			return stalled(rerr)
+		}
+	}
 }
 
 // Restart replaces this process with the staged binary.

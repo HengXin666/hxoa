@@ -169,15 +169,22 @@ func cmdShot(c *config, args []string) error {
 	for _, r := range f.pos {
 		cmd += " " + shellQuote(r)
 	}
+	src := strings.TrimPrefix(filepath.ToSlash(filepath.Join(f.str("dir"), "web/ui/dev/shots")), "/")
+	out := firstNonEmpty(f.str("out"), "shots")
+	// A worktree's first npm ci can take minutes: run as a job and wait in short polls.
 	var r proto.ExecReply
-	if err := call(c, "POST", "/v1/exec", nil, &proto.ExecReq{Cmd: cmd, Dir: f.str("dir"), Timeout: 300}, &r); err != nil {
+	if err := call(c, "POST", "/v1/exec", nil, &proto.ExecReq{Cmd: cmd, Dir: f.str("dir"), Timeout: 1500, Bg: true}, &r); err != nil {
+		return err
+	}
+	meta("截图在后台 job %s 里跑 (首次要 npm ci, 可能几分钟), 等它结束", r.Job)
+	r.Running = true
+	if err := pollJob(c, &r); err != nil {
+		meta("没等到结果: hxoa job %s --wait 50 看是否跑完, 跑完后 hxoa pull %s %s 取图", r.Job, src, out)
 		return err
 	}
 	if r.Code != 0 {
 		return fmt.Errorf("scripts/shot.sh 失败 (%d): %s", r.Code, strings.TrimSpace(r.Stderr+r.Stdout))
 	}
-	src := strings.TrimPrefix(filepath.ToSlash(filepath.Join(f.str("dir"), "web/ui/dev/shots")), "/")
-	out := firstNonEmpty(f.str("out"), "shots")
 	if err := cmdPull(c, []string{src, out}); err != nil {
 		return err
 	}
