@@ -127,7 +127,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			}
 			out = append(out, v)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "reach": s.reachBrief(), "workspaces": out, "server": ServerVersion})
+		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "reach": s.reachBrief(), "workspaces": out, "server": ServerVersion, "home_sync": homeSyncStatus()})
 	})
 
 	mux.HandleFunc("GET /api/ops", func(w http.ResponseWriter, r *http.Request) {

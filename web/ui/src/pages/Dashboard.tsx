@@ -29,6 +29,7 @@ import SessionView from "@/components/observe/SessionView";
 import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import ActivityView from "@/components/activity/ActivityView";
 import { AlertToggle, ReachBanner, useAlertPref, useReachAlert } from "@/components/ReachAlert";
+import { HomeSyncBanner } from "@/components/HomeSyncBanner";
 import { useRoute, type View } from "@/lib/routes";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -166,6 +167,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
       </header>
 
       <ReachBanner w={reachWatch} now={Date.now()} onOpen={() => setView({ kind: "net" })} />
+      <HomeSyncBanner list={state?.home_sync} />
 
       <div className="flex min-h-0 flex-1">
         {/* the activity view needs no workspace list, so narrow screens give it the full width */}
