@@ -16,9 +16,10 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { AgentActivity } from "@/lib/api";
+import type { AgentActivity, Remote } from "@/lib/api";
 import CIChip from "./CIChip";
 import { byState, LinkChip, mainRepo } from "./LinkChips";
+import RepoChip from "./RepoChip";
 import { connKey, laneKey, spaceKey, whyOf, type Monitor } from "./monitor";
 import { laneHref, saveScroll } from "./model";
 import { headline } from "./headline";
@@ -426,12 +427,14 @@ export default function ActivityTree({
   toggle,
   mon,
   hideMin,
+  remotes,
 }: {
   spaces: Space[];
   now: number;
   need: boolean;
   mon: Monitor;
   hideMin: number;
+  remotes?: Record<string, Remote[]>;
 } & Folds) {
   const cols = useColumnWidths({ columns: COLUMNS, storageKey: COLS_KEY });
   return (
@@ -451,6 +454,7 @@ export default function ActivityTree({
               <Fold open={open} onClick={() => toggle(sp.key)} label={sp.name} />
               <Icon className="size-4 shrink-0 text-muted-foreground" />
               <span className="font-semibold">{sp.name}</span>
+              <RepoChip remotes={remotes?.[sp.name]} compact className="max-w-[18rem] shrink-0" />
               {sp.root && (
                 <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={sp.root}>
                   {sp.root}

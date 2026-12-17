@@ -72,6 +72,8 @@ type Activity struct {
 	Now     time.Time       `json:"now"`
 	Agents  []AgentActivity `json:"agents"`
 	Monitor *ActMonitor     `json:"monitor,omitempty"`
+	// Remotes are each workspace's git remotes by workspace name (a lane's space)
+	Remotes map[string][]Remote `json:"remotes,omitempty"`
 }
 
 type AgentActivity struct {

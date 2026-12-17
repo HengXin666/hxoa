@@ -3,7 +3,7 @@ import * as React from "react";
 import { EyeOff, Radio, WifiOff, X } from "lucide-react";
 import { Skeleton } from "@hx/ui/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { ActMonitor, AgentActivity } from "@/lib/api";
+import type { ActMonitor, AgentActivity, Remote } from "@/lib/api";
 import AgentDetail from "./AgentDetail";
 import EmptyState from "./EmptyState";
 import ActivityTree from "./ActivityTree";
@@ -129,6 +129,7 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
         need={!!route.need}
         onStep={(step) => onRoute({ ...route, step })}
         onRestore={(a) => void mon.restore([`lane:${a.id}`], a.agent || a.label)}
+        remotes={data?.remotes}
       />
     );
   }
@@ -137,6 +138,7 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
     <Overview
       agents={agents}
       monitor={data?.monitor}
+      remotes={data?.remotes}
       seen={seen}
       loaded={!!data}
       error={error}
@@ -153,6 +155,7 @@ export default function ActivityView({ route, onRoute, onLogin }: { route: Activ
 function Overview({
   agents,
   monitor,
+  remotes,
   seen,
   loaded,
   error,
@@ -165,6 +168,7 @@ function Overview({
 }: {
   agents: AgentActivity[];
   monitor?: ActMonitor;
+  remotes?: Record<string, Remote[]>;
   seen: Record<string, Seen>;
   loaded: boolean;
   error?: string | null;
@@ -230,7 +234,7 @@ function Overview({
           {view === "removed" ? (
             <RemovedView agents={agents} hidden={monitor?.hidden ?? []} now={now} mon={mon} />
           ) : spaces.length ? (
-            <ActivityTree spaces={spaces} now={now} need={need} fold={fold} toggle={toggle} mon={mon} hideMin={monitor?.done_hide_min ?? 30} />
+            <ActivityTree spaces={spaces} now={now} need={need} fold={fold} toggle={toggle} mon={mon} hideMin={monitor?.done_hide_min ?? 30} remotes={remotes} />
           ) : (
             <p className="rounded-xl border bg-card px-4 py-6 text-center text-sm text-muted-foreground">
               {need ? "现在没有需要你处理的会话" : "所有会话都已移除或收起, 在 已移除 里可以恢复"}
