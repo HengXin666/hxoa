@@ -31,6 +31,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "upgrade" {
 		os.Exit(server.UpgradeCLI(os.Args[2:], os.Stdout))
 	}
+	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Println(server.ServerVersion)
+		return
+	}
 	data := flag.String("data", env("HXOA_DATA", defaultData()), "state directory")
 	agentAddr := flag.String("agent", env("HXOA_AGENT_ADDR", "127.0.0.1:7070"), "agent API listen address (tunnel target)")
 	adminAddr := flag.String("admin", env("HXOA_ADMIN_ADDR", "127.0.0.1:7071"), "panel listen address")
@@ -41,6 +45,10 @@ func main() {
 	quick := flag.Bool("quick-tunnel", false, "switch the managed tunnel to quick mode on start")
 	version := flag.Bool("version", false, "print version")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "hxoad: 不认识的命令 %q (子命令: version, upgrade, sync; 不带命令就是起服务)\n", flag.Arg(0))
+		os.Exit(2)
+	}
 	if *version {
 		fmt.Println(server.ServerVersion)
 		return
