@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -33,7 +34,14 @@ func UpgradeCLI(args []string, out io.Writer) int {
 	}
 	tag := ""
 	for _, a := range args {
-		if !strings.HasPrefix(a, "-") {
+		switch {
+		case a == "-h" || a == "--help" || a == "help":
+			fmt.Fprint(out, upgradeUsage)
+			return 0
+		case strings.HasPrefix(a, "-") || tag != "" || !tagRe.MatchString(a):
+			fmt.Fprintf(out, "hxoad upgrade: 不认识的参数 %q\n%s", a, upgradeUsage)
+			return 2
+		default:
 			tag = a
 		}
 	}
@@ -44,13 +52,21 @@ func UpgradeCLI(args []string, out io.Writer) int {
 	return 0
 }
 
+const upgradeUsage = `用法: hxoad upgrade [vX.Y.Z]
+  下载该版本 (不写就是最新版), 核对 SHA256SUMS 后在后台切换并重启 hxoad, 起不来就回滚.
+  下载 60 秒没收到数据才算失败, 断了按 Range 续传; 进度和结果写在 ` + upgradeLog + `
+`
+
+var tagRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
+
 func upgrade(tag string, out io.Writer) error {
 	bin, err := serverBin()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	// No overall deadline: a slow link may take many minutes; download fails
+	// only when no bytes arrive for downloadIdle.
+	ctx := context.Background()
 	if tag == "" {
 		r, err := latestRelease(ctx)
 		if err != nil {
@@ -62,12 +78,21 @@ func upgrade(tag string, out io.Writer) error {
 		tag = "v" + tag
 	}
 	base := "https://github.com/" + updateRepo + "/releases/download/" + tag + "/"
-	dir, err := os.MkdirTemp("", "hxoad-upgrade-")
+	// A fixed directory per version, so a rerun after a failure resumes the partial download.
+	dir := filepath.Join(os.TempDir(), "hxoad-upgrade-"+tag)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	lf, err := os.OpenFile(upgradeLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
+	defer lf.Close()
+	progress := io.MultiWriter(out, lf)
 	newBin := filepath.Join(dir, "hxoad")
-	if err := download(ctx, base+assetName(), newBin); err != nil {
+	fmt.Fprintf(progress, "%s == 下载 %s %s\n", time.Now().Format("15:04:05"), tag, assetName())
+	if err := downloadResume(ctx, base+assetName(), newBin, progress); err != nil {
+		fmt.Fprintf(progress, "%s 下载失败: %v (再跑同一条命令会续传)\n", time.Now().Format("15:04:05"), err)
 		return fmt.Errorf("下载 %s: %w", assetName(), err)
 	}
 	sums, err := fetchText(ctx, base+"SHA256SUMS")
@@ -76,6 +101,7 @@ func upgrade(tag string, out io.Writer) error {
 	}
 	sum, err := checkSum(newBin, assetName(), sums)
 	if err != nil {
+		os.Remove(newBin)
 		return err
 	}
 	v, err := binaryVersion(newBin)
@@ -87,11 +113,6 @@ func upgrade(tag string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "已下载 %s, sha256 %s 与 SHA256SUMS 一致\n", v, sum[:16])
 	cmd := exec.Command(newBin, "upgrade", "--swap", newBin, bin, v)
-	lf, err := os.OpenFile(upgradeLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer lf.Close()
 	cmd.Stdout, cmd.Stderr, cmd.Dir = lf, lf, "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
