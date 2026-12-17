@@ -199,6 +199,19 @@ export interface State {
   reach: ReachBrief;
   workspaces: WorkspaceView[];
   server: string;
+  home_sync?: HomeSync[];
+}
+
+/** A home library checkout hxoad keeps on origin/main. */
+export interface HomeSync {
+  repo: string;
+  name: string;
+  at: string;
+  branch?: string;
+  ahead: number;
+  behind: number;
+  error?: string;
+  skip?: string;
 }
 
 export interface Op {

@@ -65,6 +65,8 @@ type Hello struct {
 	// while it is set. Both come from the token the user made in the panel.
 	RO    bool     `json:"ro,omitempty"`
 	Paths []string `json:"paths,omitempty"`
+	// HomeSync is the -H checkout's sync with origin main, for hxoa -H status
+	HomeSync string `json:"home_sync,omitempty"`
 }
 
 type Entry struct {
@@ -227,10 +229,6 @@ const NoticeHeader = "X-Hxoa-Notice"
 // HomeHeader set by hxoa -H runs the request as the token paired with the
 // caller in its workspace's home library, so one login reaches both.
 const HomeHeader = "X-Hxoa-Home"
-
-// HomeViewHeader "origin" on a -H read serves it from a clean checkout of
-// the home repo's origin default branch instead of the local working copy.
-const HomeViewHeader = "X-Hxoa-Home-View"
 
 // TookHeader on every agent response is how many ms hxoad spent on the
 // request, so the client can tell network and tunnel time from server time.
