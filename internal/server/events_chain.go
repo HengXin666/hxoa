@@ -36,6 +36,7 @@ type Session struct {
 	Episodes   []Episode         `json:"episodes"`
 	Active     bool              `json:"active"`           // last event within the online window
 	Pstack     PstackLevel       `json:"pstack,omitempty"` // the connection's level now
+	Fate       *ActFate          `json:"fate,omitempty"`   // removed by the owner or auto-cleared; see obsFate
 	Events     []Event           `json:"events,omitempty"`
 }
 

@@ -77,11 +77,16 @@ GitHub 附件 (issue / PR 里的图片和文件)
        issue: #N
        arch: 怎么搭, 几行
        id | 标题 | 怎么做 (1-2 行) | 要动的文件或目录, 逗号分隔 | 怎么算做完
+     标题是面板上这个会话的大字: 简短中文动宾短语 (最多 20 字), 说这一步要达成什么
+       好: 观测页支持部分移除 / 校验计划项标题 / 换上新版 hxoad
+       差: 修改, fix bug, #e001, internal/server/x.go, cd web && npm run build  (命令放 how, 路径放 files)
+       强制 + 2.18 以上客户端: 不合格的标题整份计划被拒; 其他情况只提醒
   2. 每收到一条用户消息, 先改计划再干活:
        hxoa plan -f plan.txt --input "<这条消息一句话>" --reason "<为什么这样改>"   (增删改项, 换顺序都靠改文件)
        hxoa plan --nochange "<为什么不用改>" --input "<这条消息一句话>"
      集成能拿到用户消息时可自动记一条待修订: hxoa plan input "<消息>" (Claude Code 的 UserPromptSubmit hook 用 hxoa plan input --hook)
   3. 每项开始和结束各一行: hxoa step <id> start / hxoa step <id> done "<实际做了什么>" / hxoa step <id> blocked "<卡在哪>"
+     done 的说明一句简短中文 (最多 40 字), 面板显示成 上一步 ✓ ...; 写成命令或英文只提醒
      读写, 命令, 测试和用时自动记到进行中的那一项; 强制时没有计划, 有没修订的用户消息, 或没有进行中的项, 写入会被拒
   兼容: 这三条只对 hxoa 2.18.0 以上的客户端拦写入; 旧客户端在强制下也只收到提示, 升级后才拦 (hxoa version 看版本)
   旧的 hxoa ckpt plan "a; b" 和 --step N 还能用, 但不算结构化计划

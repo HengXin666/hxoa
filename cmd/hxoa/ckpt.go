@@ -113,9 +113,13 @@ func sendCkpt(c *config, req *proto.CkptReq, extra string) error {
 		TS     time.Time `json:"ts"`
 		Logged bool      `json:"logged"`
 		Plan   string    `json:"plan"`
+		Warn   []string  `json:"warn"`
 	}
 	if err := call(c, "POST", "/v1/ckpt", nil, req, &r); err != nil {
 		return err
+	}
+	for _, w := range r.Warn {
+		meta("提醒: %s", w)
 	}
 	if !r.Logged {
 		meta("ckpt 已收到, 但服务端没有开事件日志")

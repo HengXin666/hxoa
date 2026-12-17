@@ -23,6 +23,8 @@ type MonitorState struct {
 	Restored       map[string]time.Time `json:"restored,omitempty"` // lane id -> restored at
 	DoneHideMin    int                  `json:"done_hide_min,omitempty"`
 	IdleArchiveMin int                  `json:"idle_archive_min,omitempty"`
+	ObsHideMin     int                  `json:"obs_hide_min,omitempty"`    // observe: ended sessions auto-removed after
+	ObsRetainDays  int                  `json:"obs_retain_days,omitempty"` // observe: daily logs kept, 0 keeps all
 }
 
 func (m MonitorState) doneHide() time.Duration {
@@ -170,6 +172,8 @@ func (s *Store) RestoreLanes(keys []string, at time.Time) error {
 			delete(m.Hidden, k)
 			if id, ok := strings.CutPrefix(k, "lane:"); ok {
 				m.Restored[id] = at
+			} else if strings.HasPrefix(k, "obs:") {
+				m.Restored[k] = at
 			}
 		}
 	}, at)
@@ -227,14 +231,14 @@ type ActHidden struct {
 func (m MonitorState) view() *ActMonitor {
 	out := &ActMonitor{Hidden: []ActHidden{}, DoneHideMin: cmp0(m.DoneHideMin, defDoneHideMin), IdleArchiveMin: cmp0(m.IdleArchiveMin, defIdleArchiveMin)}
 	for k, at := range m.Hidden {
-		if !strings.HasPrefix(k, "lane:") {
+		if strings.HasPrefix(k, "conn:") || strings.HasPrefix(k, "space:") {
 			out.Hidden = append(out.Hidden, ActHidden{k, at})
 		}
 	}
 	return out
 }
 
-var monScopes = map[string]bool{"lane": true, "conn": true, "space": true}
+var monScopes = map[string]bool{"lane": true, "conn": true, "space": true, "obs": true, "oconn": true, "ospace": true}
 
 // monitorRoutes lets the owner dismiss, restore and tune what the overview shows.
 func (s *Server) monitorRoutes(mux *http.ServeMux) {
