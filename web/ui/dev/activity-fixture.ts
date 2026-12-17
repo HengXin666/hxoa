@@ -45,6 +45,14 @@ function spark(now: number, recent: Rec[], seed: number, busy: [number, number][
 const iso = (now: number, m: number) => new Date(now - m * MIN).toISOString();
 
 /** Times are laid out relative to `anchor`; `now` is the server clock, so timers advance between polls. */
+// hxoad's view of each workspace root's `git remote -v`: GitHub, a second remote behind +N, a non-GitHub host
+const gh = (name: string, repo: string) => ({ name, url: `git@github.com:${repo}.git`, host: "github.com", path: repo, repo, web: `https://github.com/${repo}` });
+const REMOTES: Activity["remotes"] = {
+  hxoa: [gh("origin", "HengXin666/hxoa"), gh("fork", "lolioa/hxoa"), { name: "vps", url: "ssh://git@vps.lolioa.com/srv/git/hxoa.git", host: "vps.lolioa.com", path: "srv/git/hxoa" }],
+  "HX-Home": [gh("origin", "HengXin666/HX-Home")],
+  "HX-AIOA": [{ name: "origin", url: "https://gitea.lolioa.com/hx/HX-AIOA.git", host: "gitea.lolioa.com", path: "hx/HX-AIOA" }],
+};
+
 export function activityFixture(anchor = Date.now(), clock = Date.now()): Activity {
   const now = anchor;
   const agents: AgentActivity[] = [];
@@ -411,5 +419,5 @@ export function activityFixture(anchor = Date.now(), clock = Date.now()): Activi
   monitorLanes(now, agents);
   const rank = { working: 0, idle: 1, quiet: 2 };
   agents.sort((a, b) => rank[a.state] - rank[b.state] || Date.parse(b.last) - Date.parse(a.last));
-  return { now: new Date(clock).toISOString(), agents };
+  return { now: new Date(clock).toISOString(), agents, remotes: REMOTES };
 }

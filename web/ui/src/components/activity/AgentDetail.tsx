@@ -5,7 +5,7 @@ import { ChevronRight, EyeOff, FolderGit2, KeyRound, RotateCcw } from "lucide-re
 import { Sparkline } from "@hx/ui/data";
 import { Card } from "@hx/ui/ui/card";
 import { Empty, EmptyDescription, EmptyTitle } from "@hx/ui/ui/empty";
-import type { AgentActivity } from "@/lib/api";
+import type { AgentActivity, Remote } from "@/lib/api";
 import { hrefOf } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import { LaneTitle, LastErr, NewSince } from "./LaneHead";
@@ -13,6 +13,7 @@ import AttentionList, { attentionRows } from "./AttentionList";
 import CkptLine from "./CkptLine";
 import FileChips from "./FileChips";
 import LinkChips from "./LinkChips";
+import RepoChip from "./RepoChip";
 import NowDoing from "./NowDoing";
 import { LiveBadge } from "./LiveBadge";
 import { Arch, NoPlan, Pending, PlanSteps, Versions } from "./PlanView";
@@ -106,6 +107,7 @@ export default function AgentDetail({
   need,
   onStep,
   onRestore,
+  remotes,
 }: {
   id: string;
   agents: AgentActivity[];
@@ -117,6 +119,7 @@ export default function AgentDetail({
   need: boolean;
   onStep: (i: number) => void;
   onRestore: (a: AgentActivity) => void;
+  remotes?: Record<string, Remote[]>;
 }) {
   const a = agents.find((x) => x.id === id);
   useScroll("detail", true);
@@ -157,6 +160,7 @@ export default function AgentDetail({
         <LiveBadge live={live(a, before, now)} />
         <NewSince a={a} seen={before} />
         <span className="ml-auto inline-flex items-center gap-3 text-xs text-muted-foreground">
+          <RepoChip remotes={remotes?.[a.space || a.ws]} />
           {a.ws !== (a.space || a.ws) && (
             <span className="inline-flex items-center gap-1" title="最后一次请求在 home 库">
               <FolderGit2 className="size-3.5" />

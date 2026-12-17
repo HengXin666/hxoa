@@ -260,7 +260,9 @@ func (a *activity) replay(dir string, store *Store, now time.Time) {
 // activityRoute is shared by the panel and remote admin (auth is the caller's).
 func (s *Server) activityRoute(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/activity", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, s.activity.snapshot(time.Now()))
+		v := s.activity.snapshot(time.Now())
+		v.Remotes = spaceRemotes(s.Store)
+		writeJSON(w, 200, v)
 	})
 }
 

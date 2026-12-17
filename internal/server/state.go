@@ -35,6 +35,10 @@ type Workspace struct {
 	HomeLib bool        `json:"home_lib,omitempty"`
 	Pstack  PstackLevel `json:"pstack,omitempty"` // default for its connections; "" is automatic
 	Created time.Time   `json:"created"`
+	// Remotes are the root's git remotes, origin first, read by hxoad on
+	// connect and plan (see remotes.go); RemotesAt is when they were read.
+	Remotes   []Remote  `json:"remotes,omitempty"`
+	RemotesAt time.Time `json:"remotes_at,omitempty"`
 }
 
 // Token is one connection identity. Deleting it cuts that agent off at once and
