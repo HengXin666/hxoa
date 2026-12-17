@@ -1,5 +1,5 @@
 // Types and labels for the observability page, mirroring GET /api/observe.
-import { api } from "@/lib/api";
+import { api, type ActFate } from "@/lib/api";
 
 export type CellState = "read" | "delivered" | "missed" | "late" | "none";
 
@@ -91,6 +91,8 @@ export interface Session {
   ckpts: (Ckpt & { at: string; ws: string })[];
   verified?: "ok" | "stale" | "none";
   pstack?: "off" | "hint" | "enforce"; // the connection's level now
+  /** active: listed; dismissed (why obs | oconn | ospace) or archived (ended past hide_min): in 已移除 */
+  fate?: ActFate;
   flow?: Flow;
   episodes: Episode[];
   active: boolean;
@@ -138,6 +140,14 @@ export interface Overview {
   dir: string;
   sessions: Session[];
   baseline: Baseline;
+  monitor?: ObsMonitor;
+}
+
+/** Cleanup settings; hidden lists removed connections (oconn:<tok>) and workspaces (ospace:<name>). */
+export interface ObsMonitor {
+  hidden: { key: string; at: string }[];
+  hide_min: number;
+  retain_days: number;
 }
 
 export async function fetchSessions(range: Range): Promise<Overview> {

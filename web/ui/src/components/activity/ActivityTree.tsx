@@ -31,7 +31,7 @@ export const COLS = "grid grid-cols-[1rem_4.5rem_minmax(0,1fr)_7rem_minmax(0,12r
 /** Hover-only controls stay visible while something is selected or focused. */
 const HOVER = "opacity-0 group-hover:opacity-100 focus-visible:opacity-100";
 
-function Pick({ k, mon, label }: { k: string; mon: Monitor; label: string }) {
+export function Pick({ k, mon, label }: { k: string; mon: Monitor; label: string }) {
   const on = mon.sel.has(k);
   return (
     <input
@@ -44,7 +44,7 @@ function Pick({ k, mon, label }: { k: string; mon: Monitor; label: string }) {
   );
 }
 
-function HideBtn({ onClick, label, text }: { onClick: () => void; label: string; text?: boolean }) {
+export function HideBtn({ onClick, label, text }: { onClick: () => void; label: string; text?: boolean }) {
   return (
     <button
       type="button"

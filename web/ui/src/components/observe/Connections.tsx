@@ -1,10 +1,13 @@
 // Overview tab: every connection at a glance, what it is on now, its tasks and where the problems are.
-import { AlertTriangle, CircleCheck, GitCommitHorizontal, ListChecks, Plug } from "lucide-react";
+import { AlertTriangle, CircleCheck, FolderGit2, GitCommitHorizontal, KeyRound, ListChecks, Plug } from "lucide-react";
+import { HideBtn, Pick } from "@/components/activity/ActivityTree";
+import type { Monitor } from "@/components/activity/monitor";
 import { Badge } from "@hx/ui/ui/badge";
 import { StatTile } from "@hx/ui/data";
 import { cn } from "@/lib/utils";
 import { LABEL } from "@/components/flow/stages";
 import { clock, OUTCOME, PROBLEM, problemCount, span, when, type Episode, type Session } from "./model";
+import { obsKey, oconnKey, ospaceKey } from "./prune";
 
 type Open = (id: string, ep?: number) => void;
 
@@ -43,13 +46,38 @@ export function EpisodeTrack({ s, onOpen, current }: { s: Session; onOpen?: Open
   );
 }
 
-function ConnectionRow({ s, onOpen }: { s: Session; onOpen: Open }) {
+function ScopeBtn({ icon: Icon, label, onClick }: { icon: typeof KeyRound; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={"移除整组: " + label}
+      aria-label={"移除整组 " + label}
+      className="relative z-10 rounded p-1 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+    >
+      <Icon className="size-3.5" />
+    </button>
+  );
+}
+
+function ConnectionRow({ s, onOpen, mon }: { s: Session; onOpen: Open; mon?: Monitor }) {
   const last = s.episodes[s.episodes.length - 1];
   const stage = last?.steps[last.steps.length - 1]?.stage;
   const problems = problemCount(s);
   return (
-    <button onClick={() => onOpen(s.id)} className="hover:bg-accent/50 grid w-full cursor-pointer gap-2 px-4 py-3 text-left">
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpen(s.id)}
+      onKeyDown={(e) => e.key === "Enter" && onOpen(s.id)}
+      className={cn("group hover:bg-accent/50 grid w-full cursor-pointer gap-2 px-4 py-3 text-left", mon?.sel.has(obsKey(s)) && "bg-primary/5")}
+    >
       <div className="flex flex-wrap items-center gap-2 text-sm">
+        {mon && (
+          <span onClick={(e) => e.stopPropagation()} className="flex">
+            <Pick k={obsKey(s)} mon={mon} label={s.label} />
+          </span>
+        )}
         <Badge variant="outline" dot={s.active ? "success" : "muted"} live={s.active}>
           {s.active ? "活跃" : "已结束"}
         </Badge>
@@ -64,6 +92,15 @@ function ConnectionRow({ s, onOpen }: { s: Session; onOpen: Open }) {
               {problems} 个问题
             </Badge>
           )}
+          {mon && (
+            <span onClick={(e) => e.stopPropagation()} className="flex items-center">
+              <HideBtn onClick={() => void mon.hide([obsKey(s)], s.label)} label={s.label} />
+              <ScopeBtn icon={KeyRound} label={"连接 " + s.label} onClick={() => void mon.hide([oconnKey(s.tok)], "连接 " + s.label)} />
+              {s.workspaces.map((w) => (
+                <ScopeBtn key={w} icon={FolderGit2} label={"工作区 " + w} onClick={() => void mon.hide([ospaceKey(w)], "工作区 " + w)} />
+              ))}
+            </span>
+          )}
         </span>
       </div>
       {last && (
@@ -77,7 +114,7 @@ function ConnectionRow({ s, onOpen }: { s: Session; onOpen: Open }) {
         </div>
       )}
       <EpisodeTrack s={s} onOpen={onOpen} />
-    </button>
+    </div>
   );
 }
 
@@ -115,7 +152,7 @@ function Attention({ sessions, onOpen }: { sessions: Session[]; onOpen: Open }) 
   );
 }
 
-export default function Connections({ sessions, onOpen }: { sessions: Session[]; onOpen: Open }) {
+export default function Connections({ sessions, onOpen, mon }: { sessions: Session[]; onOpen: Open; mon?: Monitor }) {
   const ordered = [...sessions].sort((a, b) => Number(b.active) - Number(a.active) || ms(a.end, b.end));
   const eps = sessions.flatMap((s) => s.episodes);
   const bad = eps.filter((e) => e.problems.length).length;
@@ -150,7 +187,7 @@ export default function Connections({ sessions, onOpen }: { sessions: Session[];
         </div>
         <div className="bg-card divide-y rounded-xl border">
           {ordered.map((s) => (
-            <ConnectionRow key={s.id} s={s} onOpen={onOpen} />
+            <ConnectionRow key={s.id} s={s} onOpen={onOpen} mon={mon} />
           ))}
         </div>
       </div>
