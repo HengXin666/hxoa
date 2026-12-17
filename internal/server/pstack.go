@@ -80,6 +80,10 @@ func cutsTask(idle time.Duration, start, write, wrote, committed bool) bool {
 	return idle > EpisodeGap || (start && wrote) || (write && committed)
 }
 
+// taskGap: a session idle this long loses its mode. Sessions are per agent,
+// so waiting on CI or the user keeps the chosen mode.
+const taskGap = 2 * time.Hour
+
 // taskStep is what one agent request means for the task state.
 type taskStep struct {
 	at    time.Time
@@ -100,7 +104,7 @@ type pstackTask struct {
 
 // at is the task as it stands when s arrives; a fresh task has no last step.
 func (t pstackTask) at(s taskStep) pstackTask {
-	if !t.last.IsZero() && cutsTask(s.at.Sub(t.last), s.start, s.write, t.wrote, false) {
+	if !t.last.IsZero() && (s.at.Sub(t.last) > taskGap || cutsTask(0, s.start, s.write, t.wrote, false)) {
 		return pstackTask{}
 	}
 	return t
@@ -123,11 +127,34 @@ func isEntry(p string) bool {
 	return path.Base(path.Dir(p)) == "poteto-mode" && (path.Base(p) == "SKILL.md" || path.Base(p) == "worker.md")
 }
 
-// pstackTasks holds each connection's task, keyed by the token that owns the session.
+// taskKey is the session a pstack task belongs to: the owning token, the
+// sub-agent and the login session, so parallel agents keep their own mode.
+func taskKey(owner string, c *reqCtx) string { return owner + "|" + c.agent + "|" + c.sess }
+
+// pstackTasks holds each session's task; store, when set, keeps them across restarts.
 type pstackTasks struct {
-	mu    sync.Mutex
-	m     map[string]pstackTask
-	hints map[string]string // key + rule -> the hint last pushed, so a hint repeats only when it changes
+	mu     sync.Mutex
+	m      map[string]pstackTask
+	hints  map[string]string // key + rule -> the hint last pushed, so a hint repeats only when it changes
+	store  *Store
+	loaded bool
+}
+
+// loadLocked reads the saved tasks once.
+func (p *pstackTasks) loadLocked() {
+	if p.loaded {
+		return
+	}
+	p.loaded = true
+	if p.m == nil {
+		p.m = map[string]pstackTask{}
+	}
+	if p.store == nil {
+		return
+	}
+	for k, v := range p.store.PstackTasks() {
+		p.m[k] = pstackTask{last: v.Last, mode: v.Mode, wrote: v.Wrote}
+	}
 }
 
 func (p *pstackTasks) hintOnce(key, rule, msg string) bool {
@@ -147,6 +174,7 @@ func (p *pstackTasks) hintOnce(key, rule, msg string) bool {
 func (p *pstackTasks) get(key string, s taskStep) pstackTask {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.loadLocked()
 	return p.m[key].at(s)
 }
 
@@ -154,18 +182,18 @@ func (p *pstackTasks) get(key string, s taskStep) pstackTask {
 func (p *pstackTasks) record(key string, s taskStep) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.m == nil {
-		p.m = map[string]pstackTask{}
+	p.loadLocked()
+	t := p.m[key].with(s)
+	p.m[key] = t
+	if p.store != nil {
+		p.store.SavePstackTask(key, PstackTaskState{Last: t.last, Mode: t.mode, Wrote: t.wrote})
 	}
-	p.m[key] = p.m[key].with(s)
 }
 
 func (p *pstackTasks) warn(key string, s taskStep) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.m == nil {
-		p.m = map[string]pstackTask{}
-	}
+	p.loadLocked()
 	t := p.m[key].at(s)
 	t.warned = true
 	p.m[key] = t
@@ -177,4 +205,59 @@ func pstackShown(l PstackLevel) string {
 		return ""
 	}
 	return string(l)
+}
+
+// PstackTaskState is a session's task as state.json keeps it.
+type PstackTaskState struct {
+	Last  time.Time `json:"last"`
+	Mode  bool      `json:"mode,omitempty"`
+	Wrote bool      `json:"wrote,omitempty"`
+}
+
+// PstackTasks returns a copy of the saved session tasks.
+func (s *Store) PstackTasks() map[string]PstackTaskState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]PstackTaskState, len(s.tasks))
+	for k, v := range s.tasks {
+		out[k] = v
+	}
+	return out
+}
+
+// SavePstackTask keeps one session's task, dropping tasks idle past taskGap.
+func (s *Store) SavePstackTask(key string, t PstackTaskState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tasks == nil {
+		s.tasks = map[string]PstackTaskState{}
+	}
+	if old, ok := s.tasks[key]; ok && old == t {
+		return
+	}
+	s.tasks[key] = t
+	for k, v := range s.tasks {
+		if t.Last.Sub(v.Last) > taskGap {
+			delete(s.tasks, k)
+		}
+	}
+	s.dirty = true
+}
+
+// ByeSession marks one login session of a token as logged out; any later
+// request of that session clears it.
+func (s *Store) ByeSession(tok, sess string, bye bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := tok + "|" + sess
+	if !bye {
+		if s.byeSess[k] {
+			delete(s.byeSess, k)
+		}
+		return
+	}
+	if s.byeSess == nil {
+		s.byeSess = map[string]bool{}
+	}
+	s.byeSess[k] = true
 }

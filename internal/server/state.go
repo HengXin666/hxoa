@@ -74,6 +74,8 @@ type stateFile struct {
 	Observe    *Baseline     `json:"observe,omitempty"`
 	Push       *PushConfig   `json:"push,omitempty"`
 	Monitor    *MonitorState `json:"monitor,omitempty"`
+	// PstackTasks keeps each session's chosen mode across restarts
+	PstackTasks map[string]PstackTaskState `json:"pstack_tasks,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -88,6 +90,8 @@ type Store struct {
 	baseline  Baseline
 	push      PushConfig
 	monitor   MonitorState
+	tasks     map[string]PstackTaskState
+	byeSess   map[string]bool // tok|sess logged out, in memory only
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -133,6 +137,7 @@ func OpenStore(dir string) (*Store, error) {
 		if f.Monitor != nil {
 			s.monitor = *f.Monitor
 		}
+		s.tasks = f.PstackTasks
 		if s.migrateHomeLibsLocked() {
 			if err := s.saveLocked(); err != nil {
 				return nil, err
