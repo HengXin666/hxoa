@@ -150,6 +150,7 @@ func (l *EventLog) Flush() {
 }
 
 func (l *EventLog) run() {
+	l.prune(time.Now())
 	for fn := range l.ch {
 		l.apply(fn)
 	}
@@ -181,6 +182,9 @@ func (l *EventLog) write(e Event) {
 		f, err := os.OpenFile(filepath.Join(l.dir, day+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return
+		}
+		if l.day != "" {
+			l.prune(e.TS)
 		}
 		l.f, l.day = f, day
 	}

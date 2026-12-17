@@ -147,7 +147,14 @@ func TestPstackEnforce(t *testing.T) {
 	if code, body, _ := agentCall(t, s, tok, "/v1/write", write); code != 403 || !strings.Contains(body, "hxoa plan") {
 		t.Fatalf("write after mode, before a plan: %d %s", code, body)
 	}
-	plan := `{"phase":"plan","decision":"计划 1 项","plan":{"issue":"#1","arch":"one file","items":[{"id":"a","title":"A","how":"write it","files":["a.txt"],"check":"cat a.txt"}]}}`
+	vague := `{"phase":"plan","decision":"计划 1 项","plan":{"issue":"#1","arch":"one file","items":[{"id":"a","title":"fix","how":"write it","files":["a.txt"],"check":"cat a.txt"}]}}`
+	if code, body, _ := agentCall(t, s, tok, "/v1/ckpt", vague); code != 400 || !strings.Contains(body, "好:") {
+		t.Fatalf("vague title under enforce: %d %s", code, body)
+	}
+	if code, body, _ := agentCallAs(t, s, tok, "", "/v1/ckpt", vague); code != 200 || !strings.Contains(body, "warn") {
+		t.Fatalf("a client before 2.18 must only be warned about titles: %d %s", code, body)
+	}
+	plan := `{"phase":"plan","decision":"计划 1 项","plan":{"issue":"#1","arch":"one file","items":[{"id":"a","title":"写出 a 文件","how":"write it","files":["a.txt"],"check":"cat a.txt"}]}}`
 	if code, body, _ := agentCall(t, s, tok, "/v1/ckpt", plan); code != 200 {
 		t.Fatalf("plan: %d %s", code, body)
 	}
