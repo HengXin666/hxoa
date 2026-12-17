@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.26.1"
+const ServerVersion = "hxoad/2.27.0"
 
 type Server struct {
 	Store  *Store
@@ -30,6 +30,7 @@ type Server struct {
 	activity activity
 	push     pusher  // heartbeat and token events to an outside receiver
 	wsync    syncMgr // workspace sync with a peer hxoad
+	remotes  remoteScan
 }
 
 func (s *Server) PublicURL() string { return s.Tunnel.URL() }
@@ -135,6 +136,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.startActivity()
 	s.startPush()
 	s.startSync()
+	s.refreshAllRemotes()
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
 		mux.HandleFunc(path, func(rw http.ResponseWriter, r *http.Request) {
@@ -226,6 +228,7 @@ func (s *Server) AgentHandler() http.Handler {
 	decode := decodeJSON
 
 	h("/v1/hello", "hello", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
+		s.refreshRemotes(c.ws, false)
 		mode := "direct"
 		if c.ws.Workers {
 			mode = "worker"
@@ -388,6 +391,9 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		if strings.TrimSpace(req.Phase) == "" || strings.TrimSpace(req.Decision) == "" {
 			return "", errf(proto.CodeBadRequest, "phase 和 decision 不能为空")
+		}
+		if strings.TrimSpace(req.Phase) == "plan" {
+			s.refreshRemotes(c.ws, false)
 		}
 		warn, err := titleGate(c, &req)
 		if err != nil {

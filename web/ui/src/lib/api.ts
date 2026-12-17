@@ -290,7 +290,11 @@ export interface UpdateInfo {
 }
 
 /** GET /api/activity: what every agent connected through hxoa is doing (contract section 4). */
-export type Activity = { now: string; agents: AgentActivity[]; monitor?: ActMonitor };
+/** One git remote of a workspace root as hxoad read it; repo and web only for GitHub. */
+export type Remote = { name: string; url: string; host?: string; path?: string; repo?: string; web?: string };
+
+/** remotes: each workspace's git remotes by workspace name (a lane's space), origin first. */
+export type Activity = { now: string; agents: AgentActivity[]; monitor?: ActMonitor; remotes?: Record<string, Remote[]> };
 
 /** Overview section of a lane, worked out by hxoad: why is lane | conn | space for a dismissal, plan | merged | closed | bye when done, idle when archived; at is the dismissal or the lane's last move. */
 export type ActFate = { status: "active" | "done" | "archived" | "dismissed"; why?: string; at: string; hidden?: boolean; revived?: boolean };
