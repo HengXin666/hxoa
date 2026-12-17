@@ -178,6 +178,9 @@ func setAuth(req *http.Request, c *config) {
 	req.Header.Set(proto.ClientHeader, proto.ClientVersion)
 	if homeMode {
 		req.Header.Set(proto.HomeHeader, "1")
+		if v := os.Getenv("HXOA_HOME_VIEW"); v != "" {
+			req.Header.Set(proto.HomeViewHeader, v)
+		}
 	}
 	if agentName != "" {
 		req.Header.Set(proto.AgentHeader, agentName)
@@ -392,6 +395,11 @@ func run(args []string) error {
 	switch cmd {
 	case "status", "hello", "whoami":
 		return cmdHello(c)
+	case "repo":
+		if !printRepoProfile(c) {
+			fmt.Println("这个仓库没有 .hxoa/repo.yml, 按 AGENTS.md 做")
+		}
+		return nil
 	case "logout":
 		return cmdLogout(c, rest)
 	case "ls":
@@ -475,6 +483,7 @@ func cmdLogin(token, base string) error {
 		homeMode = false
 	}
 	printAgents(c, "项目库 "+h.Workspace+" 根目录, 动手前按它的规则和流程做")
+	printRepoProfile(c)
 	return nil
 }
 
