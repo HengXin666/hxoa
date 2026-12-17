@@ -5,3 +5,4 @@
 /hxoad
 /.hxoa/*
 !/.hxoa/repo.yml
+/web/ui/dev/shots/
