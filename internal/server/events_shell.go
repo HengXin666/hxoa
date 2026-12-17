@@ -27,6 +27,7 @@ var sshArgOpts = map[string]bool{"-o": true, "-i": true, "-p": true, "-l": true,
 
 // scriptsOf lists cmd, the stdin it feeds an interpreter, and every command
 // line nested in them (bash -c, ssh host '...', echo <base64> | base64 -d | bash).
+// stdin fed to anything else (cat > f, gh --body-file -) is data, not scanned.
 func scriptsOf(cmd, stdin string) []script {
 	out := []script{{Text: cmd}}
 	if stdin != "" {
@@ -34,9 +35,10 @@ func scriptsOf(cmd, stdin string) []script {
 		if segs := shellSegments(cmd); len(segs) > 0 {
 			w = command(segs[len(segs)-1])
 		}
-		if len(w) > 0 && strings.HasPrefix(path.Base(w[0]), "python") {
+		switch stdinRunner(w) {
+		case "python":
 			out = append(out, script{Text: stdin, Python: true})
-		} else {
+		case "shell":
 			out = append(out, script{Text: stdin})
 		}
 	}
@@ -219,4 +221,48 @@ func scratchPath(p string) bool {
 		}
 	}
 	return false
+}
+
+// stdinRunner says whether the command w runs its stdin as a program: a
+// shell or python with no -c and no script file, or ssh with no command.
+func stdinRunner(w []string) string {
+	if len(w) == 0 {
+		return ""
+	}
+	name, args := path.Base(w[0]), w[1:]
+	plain := func() bool {
+		for _, a := range args {
+			switch {
+			case a == "-" || a == "-s":
+				return true
+			case strings.HasPrefix(a, redirMark):
+			case strings.HasPrefix(a, "--"):
+			case strings.HasPrefix(a, "-"):
+				if strings.ContainsRune(a, 'c') {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	switch {
+	case shellNames[name] && plain():
+		return "shell"
+	case strings.HasPrefix(name, "python") && plain():
+		return "python"
+	case name == "ssh":
+		j := 0
+		for j < len(args) && strings.HasPrefix(args[j], "-") {
+			if sshArgOpts[args[j]] {
+				j++
+			}
+			j++
+		}
+		if j+1 >= len(args) {
+			return "shell"
+		}
+	}
+	return ""
 }

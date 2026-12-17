@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.23.0"
+const ServerVersion = "hxoad/2.24.0"
 
 type Server struct {
 	Store  *Store
@@ -168,6 +168,12 @@ func (s *Server) AgentHandler() http.Handler {
 				return
 			}
 			c.root, c.branch, c.base = root, branch, base
+			if r.Header.Get(proto.HomeHeader) != "" && r.Header.Get(proto.HomeViewHeader) == "origin" && homeViewOps[op] {
+				if c.root, err = originView(root); err != nil {
+					writeErr(w, errf(proto.CodeBadRequest, "home 库 origin 视图不可用: "+err.Error()))
+					return
+				}
+			}
 			if c.sess != "" && op != "bye" {
 				s.Store.ByeSession(who.ID, c.sess, false)
 			}

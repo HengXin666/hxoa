@@ -228,6 +228,10 @@ const NoticeHeader = "X-Hxoa-Notice"
 // caller in its workspace's home library, so one login reaches both.
 const HomeHeader = "X-Hxoa-Home"
 
+// HomeViewHeader "origin" on a -H read serves it from a clean checkout of
+// the home repo's origin default branch instead of the local working copy.
+const HomeViewHeader = "X-Hxoa-Home-View"
+
 // TookHeader on every agent response is how many ms hxoad spent on the
 // request, so the client can tell network and tunnel time from server time.
 const TookHeader = "X-Hxoa-Took"

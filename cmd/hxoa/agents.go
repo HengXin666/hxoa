@@ -37,3 +37,16 @@ func printAgents(c *config, what string) {
 	}
 	fmt.Println("===== AGENTS.md 结束. 进入子目录或别的仓库前, 先读那里的 AGENTS.md =====")
 }
+
+// printRepoProfile prints the repo's .hxoa/repo.yml (title format, release
+// mode, issue and PR format, checks) when it has one.
+func printRepoProfile(c *config) bool {
+	var r proto.ReadReply
+	if err := call(c, "GET", "/v1/read", url.Values{"path": {".hxoa/repo.yml"}, "via": {"login"}}, nil, &r); err != nil || r.Binary || strings.TrimSpace(r.Content) == "" {
+		return false
+	}
+	fmt.Println("\n===== .hxoa/repo.yml (本仓库的标题, 发版, issue/PR 格式和检查, 按它做) =====")
+	fmt.Println(strings.TrimRight(r.Content, "\n"))
+	fmt.Println("===== repo.yml 结束 =====")
+	return true
+}
