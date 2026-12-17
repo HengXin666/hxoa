@@ -369,11 +369,15 @@ func (s *Server) AgentHandler() http.Handler {
 		if strings.TrimSpace(req.Phase) == "" || strings.TrimSpace(req.Decision) == "" {
 			return "", errf(proto.CodeBadRequest, "phase 和 decision 不能为空")
 		}
+		warn, err := titleGate(c, &req)
+		if err != nil {
+			return "", err
+		}
 		at, err := s.ckptEvent(c, &req)
 		if err != nil {
 			return "", err
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "ts": at, "logged": s.Events != nil, "plan": s.activity.planVersion(s.actWhoOf(c).key())})
+		writeJSON(w, 200, map[string]any{"ok": true, "ts": at, "logged": s.Events != nil, "plan": s.activity.planVersion(s.actWhoOf(c).key()), "warn": warn})
 		return req.Phase, nil
 	})
 	h("/v1/job", "job", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {

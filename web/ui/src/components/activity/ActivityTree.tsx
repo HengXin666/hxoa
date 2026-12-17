@@ -19,14 +19,15 @@ import CIChip from "./CIChip";
 import { byState, LinkChip, mainRepo } from "./LinkChips";
 import { connKey, laneKey, spaceKey, whyOf, type Monitor } from "./monitor";
 import { laneHref, saveScroll } from "./model";
+import { headline } from "./headline";
 import { agentHue } from "./ops";
 import { elapsed, PHASE, current } from "./phases";
-import { stepDur, stepFails, stepTitle } from "./steps";
+import { stepDur, stepFails } from "./steps";
 import { ago, ms } from "./time";
 import { LIVE, PSTACK, sessName, shown, type Conn, type Rollup, type Row, type Space } from "./tree";
 
 /** One template for every row, so the columns line up down the whole tree. */
-export const COLS = "grid grid-cols-[1rem_4.5rem_minmax(0,1fr)_7rem_minmax(0,12rem)_6.5rem_5.5rem_3.5rem_4.5rem_1.5rem] items-center gap-x-3";
+export const COLS = "grid grid-cols-[1rem_4.5rem_minmax(0,1fr)_5.5rem_minmax(0,10rem)_6.5rem_5.5rem_3.5rem_4.5rem_1.5rem] items-center gap-x-3";
 
 /** Hover-only controls stay visible while something is selected or focused. */
 const HOVER = "opacity-0 group-hover:opacity-100 focus-visible:opacity-100";
@@ -179,10 +180,8 @@ type RowProps = { r: Row; now: number; need: boolean; mon: Monitor; child?: bool
 function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
   const a = r.a;
   const L = LIVE[r.live];
-  const steps = (a.steps ?? []).filter(shown);
-  const cur = steps.find((s) => s.state === "current" || s.state === "blocked") ?? steps.filter((s) => s.state === "done").at(-1);
-  // a step worked out from phases only repeats the 当前步 column, so the last checkpoint names the row instead
-  const title = cur && cur.src !== "phase" ? stepTitle(cur) : a.ckpt?.decision;
+  const h = headline(a);
+  const title = h.title;
   const link = byState(a.links ?? [])[0];
   const g = r.group;
   const hue = g ? agentHue(g.key) : 0;
@@ -190,7 +189,7 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
     <div
       className={cn(
         COLS,
-        "group relative h-9 rounded-md px-3 hover:bg-muted/50",
+        "group relative grid-rows-[1.75rem_1rem] rounded-md px-3 py-1 hover:bg-muted/50",
         mon.sel.has(laneKey(a)) && "bg-primary/5",
         (r.live === "quiet" || r.live === "done") && "opacity-70",
       )}
@@ -203,7 +202,7 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
       </span>
       <span className="flex min-w-0 items-center gap-2">
         {child && (
-          <span aria-hidden className={cn(GUIDE, "h-9 w-3 shrink-0 before:left-0", last && "before:bottom-1/2")}>
+          <span aria-hidden className={cn(GUIDE, "h-7 w-3 shrink-0 before:left-0", last && "before:bottom-1/2")}>
             <span className="absolute top-1/2 left-0 h-px w-2.5 bg-border" />
           </span>
         )}
@@ -211,12 +210,17 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
         <a
           href={laneHref(a.id, undefined, need)}
           onClick={saveScroll}
-          title={`${title}\n${a.label}${a.agent ? "/" + a.agent : ""}${a.session ? " · 会话 " + a.session : ""} · 打开详情`}
+          title={`${title ?? ""}${h.prev ? "\n上一步 ✓ " + h.prev.title + (h.prev.note ? " · " + h.prev.note : "") : ""}${h.next ? "\n下一步 → " + h.next : ""}\n${a.label}${a.agent ? "/" + a.agent : ""}${a.session ? " · 会话 " + a.session : ""} · 打开详情`}
           className="flex min-w-0 items-center gap-2 after:absolute after:inset-0 after:rounded-md"
         >
-          <span className="shrink-0 rounded bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground">
-            {conn ? `${conn} · ${sessName(a)}` : sessName(a)}
-          </span>
+          <span className={cn("min-w-0 truncate text-[13px] font-medium", !title && "font-normal text-muted-foreground")}>{title ?? "没有计划项"}</span>
+          {h.planned ? (
+            h.pos && <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{h.pos}</span>
+          ) : (
+            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-[10px] text-amber-700 dark:text-amber-300" title="没有 hxoa plan, 标题取自最近的 ckpt">
+              未声明计划
+            </span>
+          )}
           {a.fate?.revived && (
             <span
               className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-300"
@@ -226,7 +230,6 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
               重新活跃
             </span>
           )}
-          <span className={cn("min-w-0 truncate text-[13px]", !title && "text-muted-foreground")}>{title ?? "没有计划项"}</span>
         </a>
       </span>
       <Progress a={a} />
@@ -249,6 +252,16 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
         {ago(now - ms(a.last))}
       </span>
       <HideBtn onClick={() => void mon.hide([laneKey(a)], sessName(a))} label={sessName(a)} />
+          <span className={cn("flex min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground", child && "pl-5")} style={{ gridColumn: "3 / -4" }}>
+            <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px]">{conn ? `${conn} · ${sessName(a)}` : sessName(a)}</span>
+            {h.prev && (
+              <span className="min-w-0 truncate">
+                上一步 <span className="text-emerald-600 dark:text-emerald-400">✓</span> {h.prev.title}
+                {h.prev.note && <span className="opacity-70"> · {h.prev.note}</span>}
+              </span>
+            )}
+            {h.next && <span className="min-w-0 shrink-0 truncate">下一步 → {h.next}</span>}
+          </span>
       {g && <span aria-hidden className="absolute inset-y-1 left-0 w-[3px] rounded-full bg-[var(--link)]" />}
     </div>
   );
