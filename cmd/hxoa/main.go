@@ -449,6 +449,10 @@ func run(args []string) error {
 		return cmdStep(c, rest)
 	case "gh":
 		return cmdGH(c, rest)
+	case "start":
+		return cmdStart(c, rest)
+	case "shot":
+		return cmdShot(c, rest)
 	}
 	return usage("未知命令 " + cmd + ", 运行 hxoa guide 查看用法")
 }

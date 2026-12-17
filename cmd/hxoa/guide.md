@@ -2,6 +2,14 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
 元信息 (version 等) 以 "# ..." 打到 stderr, 内容打到 stdout.
 退出码: 0 成功, 1 错误, 2 用法错误, 3 冲突, 4 不存在, 5 exec 超过 60 秒已转后台 (stderr 有 job id), 其他=命令自身退出码.
 
+入门
+  1. hxoa --base https://fs.lolioa.com --login <token>   (会打印 AGENTS.md 和 .hxoa/repo.yml; 并行 Agent 自动分会话, 同进程多 Agent 各设 HXOA_SESSION=<名>)
+  2. 读 poteto-mode SKILL.md, 选 playbook
+  3. hxoa start --mode <playbook> --why "<为什么>" -f plan.txt --repo owner/name --issue-title "<标题>" [--body-file 问题.md]
+  4. 每条用户消息后 hxoa plan -f plan.txt --input "..." --reason "..."; 每项 hxoa step <id> start / done "<一句>"
+  5. 分支 → PR (标题/发版按 repo.yml, 正文 ## Why + Closes #N) → CI 绿 → squash; hxoa 发版后 hxoad upgrade vX.Y.Z
+  HX-Home 主检出由 hxoad 自动保持最新; 看到 "# HX-Home 主线同步失败" 先处理
+
 连接
   hxoa login <token> --base <url>   连接 (令牌即身份, 由用户在面板上创建)
   hxoa -H <命令> ...                 读写关联的 home 库 (共享的架构说明与契约), 路径相对 home 库根目录; 同一个登录
@@ -78,6 +86,14 @@ GitHub 附件 (issue / PR 里的图片和文件)
   hxoa ckpt <阶段> <决定> [--why 原因] [--evidence <sha|file:line|命令>] [--result 结果]
       按 skill 或任务的步骤, 每完成一步记一条, 如 hxoa ckpt verify "go test 通过" --evidence "go test ./..."
   面板的阶段 (编码, 验证, PR/CI ...) 从你的操作自动推出, 不用为它报; 只有等用户或在审查时可以顺手一条: hxoa ckpt blocked "等用户确认" / hxoa ckpt review "盲审第 2 轮"
+
+一条命令开工 (等于下面 ckpt mode + 画图开 issue + plan -f)
+  hxoa start --mode <playbook> --why "<为什么>" -f plan.txt --repo owner/name --issue-title "<标题>" [--body-file 问题.md]
+      plan.txt 可以不写 issue 行; 把计划画成 SVG 流程图上传, 开 issue (正文 = 问题.md + 图 + 计划), 再把 issue 写进计划并声明
+      已有 issue 时不带 --issue-title, plan.txt 里写 issue: #N
+  hxoa gh attach --from-plan plan.txt --repo owner/name    只把计划画成 SVG 上传, 打印 markdown (小修的 issue 图够用)
+  hxoa shot <路由>... [--themes dark,light] [--size 1440x1000] [--dir .wt/x] [--out ./shots]
+      在 hxoad 那边用 mock 数据起面板 (scripts/shot.sh), chromium 按主题截图, 拉回本地
 
 计划 (pstack 强制时必做; 面板详情页按它对照计划和实际)
   1. ckpt mode 和开 issue 之后, 第一次写之前: hxoa plan -f plan.txt   (-f - 读 stdin; 也收 JSON)
