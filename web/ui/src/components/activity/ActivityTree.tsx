@@ -1,5 +1,7 @@
 // The overview as an aligned tree: workspace and connection header rows with rollups, then one fixed-column row per session.
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { ColumnResizeHandle, useColumnWidths, type ColumnWidthsApi } from "@hx/ui/ui/column-resize";
+import type { ColumnSpec } from "@hx/ui/ui/column-resize-model";
 import {
   CheckCircle2,
   ChevronRight,
@@ -26,8 +28,42 @@ import { stepDur, stepFails } from "./steps";
 import { ago, ms } from "./time";
 import { LIVE, PSTACK, sessName, shown, type Conn, type Rollup, type Row, type Space } from "./tree";
 
-/** One template for every row, so the columns line up down the whole tree. */
-export const COLS = "grid grid-cols-[1rem_4.5rem_minmax(0,1fr)_5.5rem_minmax(0,10rem)_6.5rem_5.5rem_3.5rem_4.5rem_1.5rem] items-center gap-x-3";
+/** Every row reads the one template in --hx-cols (set on the tree root), so the columns line up down the whole tree. */
+export const COLS = "grid items-center gap-x-3 [grid-template-columns:var(--hx-cols)]";
+
+/** Column widths in px; each column is dragged wider on its header edge and remembered per browser. */
+const COLUMNS: ColumnSpec[] = [
+  { id: "pick", width: 16, min: 16, resizable: false },
+  { id: "state", width: 72, min: 56, max: 200 },
+  { id: "sess", flex: true, min: 140 },
+  { id: "prog", width: 88, min: 56, max: 280 },
+  { id: "step", width: 160, min: 80, max: 640 },
+  { id: "link", width: 104, min: 64, max: 360 },
+  { id: "ci", width: 88, min: 48, max: 240 },
+  { id: "alert", width: 56, min: 32, max: 200 },
+  { id: "last", width: 72, min: 48, max: 200 },
+  { id: "end", width: 24, min: 24, resizable: false },
+];
+const HEAD: Record<string, string> = {
+  state: "状态",
+  sess: "会话 · 当前计划项",
+  prog: "进度",
+  step: "当前步",
+  link: "issue / PR",
+  ci: "CI",
+  alert: "告警",
+  last: "最后活动",
+};
+const COLS_KEY = "hxoa.activity.cols";
+
+/** A grid cell that clips to its column; data-col lets a double-click on the header edge measure the widest one. */
+function Cell({ col, children, className }: { col: string; children: ReactNode; className?: string }) {
+  return (
+    <span data-col={col} className={cn("grid min-w-0 overflow-hidden", className)}>
+      {children}
+    </span>
+  );
+}
 
 /** Hover-only controls stay visible while something is selected or focused. */
 const HOVER = "opacity-0 group-hover:opacity-100 focus-visible:opacity-100";
@@ -62,19 +98,37 @@ export function HideBtn({ onClick, label, text }: { onClick: () => void; label: 
 
 const GUIDE = "relative before:absolute before:inset-y-0 before:w-px before:bg-border";
 
-function Header() {
+function Header({ cols }: { cols: ColumnWidthsApi }) {
   return (
     <div className={cn(COLS, "border-b px-3 pb-1.5 text-[11px] font-medium text-muted-foreground")}>
-      <span />
-      <span>状态</span>
-      <span>会话 · 当前计划项</span>
-      <span>进度</span>
-      <span>当前步</span>
-      <span>issue / PR</span>
-      <span>CI</span>
-      <span>告警</span>
-      <span className="text-right">最后活动</span>
-      <span />
+      {COLUMNS.map((c) =>
+        c.id === "end" ? (
+          <span key={c.id} data-col={c.id} className="flex justify-center">
+            {cols.custom && (
+              <button
+                type="button"
+                onClick={cols.reset}
+                title="重置列宽"
+                aria-label="重置列宽"
+                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <RotateCcw className="size-3" />
+              </button>
+            )}
+          </span>
+        ) : (
+          <span key={c.id} data-col={c.id} className={cn("relative min-w-0", c.id === "last" && "text-right")}>
+            {HEAD[c.id] && (
+              <>
+                <span className="block truncate" title={HEAD[c.id]}>
+                  {HEAD[c.id]}
+                </span>
+                <ColumnResizeHandle {...cols.handle(c.id, HEAD[c.id])} />
+              </>
+            )}
+          </span>
+        ),
+      )}
     </div>
   );
 }
@@ -196,11 +250,11 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
       style={g ? ({ "--link": `oklch(0.66 0.15 ${hue})` } as CSSProperties) : undefined}
     >
       <Pick k={laneKey(a)} mon={mon} label={sessName(a)} />
-      <span className={cn("flex items-center gap-1.5 text-xs font-medium", L.text)} title={r.live === "done" ? whyOf(a) || L.hint : L.hint}>
+      <span data-col="state" className={cn("flex min-w-0 items-center gap-1.5 text-xs font-medium", L.text)} title={r.live === "done" ? whyOf(a) || L.hint : L.hint}>
         <span className={cn("size-2 shrink-0 rounded-full", L.dot, r.live === "doing" && "motion-safe:animate-pulse")} />
-        {L.label}
+        <span className="truncate">{L.label}</span>
       </span>
-      <span className="flex min-w-0 items-center gap-2">
+      <span data-col="sess" className="flex min-w-0 items-center gap-2">
         {child && (
           <span aria-hidden className={cn(GUIDE, "h-7 w-3 shrink-0 before:left-0", last && "before:bottom-1/2")}>
             <span className="absolute top-1/2 left-0 h-px w-2.5 bg-border" />
@@ -232,9 +286,13 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
           )}
         </a>
       </span>
-      <Progress a={a} />
-      <Step a={a} now={now} />
-      <span className="relative z-10 flex min-w-0 items-center gap-1">
+      <Cell col="prog">
+        <Progress a={a} />
+      </Cell>
+      <Cell col="step">
+        <Step a={a} now={now} />
+      </Cell>
+      <span data-col="link" className="relative z-10 flex min-w-0 items-center gap-1 overflow-hidden">
         {link ? <LinkChip l={link} repo={mainRepo(a.links)} compact /> : <span className="text-[11px] text-muted-foreground">-</span>}
         {g && (
           <span
@@ -246,13 +304,17 @@ function SessionRow({ r, now, need, mon, child, last, conn }: RowProps) {
           </span>
         )}
       </span>
-      <CIChip ci={a.ci} />
-      <Alerts a={a} />
-      <span className="text-right text-[11px] tabular-nums text-muted-foreground" title={a.last}>
+      <Cell col="ci" className="justify-items-start">
+        <CIChip ci={a.ci} />
+      </Cell>
+      <Cell col="alert">
+        <Alerts a={a} />
+      </Cell>
+      <span data-col="last" className="min-w-0 truncate text-right text-[11px] tabular-nums text-muted-foreground" title={a.last}>
         {ago(now - ms(a.last))}
       </span>
       <HideBtn onClick={() => void mon.hide([laneKey(a)], sessName(a))} label={sessName(a)} />
-          <span className={cn("flex min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground", child && "pl-5")} style={{ gridColumn: "3 / -4" }}>
+          <span className={cn("flex min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground", child && "pl-5")} style={{ gridColumn: "3 / 8" }}>
             <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px]">{conn ? `${conn} · ${sessName(a)}` : sessName(a)}</span>
             {h.prev && (
               <span className="min-w-0 truncate">
@@ -371,12 +433,13 @@ export default function ActivityTree({
   mon: Monitor;
   hideMin: number;
 } & Folds) {
+  const cols = useColumnWidths({ columns: COLUMNS, storageKey: COLS_KEY });
   return (
-    <div className="grid gap-1 rounded-xl border bg-card py-2">
+    <div ref={cols.rootRef} style={cols.style} className="grid gap-1 overflow-x-auto rounded-xl border bg-card py-2">
       {/* same offsets as a session row: space padding, then the connection's guide indent */}
       <div className="px-1.5">
         <div className="ml-[0.95rem] pl-3">
-          <Header />
+          <Header cols={cols} />
         </div>
       </div>
       {spaces.map((sp) => {
