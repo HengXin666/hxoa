@@ -199,6 +199,8 @@ hxoa git commit -am '...'     # 本机提交 (跑 checks.yml)
 
 冲突时副本保留自己的版本, 本机版本放在 `.hxoa/copy/theirs/<路径>`, 合并后 `hxoa push --resolved <路径>`。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)「容器副本」
 
+连接提示默认带一段让 Agent 这样做 (`prompts/copy.md`)。代码不能离开本机的仓库 (比如公司内网仓库), 在面板工作区设置里关掉「提示 Agent 用容器副本」(或 `PATCH /api/workspaces/{id}` 给 `{"copy_hint": false}`, 远程管理同样), 这个工作区的提示词就不带这段, Agent 直接读写本机; 只有机主能关, 默认开
+
 ## 本机 ↔ VPS 工作区同步
 
 本机和 VPS 上同名的工作区 (如 `HX-AIOA`) 双向同步工作树, 含没提交的改动: 每端把变化记成有序的操作日志, 对端按序重放 (临时文件 + rename), 断线后按序号续传; 同一个文件两边都改了按改动时间后者覆盖, 时间相同以 VPS 为准, 时钟偏差按 VPS 校正; 遵守 `.gitignore`, 不搬 `.git`, `node_modules` 和大文件; 两边分支不同时暂停

@@ -157,17 +157,18 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("PATCH /api/workspaces/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Name    *string `json:"name"`
-			Workers *bool   `json:"workers"`
-			Exec    *bool   `json:"exec"`
-			Attach  *bool   `json:"attach"`   // gh attach, on unless set false
-			Home    *string `json:"home"`     // "" unpairs
-			HomeLib *bool   `json:"home_lib"` // register / unregister as a home library
-			Pstack  *string `json:"pstack"`   // "" is automatic
-			Path    *string `json:"path"`     // move the workspace to this existing directory
+			Name     *string `json:"name"`
+			Workers  *bool   `json:"workers"`
+			Exec     *bool   `json:"exec"`
+			Attach   *bool   `json:"attach"`    // gh attach, on unless set false
+			CopyHint *bool   `json:"copy_hint"` // container copy section in the prompt, on unless set false
+			Home     *string `json:"home"`      // "" unpairs
+			HomeLib  *bool   `json:"home_lib"`  // register / unregister as a home library
+			Pstack   *string `json:"pstack"`    // "" is automatic
+			Path     *string `json:"path"`      // move the workspace to this existing directory
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Attach: in.Attach, Home: in.Home, HomeLib: in.HomeLib, Path: in.Path}
+		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Attach: in.Attach, CopyHint: in.CopyHint, Home: in.Home, HomeLib: in.HomeLib, Path: in.Path}
 		if in.Pstack != nil {
 			l, err := parsePstack(*in.Pstack)
 			if err != nil {

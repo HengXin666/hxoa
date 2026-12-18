@@ -24,6 +24,10 @@ type Workspace struct {
 	// NoAttach turns off hxoa gh attach for every connection here. It is on
 	// by default, whatever the token: only the owner opts out, in the panel.
 	NoAttach bool `json:"no_attach,omitempty"`
+	// NoCopyHint drops the container copy section (prompts/copy.md) from the
+	// connection prompt, for repos whose code must stay on this machine. The
+	// section is shown by default; only the owner turns it off.
+	NoCopyHint bool `json:"no_copy_hint,omitempty"`
 	// Home is the id of another workspace paired as this one's home repo:
 	// shared context (architecture, contracts, ADRs) every session of this
 	// workspace also reads and writes. Each token here then gets a token of
@@ -240,14 +244,15 @@ func (s *Store) AddWorkspaceKind(name, path string, workers, exec, homeLib bool)
 
 // WorkspacePatch is a partial update; nil fields stay as they are.
 type WorkspacePatch struct {
-	Name    *string
-	Workers *bool
-	Exec    *bool
-	Attach  *bool   // gh attach; false opts out
-	Home    *string // "" unpairs
-	HomeLib *bool   // register as / turn back from a home library
-	Pstack  *PstackLevel
-	Path    *string // new root, an existing directory
+	Name     *string
+	Workers  *bool
+	Exec     *bool
+	Attach   *bool   // gh attach; false opts out
+	CopyHint *bool   // container copy section in the prompt; false drops it
+	Home     *string // "" unpairs
+	HomeLib  *bool   // register as / turn back from a home library
+	Pstack   *PstackLevel
+	Path     *string // new root, an existing directory
 }
 
 func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, home *string) (*Workspace, error) {
@@ -320,6 +325,9 @@ func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) 
 	}
 	if p.Attach != nil {
 		w.NoAttach = !*p.Attach
+	}
+	if p.CopyHint != nil {
+		w.NoCopyHint = !*p.CopyHint
 	}
 	w.HomeLib = lib
 	if p.Pstack != nil {

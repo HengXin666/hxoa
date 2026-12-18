@@ -253,7 +253,7 @@ type Attn = {
 `POST /api/mkdir` (`{parent, name}`, 选目录时新建文件夹)。
 
 工作区: `POST /api/workspaces` 收 `{name, path, workers, exec, home_lib}`, `home_lib: true` 登记为 home 库;
-`PATCH /api/workspaces/{id}` 收 `{name, workers, exec, home, home_lib, path}` (都可省)。`path` 把工作区指到另一个已存在的目录 (仓库搬家), 规则同新建, 不能和别的工作区重复; 不用重启, 下一次请求起生效, 开了 workers 的会 `git worktree repair` 它的工作树。`home` 只能是 `home_lib` 的工作区
+`PATCH /api/workspaces/{id}` 收 `{name, workers, exec, attach, copy_hint, home, home_lib, path}` (都可省)。`attach: false` 存成 `no_attach`, `copy_hint: false` 存成 `no_copy_hint` (见「容器副本」的连接提示), 给 `true` 恢复默认。`path` 把工作区指到另一个已存在的目录 (仓库搬家), 规则同新建, 不能和别的工作区重复; 不用重启, 下一次请求起生效, 开了 workers 的会 `git worktree repair` 它的工作树。`home` 只能是 `home_lib` 的工作区
 (`""` 取消关联); home 库不能有 `home`; 还被关联着的 home 库不能 `home_lib: false`。2.10.0 之前的状态里
 被关联为 home 的工作区在启动时自动标成 `home_lib`。
 
@@ -338,6 +338,7 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 - **命令** `POST /v1/ws/run` `{origin, cmd, dir, code, ms, tail}`: 记成当前 step 的一条命令 (`act: "container"`, 用时, 成败, 失败时 `exec_failed`), 观测日志记 `op: "run", via: "container"`, 带 `code`, `ms` 和输出末尾 `tail` (最多 2000 字)
 - **心跳** `POST /v1/ws/beat` `{origin, dir, pending}`: 由 `hxoa sync --watch` 发, `pending` 在推之前算 (副本的改动, 本机发来过的超限文件和冲突), 数变了马上发, 否则每 10 秒; 超过 30 秒没心跳且 `pending > 0` 时, 这个会话的实时活动出现 `copy_offline` (一个会话有几个副本时文字列出每个断开的, 按副本各自恢复), 这个令牌下一次请求的 `X-Hxoa-Notice` 带一条提示, 并在后台调用一次告警口 `Server.Alert` (`Alerter` 接口, 默认空, 不发; 慢的告警口不拖住检测); 再来心跳就恢复, 恢复不再告警, 之后再断开会再告警一次; 24 小时没心跳的副本从看护表删掉
 - `ws/pull` 与 `ws/beat` 是轮询, 不进操作记录和实时活动
+- **连接提示**: 提示词默认带 `prompts/copy.md` 这一段 (有自己的机器就 `hxoa pull` 建副本, 在那边改和测), 拼在 `base.md` 后面, `home.md` 或 `standalone.md` 前面; 工作区设了 `no_copy_hint` (面板工作区设置关掉「提示 Agent 用容器副本」, 或 `PATCH /api/workspaces/{id}` 给 `copy_hint: false`, 远程管理同一个接口) 时不拼, 给代码不能离开本机的仓库用; 只改提示词, 副本接口照常可用。`GET /api/state` (远程管理的 `/v1/admin/state`) 的每个工作区带 `no_copy_hint` (只在关掉时出现) 和 `remotes` (git 远端, 按远端认同一个工作区)
 
 ## 工作区同步 (`sync`)
 

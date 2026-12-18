@@ -10,9 +10,10 @@ import (
 	"github.com/HengXin666/hxoa/prompts"
 )
 
-// The connection prompt is base + (home or standalone) + (pstack when the
-// connection's level is hint or enforce) + (parallel when the workspace has
-// workers), each section a template file with {{name}} holes.
+// The connection prompt is base + (copy unless the workspace turned it off) +
+// (home or standalone) + (pstack when the connection's level is hint or
+// enforce) + (parallel when the workspace has workers), each section a
+// template file with {{name}} holes.
 
 // PromptSection is one template file.
 type PromptSection struct {
@@ -23,8 +24,9 @@ type PromptSection struct {
 
 var promptSections = []PromptSection{
 	{"base", "基础", "每个连接都有: 工具介绍和登录命令"},
-	{"standalone", "单独工作区", "没有关联 home 库时接在基础后面"},
-	{"home", "接入 home 库", "关联了 home 库时接在基础后面, 替代单独工作区"},
+	{"copy", "容器副本", "接在基础后面: 让 Agent 在自己容器的副本里改和测; 工作区关了「提示 Agent 用容器副本」时不带"},
+	{"standalone", "单独工作区", "没有关联 home 库时接在基础 (和容器副本) 后面"},
+	{"home", "接入 home 库", "关联了 home 库时接在基础 (和容器副本) 后面, 替代单独工作区"},
 	{"pstack", "pstack 流程", "连接的 pstack 级别是提示或强制时接在后面"},
 	{"parallel", "并行工作区", "开了并行编辑时追加在最后"},
 }
@@ -55,16 +57,24 @@ func isPromptSection(name string) bool {
 	return false
 }
 
+// promptMix says which optional sections a connection's prompt carries.
+type promptMix struct{ copy, home, pstack, parallel bool }
+
 // composePrompt joins the sections that apply and fills the placeholders.
-func composePrompt(t map[string]string, vars map[string]string, home, pstack, parallel bool) string {
-	names := []string{"base", "standalone"}
-	if home {
-		names[1] = "home"
+func composePrompt(t map[string]string, vars map[string]string, m promptMix) string {
+	names := []string{"base"}
+	if m.copy {
+		names = append(names, "copy")
 	}
-	if pstack {
+	if m.home {
+		names = append(names, "home")
+	} else {
+		names = append(names, "standalone")
+	}
+	if m.pstack {
 		names = append(names, "pstack")
 	}
-	if parallel {
+	if m.parallel {
 		names = append(names, "parallel")
 	}
 	var parts []string
@@ -98,7 +108,7 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 	}
 	lvl := s.pstackLevel(ws, t)
 	vars["pstack_level"] = pstackLabels[lvl]
-	return composePrompt(s.promptTemplates(), vars, hw != nil, lvl != PstackOff, ws.Workers) + scopeNote(t)
+	return composePrompt(s.promptTemplates(), vars, promptMix{!ws.NoCopyHint, hw != nil, lvl != PstackOff, ws.Workers}) + scopeNote(t)
 }
 
 // scopeNote tells the agent up front what its token may not do. It is not a
