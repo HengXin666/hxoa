@@ -329,7 +329,7 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
   hxoa sync --watch             ── POST /v1/ws/beat ──> 30 秒没心跳且有未推改动: 标红, stderr 提示, 告警口
 ```
 
-- **副本**: `hxoa pull <空目录>` 建副本, 生成副本 id (`copy-<十六进制>`), 在目录里 `git init` 让拉下来的 `.gitignore` 生效; 状态在 `<副本>/.hxoa/copy/`: 游标, 每个文件的基线哈希 (上次与本机一致时的内容), 冲突表; 容器重启后从游标续
+- **副本**: `hxoa pull <空目录>` 建副本, 生成副本 id (`copy-<十六进制>`), 在目录里 `git init` 让拉下来的 `.gitignore` 生效; 状态在 `<副本>/.hxoa/copy/`: 游标, 每个文件的基线哈希 (上次与本机一致时的内容), 冲突表; 容器重启后从游标续; 推回时副本里新建的文件按拉取的范围挑 (`.gitignore`, 构建目录, 大小), 本机发来过的路径改了或删了总会推回
 - **拉取** `GET /v1/ws/pull?origin=<副本 id>&after=<游标>` → `{ok, now, ops: [WireOp], next, more}`; 每次先扫一遍工作区, 范围和排除同 SYNC.md (git 列文件, 跳过 `.git` `.hxoa` `.wt` `node_modules`, 未跟踪的构建目录和大于 4MiB 的文件); `after=0` 拿到每个路径的最新状态, 就是快照; 来源是这个副本的操作不返回; `more` 为真时用 `next` 接着拉; 限定目录的令牌只拿到目录里的
 - **推回** `POST /v1/ws/push` `{origin, ops: [WireOp + base]}` → `{ok, results: [{path, status, hash, error}]}`; `base` 是副本上次同步这个路径时的哈希 (本机没有这个文件时为空, 改名时是 `from` 的); `kind` 只收 `create` `write` `delete` `rename`
   - 整批先过和 `/v1/write` 一样的闸门: 只读令牌拒绝, pstack 强制时要有 mode, 计划和进行中的 step; 限定目录时逐个路径检查, 越界的 `refused`

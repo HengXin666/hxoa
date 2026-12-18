@@ -216,11 +216,24 @@ func (c *Copy) take(p, h string, data []byte, mode uint32) (bool, error) {
 
 // Changes lists the local edits not yet pushed, as ops carrying their base;
 // a file gone and a new one with its content become a rename; conflicted
-// paths are left out until Resolve
+// paths are left out until Resolve. Every path the host sent counts, even
+// one the copy's listing skips (a tracked file under build/), so new files
+// follow the scan rules and synced ones always go back
 func (c *Copy) Changes() ([]WireOp, error) {
 	files, _, err := listTree(c.Root, DefaultExclude)
 	if err != nil {
 		return nil, err
+	}
+	listed := map[string]bool{}
+	for _, p := range files {
+		listed[p] = true
+	}
+	for p := range c.st.Base {
+		if !listed[p] {
+			if _, err := os.Lstat(filepath.Join(c.Root, filepath.FromSlash(p))); err == nil {
+				files = append(files, p)
+			}
+		}
 	}
 	seen := map[string]bool{}
 	var ops []WireOp
@@ -254,9 +267,6 @@ func (c *Copy) Changes() ([]WireOp, error) {
 	for p, b := range c.st.Base {
 		if seen[p] || c.st.Conflicts[p] {
 			continue
-		}
-		if _, err := os.Lstat(filepath.Join(c.Root, filepath.FromSlash(p))); err == nil {
-			continue // still there, no longer listed (ignored now): leave it
 		}
 		ops = append(ops, WireOp{Op: Op{Kind: KindDelete, Path: p, TS: now}, Base: b.Hash})
 	}

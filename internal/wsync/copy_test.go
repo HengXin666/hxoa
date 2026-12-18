@@ -20,10 +20,13 @@ func hostRepo(t *testing.T) *Replica {
 	}
 	r := reopen(t, Config{Root: root, State: t.TempDir(), Node: "host", Hub: true, Exclude: DefaultExclude})
 	for p, s := range map[string]string{
-		".gitignore": "*.log\n", "a.go": "a", "b.go": "b", "c.go": "c", "d/old.go": "d",
+		".gitignore": "*.log\n", "a.go": "a", "build/keep.sh": "tracked", "b.go": "b", "c.go": "c", "d/old.go": "d",
 		"x.log": "ignored", "dist/out.js": "built", "node_modules/m/i.js": "dep",
 	} {
 		write(t, r, p, s, time.Time{})
+	}
+	if err := exec.Command("git", "-C", root, "add", "build/keep.sh").Run(); err != nil {
+		t.Fatal(err)
 	}
 	return r
 }
@@ -109,7 +112,7 @@ func put1(t *testing.T, root, rel, s string) {
 func TestCopySnapshotThenIncrement(t *testing.T) {
 	h, c := hostRepo(t), newCopy(t)
 	pull(t, h, c)
-	want := []string{".gitignore", "a.go", "b.go", "c.go", "d/old.go"}
+	want := []string{".gitignore", "a.go", "b.go", "build/keep.sh", "c.go", "d/old.go"}
 	if got := files(t, c.Root); !reflect.DeepEqual(got, want) {
 		t.Fatalf("快照 = %v, 要 %v (忽略的, 构建目录和依赖不进副本)", got, want)
 	}
@@ -139,12 +142,14 @@ func TestCopyPushBack(t *testing.T) {
 	os.Rename(filepath.Join(c.Root, "d/old.go"), filepath.Join(c.Root, "e/new.go"))
 	put1(t, c.Root, "f.go", "fresh")
 	put1(t, c.Root, "y.log", "ignored by the pulled .gitignore")
+	put1(t, c.Root, "build/keep.sh", "edited")
+	put1(t, c.Root, "build/new.o", "untracked build output stays here")
 	res := push(t, h, c)
 	got := map[string]Outcome{}
 	for _, r := range res {
 		got[r.Path] = r.Status
 	}
-	want := map[string]Outcome{"a.go": Applied, "b.go": Applied, "e/new.go": Applied, "f.go": Applied}
+	want := map[string]Outcome{"a.go": Applied, "b.go": Applied, "build/keep.sh": Applied, "e/new.go": Applied, "f.go": Applied}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("推送结果 = %v, 要 %v", got, want)
 	}
@@ -161,8 +166,8 @@ func TestCopyPushBack(t *testing.T) {
 	if ops, _, _ := h.Since(c.Cursor(), c.ID(), BatchBytes); len(ops) != 0 {
 		t.Fatalf("副本自己的改动不应再拉回来: %+v", ops)
 	}
-	if ops, _, _ := h.Since(c.Cursor(), "other-copy", BatchBytes); len(ops) != 4 {
-		t.Fatalf("别的读者应看到 4 个操作 (写, 删, 改名, 新建), 得到 %d", len(ops))
+	if ops, _, _ := h.Since(c.Cursor(), "other-copy", BatchBytes); len(ops) != 5 {
+		t.Fatalf("别的读者应看到 5 个操作 (两个写, 删, 改名, 新建), 得到 %d", len(ops))
 	}
 	if ops, _ := c.Changes(); len(ops) != 0 {
 		t.Fatalf("推完不应还有待推改动: %+v", ops)
