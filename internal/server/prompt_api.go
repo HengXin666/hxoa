@@ -79,17 +79,18 @@ func (s *Server) promptPreviews(t map[string]string) []promptPreview {
 	}
 	out := []promptPreview{}
 	for _, c := range []struct {
-		key, label             string
-		home, pstack, parallel bool
+		key, label string
+		mix        promptMix
 	}{
-		{"solo", "单独", false, false, false},
-		{"solo-parallel", "单独 + 并行", false, false, true},
-		{"home", "home", true, false, false},
-		{"home-parallel", "home + 并行", true, false, true},
-		{"home-pstack", "home + pstack", true, true, false},
-		{"home-pstack-parallel", "home + pstack + 并行", true, true, true},
+		{"solo", "单独", promptMix{copy: true}},
+		{"solo-parallel", "单独 + 并行", promptMix{copy: true, parallel: true}},
+		{"home", "home", promptMix{copy: true, home: true}},
+		{"home-parallel", "home + 并行", promptMix{copy: true, home: true, parallel: true}},
+		{"home-pstack", "home + pstack", promptMix{copy: true, home: true, pstack: true}},
+		{"home-pstack-parallel", "home + pstack + 并行", promptMix{copy: true, home: true, pstack: true, parallel: true}},
+		{"home-nocopy", "home, 不提示容器副本", promptMix{home: true}},
 	} {
-		out = append(out, promptPreview{c.key, c.label, composePrompt(cur, vars, c.home, c.pstack, c.parallel)})
+		out = append(out, promptPreview{c.key, c.label, composePrompt(cur, vars, c.mix)})
 	}
 	return out
 }
