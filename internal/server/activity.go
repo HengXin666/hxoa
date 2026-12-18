@@ -163,26 +163,27 @@ type actExec struct {
 }
 
 type actEntry struct {
-	who     actWho
-	ops     int
-	writes  int
-	files   []string // newest first
-	repos   []string
-	started time.Time
-	last    time.Time
-	plan    *ActPlan
-	ckpt    *ActCkpt
-	running []actExec
-	recent  []ActItem     // newest first
-	perMin  map[int64]int // unix minute -> ops
-	ckpts   int
-	fails   int
-	faults  map[attnKind]ActAttn // event-borne reasons still open
-	lastErr *ActAttn
-	refs    []actRef // newest first
-	dir     string   // last directory it worked in, for mentions that name no repository
-	ph      lanePhases
-	st      laneSteps
+	who       actWho
+	ops       int
+	writes    int
+	files     []string // newest first
+	repos     []string
+	started   time.Time
+	last      time.Time
+	plan      *ActPlan
+	ckpt      *ActCkpt
+	running   []actExec
+	recent    []ActItem     // newest first
+	perMin    map[int64]int // unix minute -> ops
+	ckpts     int
+	fails     int
+	faults    map[attnKind]ActAttn // event-borne reasons still open
+	copiesOff map[string]ActAttn   // container copies gone quiet, by copy id
+	lastErr   *ActAttn
+	refs      []actRef // newest first
+	dir       string   // last directory it worked in, for mentions that name no repository
+	ph        lanePhases
+	st        laneSteps
 }
 
 func (e *actEntry) state(now time.Time) actState {

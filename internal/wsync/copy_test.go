@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -60,7 +62,7 @@ func pull(t *testing.T, h *Replica, c *Copy) []string {
 
 func push(t *testing.T, h *Replica, c *Copy) []Pushed {
 	t.Helper()
-	ops, err := c.Changes()
+	ops, _, err := c.Changes()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestCopySnapshotThenIncrement(t *testing.T) {
 	if cat(t, c.Root, "a.go") != "a2" || cat(t, c.Root, "c.go") != "<none>" {
 		t.Fatal("增量没落到副本")
 	}
-	if ops, _ := c.Changes(); len(ops) != 0 {
+	if ops, _, _ := c.Changes(); len(ops) != 0 {
 		t.Fatalf("刚拉下来的副本不应有待推改动: %+v", ops)
 	}
 }
@@ -169,7 +171,7 @@ func TestCopyPushBack(t *testing.T) {
 	if ops, _, _ := h.Since(c.Cursor(), "other-copy", BatchBytes); len(ops) != 5 {
 		t.Fatalf("别的读者应看到 5 个操作 (两个写, 删, 改名, 新建), 得到 %d", len(ops))
 	}
-	if ops, _ := c.Changes(); len(ops) != 0 {
+	if ops, _, _ := c.Changes(); len(ops) != 0 {
 		t.Fatalf("推完不应还有待推改动: %+v", ops)
 	}
 }
@@ -192,7 +194,7 @@ func TestCopyConflictNeverOverwrites(t *testing.T) {
 	if cat(t, c.Root, "a.go") != "copy side" || cat(t, c.Root, ".hxoa/copy/theirs/a.go") != "host side" {
 		t.Fatal("冲突时副本保留自己的版本, 本机版本放 theirs/")
 	}
-	if ops, _ := c.Changes(); len(ops) != 0 {
+	if ops, _, _ := c.Changes(); len(ops) != 0 {
 		t.Fatal("没解决的冲突不推")
 	}
 	put1(t, c.Root, "a.go", "merged")
@@ -237,7 +239,7 @@ func TestPushBasedRetryIsApplied(t *testing.T) {
 	put1(t, c.Root, "a.go", "a2")
 	os.Remove(filepath.Join(c.Root, "b.go"))
 	os.Rename(filepath.Join(c.Root, "c.go"), filepath.Join(c.Root, "c2.go"))
-	ops, _ := c.Changes()
+	ops, _, _ := c.Changes()
 	for i := 0; i < 2; i++ { // the first reply is lost
 		res, err := h.PushBased(c.ID(), ops)
 		if err != nil {
@@ -248,5 +250,116 @@ func TestPushBasedRetryIsApplied(t *testing.T) {
 				t.Fatalf("round %d: %+v", i, r)
 			}
 		}
+	}
+}
+
+// A directory link the agent made in its copy does not carry the host's
+// files out of the copy: the path conflicts and the host's version waits
+// in theirs/
+func TestCopyPullDoesNotFollowLinks(t *testing.T) {
+	h, c := hostRepo(t), newCopy(t)
+	pull(t, h, c)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(c.Root, "e")); err != nil {
+		t.Fatal(err)
+	}
+	put1(t, h.cfg.Root, "e/x.go", "host")
+	if got := pull(t, h, c); !reflect.DeepEqual(got, []string{"e/x.go"}) {
+		t.Fatalf("经链接的路径应报冲突, 得到 %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "x.go")); err == nil {
+		t.Fatal("写到了副本外")
+	}
+	if cat(t, c.Root, ".hxoa/copy/theirs/e/x.go") != "host" {
+		t.Fatal("本机版本应放进 theirs/")
+	}
+}
+
+// hxoa push run by hand while sync --watch runs: the lock makes one wait
+// for the other, and taking it reloads the state, so the watch does not
+// write back a conflict the manual push just resolved
+func TestCopyLockSerialisesAndReloads(t *testing.T) {
+	h, c := hostRepo(t), newCopy(t)
+	pull(t, h, c)
+	put1(t, h.cfg.Root, "a.go", "host side")
+	put1(t, c.Root, "a.go", "copy side")
+	if got := pull(t, h, c); len(got) != 1 {
+		t.Fatalf("要一个冲突: %v", got)
+	}
+	watch, _ := FindCopy(c.Root)
+	manual, _ := FindCopy(c.Root)
+	unlock, err := manual.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan func(), 1)
+	go func() {
+		u, err := watch.Lock()
+		if err != nil {
+			t.Error(err)
+		}
+		locked <- u
+	}()
+	select {
+	case <-locked:
+		t.Fatal("锁被拿着时第二个也拿到了")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := manual.Resolve("a.go"); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	var u func()
+	select {
+	case u = <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("放锁后另一个没拿到")
+	}
+	if len(watch.ConflictPaths()) != 0 {
+		t.Fatal("拿锁应重读状态")
+	}
+	if err := watch.Save(); err != nil {
+		t.Fatal(err)
+	}
+	u()
+	if again, _ := FindCopy(c.Root); len(again.ConflictPaths()) != 0 {
+		t.Fatal("已解决的冲突被旧状态写回")
+	}
+}
+
+func TestCopySaveConcurrent(t *testing.T) {
+	c := newCopy(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d, err := FindCopy(c.Root)
+			for j := 0; err == nil && j < 50; j++ {
+				err = d.Save()
+			}
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func TestCopyChangesReportsTooBig(t *testing.T) {
+	h, c := hostRepo(t), newCopy(t)
+	pull(t, h, c)
+	put1(t, c.Root, "big.bin", strings.Repeat("x", int(DefaultMaxBytes)+1))
+	ops, big, err := c.Changes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 0 || !reflect.DeepEqual(big, []string{"big.bin"}) {
+		t.Fatalf("超限的文件不推但要报出来: ops=%d big=%v", len(ops), big)
 	}
 }

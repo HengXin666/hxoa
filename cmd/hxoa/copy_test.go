@@ -1,20 +1,55 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/HengXin666/hxoa/internal/proto"
 	"github.com/HengXin666/hxoa/internal/server"
 	"github.com/HengXin666/hxoa/internal/wsync"
 )
 
-// copyHost is a real hxoad agent API over a git workspace, and a client config for it.
-func copyHost(t *testing.T) (*config, string) {
+// testHost is a real hxoad agent API over a git workspace, a client config
+// for it and the requests it saw.
+type testHost struct {
+	c     *config
+	root  string
+	store *server.Store
+	tok   *server.Token
+	reqs  *reqLog
+}
+
+// reqLog keeps each request's path and every heartbeat, in order.
+type reqLog struct {
+	mu    sync.Mutex
+	calls []string
+	beats []proto.CopyBeat
+}
+
+func (l *reqLog) count(path string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, c := range l.calls {
+		if c == path {
+			n++
+		}
+	}
+	return n
+}
+
+func newTestHost(t *testing.T) *testHost {
 	t.Helper()
 	store, err := server.OpenStore(t.TempDir())
 	if err != nil {
@@ -37,7 +72,20 @@ func copyHost(t *testing.T) (*config, string) {
 		t.Fatal(err)
 	}
 	s := &server.Server{Store: store, Tunnel: server.NewTunnelManager(store, "127.0.0.1:0", "https://hx.example", "")}
-	ts := httptest.NewServer(s.AgentHandler())
+	api, reqs := s.AgentHandler(), &reqLog{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.mu.Lock()
+		reqs.calls = append(reqs.calls, r.URL.Path)
+		if r.URL.Path == "/v1/ws/beat" {
+			raw, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var b proto.CopyBeat
+			json.Unmarshal(raw, &b)
+			reqs.beats = append(reqs.beats, b)
+		}
+		reqs.mu.Unlock()
+		api.ServeHTTP(w, r)
+	}))
 	t.Cleanup(func() {
 		ts.Close()
 		for i := 0; i < 100; i++ { // the sync loop's first write must land before the data dir goes
@@ -47,7 +95,26 @@ func copyHost(t *testing.T) (*config, string) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
-	return &config{Base: ts.URL, Token: tok.Secret}, root
+	return &testHost{c: &config{Base: ts.URL, Token: tok.Secret}, root: root, store: store, tok: tok, reqs: reqs}
+}
+
+func copyHost(t *testing.T) (*config, string) {
+	h := newTestHost(t)
+	return h.c, h.root
+}
+
+// pulledCopy is a fresh copy of h's workspace.
+func pulledCopy(t *testing.T, h *testHost) *wsync.Copy {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "copy")
+	if err := cmdCopyPull(h.c, dir); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := wsync.FindCopy(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cp
 }
 
 func catFile(t *testing.T, p string) string {
@@ -117,5 +184,70 @@ func TestCopyRoundTrip(t *testing.T) {
 	}
 	if err := cmdCopyPull(c, filepath.Join(dir, "doc")); err == nil {
 		t.Fatal("副本里的子目录不能再建副本")
+	}
+}
+
+// A watch whose pushes the host refuses (here a read-only token; the pstack
+// gate before a step is the same) keeps pulling every round but backs off
+// its pushes to at most one a minute, instead of one every 2 s.
+func TestCopyWatchBacksOffRefusedPush(t *testing.T) {
+	h := newTestHost(t)
+	cp := pulledCopy(t, h)
+	ro := true
+	if err := h.store.SetTokenScope(h.tok.ID, nil, &ro); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(cp.Root, "new.go"), []byte("package n\n"), 0o644)
+	s := newSyncer(h.c, cp, true)
+	t0 := time.Now()
+	for i := 0; i <= 60; i++ {
+		s.round(t0.Add(time.Duration(i) * copyEvery))
+	}
+	if n := h.reqs.count("/v1/ws/pull"); n < 61 {
+		t.Fatalf("pulls go on every round: %d", n)
+	}
+	if n := h.reqs.count("/v1/ws/push"); n > 7 {
+		t.Fatalf("refused pushes must back off, got %d in 2 minutes", n)
+	}
+}
+
+// The heartbeat carries the edits not pushed yet, counted before the push,
+// so a copy killed right after an edit is still reported; once the push
+// lands a second beat says 0.
+func TestCopyWatchBeatsBeforePush(t *testing.T) {
+	h := newTestHost(t)
+	cp := pulledCopy(t, h)
+	os.WriteFile(filepath.Join(cp.Root, "new.go"), []byte("package n\n"), 0o644)
+	newSyncer(h.c, cp, true).round(time.Now())
+	h.reqs.mu.Lock()
+	defer h.reqs.mu.Unlock()
+	beat, push := -1, -1
+	for i, c := range h.reqs.calls {
+		if c == "/v1/ws/beat" && beat < 0 {
+			beat = i
+		}
+		if c == "/v1/ws/push" && push < 0 {
+			push = i
+		}
+	}
+	if beat < 0 || push < 0 || beat > push || h.reqs.beats[0].Pending != 1 {
+		t.Fatalf("first beat must come before the push with the edit counted: %v %+v", h.reqs.calls, h.reqs.beats)
+	}
+	if last := h.reqs.beats[len(h.reqs.beats)-1]; last.Pending != 0 {
+		t.Fatalf("after the push lands the host hears 0: %+v", h.reqs.beats)
+	}
+}
+
+// A file over the push limit is not sent, and counts as not pushed.
+func TestCopySyncCountsTooBig(t *testing.T) {
+	h := newTestHost(t)
+	cp := pulledCopy(t, h)
+	os.WriteFile(filepath.Join(cp.Root, "big.bin"), []byte(strings.Repeat("x", wsync.DefaultMaxBytes+1)), 0o644)
+	var ee *exitErr
+	if err := cmdSync(h.c, []string{cp.Root}); !errors.As(err, &ee) || ee.code != 3 {
+		t.Fatalf("sync with a file it cannot push: %v", err)
+	}
+	if catFile(t, filepath.Join(h.root, "big.bin")) != "<none>" {
+		t.Fatal("big.bin reached the host")
 	}
 }

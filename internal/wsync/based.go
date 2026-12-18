@@ -98,13 +98,20 @@ func (r *Replica) pushOne(origin string, w WireOp) Pushed {
 		return res
 	}
 	if w.Kind == KindRename {
-		if cur, err = r.diskHash(w.Path); err != nil || cur != "" {
-			res.Status, res.Hash, res.Error = Conflict, cur, "目标已存在"
+		if to, err := r.diskHash(w.Path); err != nil || to != "" {
+			res.Status, res.Hash, res.Error = Conflict, to, "目标已存在"
 			if err != nil {
 				res.Status, res.Error = Refused, err.Error()
 			}
 			return res
 		}
+	}
+	// hash again just before writing, so an edit on the host since the check
+	// above conflicts too; what lands between this and the rename is the
+	// window the host's own sync (Apply) also has
+	if now, err := r.diskHash(from); err != nil || now != cur {
+		res.Status, res.Hash = Conflict, now
+		return res
 	}
 	if err := r.land(w); err != nil {
 		res.Error = err.Error()

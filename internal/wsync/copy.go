@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"syscall"
 	"time"
 )
 
@@ -85,13 +86,7 @@ func FindCopy(dir string) (*Copy, error) {
 	for d := abs; ; d = filepath.Dir(d) {
 		c := &Copy{Root: d}
 		if _, err := os.Stat(c.stateFile()); err == nil {
-			if err := readJSON(c.stateFile(), &c.st); err != nil {
-				return nil, err
-			}
-			if c.st.Base == nil {
-				c.st.Base = map[string]baseFile{}
-			}
-			return c, nil
+			return c, c.load()
 		}
 		if filepath.Dir(d) == d {
 			return nil, errors.New(abs + " 不在 hxoa pull 拉下的副本里")
@@ -101,9 +96,43 @@ func FindCopy(dir string) (*Copy, error) {
 
 func (c *Copy) Save() error { return writeJSON(c.stateFile(), c.st) }
 
+// Lock takes the copy's lock, waiting while another hxoa holds it (a
+// sync --watch and a push by hand), and rereads the state the other one
+// may have changed; call the returned func to let go
+func (c *Copy) Lock() (func(), error) {
+	f, err := os.OpenFile(filepath.Join(c.Root, copyDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := c.load(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+func (c *Copy) load() error {
+	st := copyState{}
+	if err := readJSON(c.stateFile(), &st); err != nil {
+		return err
+	}
+	if st.Base == nil {
+		st.Base = map[string]baseFile{}
+	}
+	c.st = st
+	return nil
+}
+
 // local is the hash of the file at p now, "" when there is none
 func (c *Copy) local(p string) (string, os.FileInfo, error) {
-	abs := filepath.Join(c.Root, filepath.FromSlash(p))
+	abs, err := underRoot(c.Root, p)
+	if err != nil {
+		return "", nil, err
+	}
 	st, err := os.Lstat(abs)
 	if os.IsNotExist(err) {
 		return "", nil, nil
@@ -176,15 +205,16 @@ func (c *Copy) Pulled(ops []WireOp, next uint64) (conflicts []string, err error)
 	return conflicts, c.Save()
 }
 
-// take brings the host's content h (data) to p; reports a conflict
+// take brings the host's content h (data) to p; reports a conflict. A path
+// that is not a plain file in the copy, or leads out of it through a link
+// the agent made, is a conflict too: nothing is written through it
 func (c *Copy) take(p, h string, data []byte, mode uint32) (bool, error) {
 	cur, _, err := c.local(p)
-	if err != nil {
-		return false, err
-	}
 	base := c.st.Base[p].Hash
 	abs := filepath.Join(c.Root, filepath.FromSlash(p))
 	switch {
+	case err != nil:
+		return c.conflict(p, h, data, mode)
 	case cur == h:
 	case cur == base && h == "":
 		if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
@@ -196,33 +226,39 @@ func (c *Copy) take(p, h string, data []byte, mode uint32) (bool, error) {
 			return false, err
 		}
 	default:
-		if c.st.Conflicts == nil {
-			c.st.Conflicts = map[string]bool{}
-		}
-		c.st.Conflicts[p] = true
-		t := c.Theirs(p)
-		os.Remove(t)
-		if h != "" {
-			if _, err := put(t, data, mode); err != nil {
-				return false, err
-			}
-		}
-		c.synced(p, h)
-		return true, nil
+		return c.conflict(p, h, data, mode)
 	}
 	c.synced(p, h)
 	return false, nil
+}
+
+// conflict keeps the local p and puts the host's version in theirs/
+func (c *Copy) conflict(p, h string, data []byte, mode uint32) (bool, error) {
+	if c.st.Conflicts == nil {
+		c.st.Conflicts = map[string]bool{}
+	}
+	c.st.Conflicts[p] = true
+	t := c.Theirs(p)
+	os.Remove(t)
+	if h != "" {
+		if _, err := put(t, data, mode); err != nil {
+			return false, err
+		}
+	}
+	c.synced(p, h)
+	return true, nil
 }
 
 // Changes lists the local edits not yet pushed, as ops carrying their base;
 // a file gone and a new one with its content become a rename; conflicted
 // paths are left out until Resolve. Every path the host sent counts, even
 // one the copy's listing skips (a tracked file under build/), so new files
-// follow the scan rules and synced ones always go back
-func (c *Copy) Changes() ([]WireOp, error) {
+// follow the scan rules and synced ones always go back. tooBig are changed
+// files over DefaultMaxBytes, which cannot be pushed
+func (c *Copy) Changes() (ops []WireOp, tooBig []string, err error) {
 	files, _, err := listTree(c.Root, DefaultExclude)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	listed := map[string]bool{}
 	for _, p := range files {
@@ -236,15 +272,18 @@ func (c *Copy) Changes() ([]WireOp, error) {
 		}
 	}
 	seen := map[string]bool{}
-	var ops []WireOp
 	now := time.Now().UnixNano()
 	for _, p := range files {
 		seen[p] = true
 		if c.st.Conflicts[p] {
 			continue
 		}
+		if st, err := os.Lstat(filepath.Join(c.Root, filepath.FromSlash(p))); err == nil && st.Mode().IsRegular() && st.Size() > DefaultMaxBytes {
+			tooBig = append(tooBig, p) // the host never sends one this big, so it is always an edit here
+			continue
+		}
 		h, st, err := c.local(p)
-		if err != nil || st == nil || st.Size() > DefaultMaxBytes {
+		if err != nil || st == nil {
 			continue
 		}
 		base, ok := c.st.Base[p]
@@ -272,7 +311,7 @@ func (c *Copy) Changes() ([]WireOp, error) {
 	}
 	ops = pairCopyRenames(ops)
 	sort.Slice(ops, func(i, j int) bool { return ops[i].Path < ops[j].Path })
-	return ops, nil
+	return ops, tooBig, nil
 }
 
 func pairCopyRenames(ops []WireOp) []WireOp {

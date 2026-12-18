@@ -8,11 +8,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/HengXin666/hxoa/internal/proto"
@@ -58,12 +56,21 @@ func copyPull(c *config, cp *wsync.Copy) (n int, conflicts []string, err error) 
 	}
 }
 
-// copyPush sends the copy's edits in batches; left counts the ones that did not land.
-func copyPush(c *config, cp *wsync.Copy) (applied, left int, conflicts []string, err error) {
-	ops, err := cp.Changes()
-	if err != nil {
-		return 0, 0, nil, err
+// copyChanges lists the copy's edits and the files too big to push, saying
+// so once for each path not yet in shown.
+func copyChanges(cp *wsync.Copy, shown map[string]bool) (ops []wsync.WireOp, tooBig []string, err error) {
+	ops, tooBig, err = cp.Changes()
+	for _, p := range tooBig {
+		if !shown["big:"+p] {
+			shown["big:"+p] = true
+			meta("没推上 %s: 超过 %d MiB, 副本只推比这小的文件", p, wsync.DefaultMaxBytes>>20)
+		}
 	}
+	return ops, tooBig, err
+}
+
+// copyPush sends ops in batches; left counts the ones that did not land.
+func copyPush(c *config, cp *wsync.Copy, ops []wsync.WireOp) (applied, left int, conflicts []string, err error) {
 	for len(ops) > 0 {
 		n, size := 0, 0
 		for n < len(ops) && (n == 0 || size+len(ops[n].Data) <= wsync.BatchBytes) {
@@ -118,6 +125,11 @@ func cmdCopyPull(c *config, dir string) error {
 		}
 	}
 	homeMode = homeMode || cp.Home()
+	unlock, err := cp.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	n, _, err := copyPull(c, cp)
 	if err != nil {
 		return err
@@ -140,6 +152,11 @@ func cmdCopyPush(c *config, args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := cp.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if f.has("resolved") {
 		if len(f.pos) == 0 {
 			return usage("push --resolved <path>... (路径相对副本根目录)")
@@ -151,7 +168,12 @@ func cmdCopyPush(c *config, args []string) error {
 	if _, _, err := copyPull(c, cp); err != nil {
 		return err
 	}
-	applied, left, conflicts, err := copyPush(c, cp)
+	ops, tooBig, err := copyChanges(cp, map[string]bool{})
+	if err != nil {
+		return err
+	}
+	applied, left, conflicts, err := copyPush(c, cp, ops)
+	left += len(tooBig)
 	if err != nil {
 		return err
 	}
@@ -225,8 +247,8 @@ func remindCopy(cp *wsync.Copy) {
 			return
 		}
 	}
-	if ops, err := cp.Changes(); err == nil && len(ops) > 0 {
-		meta("副本有 %d 个改动还没推回本机: hxoa push", len(ops))
+	if ops, tooBig, err := cp.Changes(); err == nil && len(ops)+len(tooBig) > 0 {
+		meta("副本有 %d 个改动还没推回本机: hxoa push", len(ops)+len(tooBig))
 	}
 }
 
@@ -247,73 +269,4 @@ func (t *tailBuf) last(n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return string(bytes.Join(lines, []byte("\n")))
-}
-
-// cmdSync is hxoa sync [--watch] [dir]: one pull and push, or with --watch
-// one every 2 s and a heartbeat every 10 s until stopped.
-func cmdSync(c *config, args []string) error {
-	f := parse(args)
-	dir := "."
-	if len(f.pos) > 0 {
-		dir = f.pos[0]
-	}
-	cp, err := openCopy(dir)
-	if err != nil {
-		return err
-	}
-	shown := map[string]bool{}
-	round := func() (pending int) {
-		pulled, _, err := copyPull(c, cp)
-		if err != nil {
-			meta("拉取失败: %v", err)
-		}
-		applied, left, _, err := copyPush(c, cp)
-		if err != nil {
-			meta("推送失败: %v", err)
-		}
-		if pulled+applied > 0 {
-			meta("%s 拉 %d 推 %d", time.Now().Format("15:04:05"), pulled, applied)
-		}
-		for _, p := range cp.ConflictPaths() {
-			if !shown[p] {
-				shown[p] = true
-				printConflicts(cp)
-			}
-		}
-		return left + len(cp.ConflictPaths())
-	}
-	beat := func(pending int) {
-		if err := call(c, "POST", "/v1/ws/beat", nil, &proto.CopyBeat{Origin: cp.ID(), Dir: cp.Root, Pending: pending, Watch: true}, nil); err != nil {
-			meta("心跳失败: %v", err)
-		}
-	}
-	if !f.has("watch") {
-		if n := round(); n > 0 {
-			return &exitErr{3, fmt.Sprintf("%d 个改动没推上", n)}
-		}
-		fmt.Println("ok")
-		return nil
-	}
-	meta("同步 %s 每 %s 一次, Ctrl-C 停止", cp.Root, copyEvery)
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	tick, lastBeat := time.NewTicker(copyEvery), time.Time{}
-	defer tick.Stop()
-	for {
-		pending := round()
-		if time.Since(lastBeat) >= beatEvery {
-			beat(pending)
-			lastBeat = time.Now()
-		}
-		select {
-		case <-stop:
-			pending := round()
-			beat(pending)
-			if pending > 0 {
-				return &exitErr{3, fmt.Sprintf("停止时还有 %d 个改动没推上", pending)}
-			}
-			return nil
-		case <-tick.C:
-		}
-	}
 }

@@ -84,6 +84,7 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
       合并进副本的文件后 hxoa push --resolved <路径>
   hxoa sync [--watch] [目录]          拉一次推一次; --watch 每 2 秒一次, 每 10 秒心跳, Ctrl-C 停时再推一次
       watch 断开 30 秒且还有没推的改动: 面板标红, 下一次 hxoa 调用 stderr 提示
+      推被拒 (还没开 step 等): 只提示一次, 推送退避到最多 60 秒一次, 拉照常; 大于 4MiB 的文件不推, 算没推上
   提交推送仍在本机: hxoa git ... (副本里有没推的改动时 stderr 提醒)
 
 GitHub 附件 (issue / PR 里的图片和文件)

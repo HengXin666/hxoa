@@ -14,11 +14,10 @@ type CopyRunReq struct {
 	Tail   string `json:"tail,omitempty"` // last lines of its output
 }
 
-// CopyBeat is POST /v1/ws/beat. Watch marks the beat of hxoa sync --watch,
-// the only one whose silence the host reports.
+// CopyBeat is POST /v1/ws/beat, sent by hxoa sync --watch. Pending is the
+// copy's edits the host does not have, counted before each push.
 type CopyBeat struct {
 	Origin  string `json:"origin"`
 	Dir     string `json:"dir"`
 	Pending int    `json:"pending"`
-	Watch   bool   `json:"watch,omitempty"`
 }

@@ -46,15 +46,24 @@ func (s *Server) scopeGate(c *reqCtx, login *Token, op string, paths []string) e
 		paths = []string{""}
 	}
 	for _, p := range paths {
-		ok := func(rel string) bool {
-			return inScope(c.scope, rel) || (listOps[op] && aboveScope(c.scope, rel))
+		if err := scopeCheck(c.root, c.scope, p, listOps[op]); err != nil {
+			return err
 		}
-		if !ok(cleanRel(p)) {
-			return errf(proto.CodeDenied, "这个连接只开放了 "+strings.Join(c.scope, ", ")+", 不能碰 "+shownRel(p))
-		}
-		if abs, err := resolve(c.root, p, false); err == nil && !ok(cleanRel(relTo(c.root, abs))) {
-			return errf(proto.CodeDenied, "这个连接只开放了 "+strings.Join(c.scope, ", ")+", "+shownRel(p)+" 经符号链接指到了外面")
-		}
+	}
+	return nil
+}
+
+// scopeCheck holds one path to the scope, by the name given and by where it
+// lands after symlinks; list also lets through a directory above a prefix.
+func scopeCheck(root string, scope []string, p string, list bool) error {
+	ok := func(rel string) bool {
+		return inScope(scope, rel) || (list && aboveScope(scope, rel))
+	}
+	if !ok(cleanRel(p)) {
+		return errf(proto.CodeDenied, "这个连接只开放了 "+strings.Join(scope, ", ")+", 不能碰 "+shownRel(p))
+	}
+	if abs, err := resolve(root, p, false); err == nil && !ok(cleanRel(relTo(root, abs))) {
+		return errf(proto.CodeDenied, "这个连接只开放了 "+strings.Join(scope, ", ")+", "+shownRel(p)+" 经符号链接指到了外面")
 	}
 	return nil
 }

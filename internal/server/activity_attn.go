@@ -20,9 +20,11 @@ const (
 	attnCopyOff    attnKind = "copy_offline" // its container copy went quiet with unpushed edits
 )
 
-// copyOffline opens or closes the lane's copy_offline reason. It is a state,
-// not a failure: it does not count toward the lane's failures.
-func (a *activity) copyOffline(w actWho, at time.Time, text string, down bool) {
+// copyOffline opens or closes the copy_offline reason of one container copy
+// on the lane. It is a state, not a failure: it does not count toward the
+// lane's failures. A lane with several copies shows one reason naming each
+// copy still down.
+func (a *activity) copyOffline(w actWho, copy string, at time.Time, text string, down bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.m[w.key()]
@@ -33,13 +35,35 @@ func (a *activity) copyOffline(w actWho, at time.Time, text string, down bool) {
 		e = a.entry(w, at)
 	}
 	if !down {
-		e.clear(attnCopyOff)
+		delete(e.copiesOff, copy)
 		return
 	}
-	if e.faults == nil {
-		e.faults = map[attnKind]ActAttn{}
+	if e.copiesOff == nil {
+		e.copiesOff = map[string]ActAttn{}
 	}
-	e.faults[attnCopyOff] = ActAttn{Kind: attnCopyOff, At: at, Text: text}
+	e.copiesOff[copy] = ActAttn{Kind: attnCopyOff, At: at, Text: text}
+}
+
+// copyAttn folds the lane's copies that are down into one reason.
+func (e *actEntry) copyAttn() (ActAttn, bool) {
+	if len(e.copiesOff) == 0 {
+		return ActAttn{}, false
+	}
+	xs := make([]ActAttn, 0, len(e.copiesOff))
+	for _, x := range e.copiesOff {
+		xs = append(xs, x)
+	}
+	slices.SortFunc(xs, func(x, y ActAttn) int {
+		if c := x.At.Compare(y.At); c != 0 {
+			return c
+		}
+		return strings.Compare(x.Text, y.Text)
+	})
+	texts := make([]string, len(xs))
+	for i, x := range xs {
+		texts[i] = x.Text
+	}
+	return ActAttn{Kind: attnCopyOff, At: xs[0].At, Text: strings.Join(texts, "; ")}, true
 }
 
 // ActAttn is one reason; At is when it began.
@@ -104,6 +128,9 @@ var attnStates = []func(e *actEntry, now time.Time) (ActAttn, bool){
 func (e *actEntry) attention(now time.Time) []ActAttn {
 	out := []ActAttn{}
 	for _, x := range e.faults {
+		out = append(out, x)
+	}
+	if x, ok := e.copyAttn(); ok {
 		out = append(out, x)
 	}
 	for _, f := range attnStates {

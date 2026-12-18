@@ -155,37 +155,55 @@ func TestCopyRunReport(t *testing.T) {
 	}
 }
 
-type fakeAlert struct{ got []CopyAlert }
+// chanAlert hands each alert to the test; a full channel blocks, like a slow hook.
+type chanAlert chan CopyAlert
 
-func (f *fakeAlert) Alert(a CopyAlert) error { f.got = append(f.got, a); return nil }
+func (c chanAlert) Alert(a CopyAlert) error { c <- a; return nil }
+
+func recvAlert(t *testing.T, c chan CopyAlert) CopyAlert {
+	t.Helper()
+	select {
+	case a := <-c:
+		return a
+	case <-time.After(2 * time.Second):
+		t.Fatal("no alert")
+	}
+	return CopyAlert{}
+}
+
+func noAlert(t *testing.T, c chan CopyAlert) {
+	t.Helper()
+	select {
+	case a := <-c:
+		t.Fatalf("unexpected alert: %+v", a)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func beatCopy(t *testing.T, s *Server, tok *Token, id, dir string, pending int) {
+	t.Helper()
+	b, _ := json.Marshal(proto.CopyBeat{Origin: id, Dir: dir, Pending: pending})
+	if code, body, _ := agentCall(t, s, tok, "/v1/ws/beat", string(b)); code != 200 {
+		t.Fatalf("beat: %d %s", code, body)
+	}
+}
 
 func TestCopyWatchAlertsOncePerOutage(t *testing.T) {
 	s, _, tok := pstackWS(t, false)
 	quiesce(t, s)
-	f := &fakeAlert{}
-	s.Alert = f
+	got := make(chan CopyAlert, 8)
+	s.Alert = chanAlert(got)
 	agentCall(t, s, tok, "/v1/hello", "")
-	beat := func(pending int, watch bool) {
-		b, _ := json.Marshal(proto.CopyBeat{Origin: testCopy, Dir: "/c/proj", Pending: pending, Watch: watch})
-		if code, body, _ := agentCall(t, s, tok, "/v1/ws/beat", string(b)); code != 200 {
-			t.Fatalf("beat: %d %s", code, body)
-		}
-	}
-	beat(0, false)
-	if len(s.copyWatch.m) != 0 {
-		t.Fatal("a beat outside watch must not put the copy under watch")
-	}
-	beat(2, true)
+	beatCopy(t, s, tok, testCopy, "/c/proj", 2)
 	now := time.Now()
 	s.copyTick(now.Add(20 * time.Second))
-	if len(f.got) != 0 {
-		t.Fatal("alerted before the timeout")
-	}
+	noAlert(t, got)
 	s.copyTick(now.Add(31 * time.Second))
 	s.copyTick(now.Add(60 * time.Second))
-	if len(f.got) != 1 || f.got[0].Pending != 2 || f.got[0].Copy != testCopy || f.got[0].Label != "hark" {
-		t.Fatalf("one alert per outage: %+v", f.got)
+	if a := recvAlert(t, got); a.Pending != 2 || a.Copy != testCopy || a.Label != "hark" {
+		t.Fatalf("alert: %+v", a)
 	}
+	noAlert(t, got)
 	if a := lane(t, s).Attention; len(a) != 1 || a[0].Kind != attnCopyOff {
 		t.Fatalf("lane marked red: %+v", a)
 	}
@@ -193,18 +211,138 @@ func TestCopyWatchAlertsOncePerOutage(t *testing.T) {
 	if len(notes) == 0 || !strings.Contains(strings.Join(notes, "\n"), "2 个改动没推回") {
 		t.Fatalf("next call's stderr: %v", notes)
 	}
-	beat(0, true)
+	beatCopy(t, s, tok, testCopy, "/c/proj", 0)
 	if a := lane(t, s).Attention; len(a) != 0 {
 		t.Fatalf("recovery clears the mark: %+v", a)
 	}
 	s.copyTick(time.Now().Add(time.Hour))
-	if len(f.got) != 1 {
-		t.Fatalf("recovery and a quiet copy with nothing unpushed send nothing: %+v", f.got)
-	}
+	noAlert(t, got)
 	s.Alert = nil
-	beat(3, true)
+	beatCopy(t, s, tok, testCopy, "/c/proj", 3)
 	s.copyTick(time.Now().Add(time.Minute)) // no alerter configured: still marks, sends nothing
 	if a := lane(t, s).Attention; len(a) != 1 {
 		t.Fatalf("mark without an alerter: %+v", a)
+	}
+}
+
+// Two copies on one lane are marked and cleared each on its own; a hook
+// that hangs does not hold up the check; copies gone a day are forgotten.
+func TestCopyWatchPerCopy(t *testing.T) {
+	s, _, tok := pstackWS(t, false)
+	quiesce(t, s)
+	const other = "copy-abcdefabcdef"
+	s.Alert = chanAlert(make(chan CopyAlert)) // nobody reads: every Alert hangs
+	agentCall(t, s, tok, "/v1/hello", "")
+	beatCopy(t, s, tok, testCopy, "/c/a", 1)
+	beatCopy(t, s, tok, other, "/c/b", 1)
+	done := make(chan struct{})
+	go func() { s.copyTick(time.Now().Add(31 * time.Second)); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a hanging alert hook blocked the check")
+	}
+	a := lane(t, s).Attention
+	if len(a) != 1 || !strings.Contains(a[0].Text, "/c/a") || !strings.Contains(a[0].Text, "/c/b") {
+		t.Fatalf("both copies on the lane's mark: %+v", a)
+	}
+	beatCopy(t, s, tok, testCopy, "/c/a", 0)
+	a = lane(t, s).Attention
+	if len(a) != 1 || strings.Contains(a[0].Text, "/c/a") || !strings.Contains(a[0].Text, "/c/b") {
+		t.Fatalf("one copy back keeps the other red: %+v", a)
+	}
+	s.copyTick(time.Now().Add(copyForget + time.Minute))
+	if n := len(s.copyWatch.m); n != 0 {
+		t.Fatalf("copies silent past copyForget stay in the table: %d", n)
+	}
+}
+
+func renameOp(from, to, content string) wsync.WireOp {
+	w := writeOp(to, sha(content), content)
+	w.Kind, w.From = wsync.KindRename, from
+	return w
+}
+
+// A directory symlink inside the token's paths must not carry a push out of
+// them: the same check as hxoa write, on the name and on where it lands.
+func TestCopyPushScopeDirLink(t *testing.T) {
+	s, ws := scopeWS(t)
+	quiesce(t, s)
+	os.Symlink("../src", filepath.Join(ws.Path, "docs", "out"))
+	part := scopedToken(t, s, ws, "part", []string{"docs"}, false)
+	_, body, _ := agentCall(t, s, part, "/v1/ws/push", pushBody(
+		writeOp("docs/out/pwn.go", "", "pwn"),
+		writeOp("docs/out/x.go", sha("needle src\n"), "over"),
+		renameOp("docs/out/x.go", "docs/stolen.go", "needle src\n"),
+	))
+	for _, r := range pushed(t, body) {
+		if r.Status != wsync.Refused {
+			t.Fatalf("push through docs/out must be refused: %s", body)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ws.Path, "src/pwn.go")); err == nil {
+		t.Fatal("wrote src/pwn.go through the link")
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws.Path, "src/x.go")); string(b) != "needle src\n" {
+		t.Fatalf("src/x.go changed through the link: %q", b)
+	}
+}
+
+// A rename across the token's paths reaches a scoped copy as the half it may
+// see: a delete of the old name, or the new file with its content.
+func TestCopyPullScopeRename(t *testing.T) {
+	s, ws := scopeWS(t)
+	quiesce(t, s)
+	part := scopedToken(t, s, ws, "part", []string{"docs"}, false)
+	pullOps := func(after uint64) wsync.PullReply {
+		_, body, _ := agentCall(t, s, part, "/v1/ws/pull?origin="+testCopy+"&after="+strconv.FormatUint(after, 10), "")
+		var pr wsync.PullReply
+		if err := json.Unmarshal([]byte(body), &pr); err != nil {
+			t.Fatalf("pull: %s", body)
+		}
+		return pr
+	}
+	first := pullOps(0)
+	os.Rename(filepath.Join(ws.Path, "docs/a.md"), filepath.Join(ws.Path, "src/a.md"))
+	os.Rename(filepath.Join(ws.Path, "src/x.go"), filepath.Join(ws.Path, "docs/x.go"))
+	got := map[string]wsync.WireOp{}
+	for _, o := range pullOps(first.Next).Ops {
+		if strings.HasPrefix(o.Path, "src/") || strings.HasPrefix(o.From, "src/") {
+			t.Fatalf("a path outside the scope reached the copy: %+v", o.Op)
+		}
+		got[o.Path] = o
+	}
+	if o := got["docs/a.md"]; o.Kind != wsync.KindDelete {
+		t.Fatalf("moved out of scope: the copy deletes it: %+v", got)
+	}
+	if o := got["docs/x.go"]; o.Kind != wsync.KindWrite || o.From != "" || string(o.Data) != "needle src\n" {
+		t.Fatalf("moved into scope: the copy gets the file: %+v", got)
+	}
+}
+
+// Copies of one workspace share a scan: a pull right after another copy's
+// reuses its listing, and a copy that pulls again gets a fresh one.
+func TestCopyPullSharesScan(t *testing.T) {
+	s, ws, tok := pstackWS(t, false)
+	quiesce(t, s)
+	const other = "copy-abcdefabcdef"
+	pull := func(origin string) []string {
+		_, body, _ := agentCall(t, s, tok, "/v1/ws/pull?origin="+origin, "")
+		var pr wsync.PullReply
+		json.Unmarshal([]byte(body), &pr)
+		var out []string
+		for _, o := range pr.Ops {
+			out = append(out, o.Path)
+		}
+		return out
+	}
+	os.WriteFile(filepath.Join(ws.Path, "a.txt"), []byte("a"), 0o644)
+	pull(testCopy)
+	os.WriteFile(filepath.Join(ws.Path, "b.txt"), []byte("b"), 0o644)
+	if got := pull(other); strings.Contains(strings.Join(got, ","), "b.txt") {
+		t.Fatalf("a second copy within the window reuses the first scan: %v", got)
+	}
+	if got := pull(testCopy); !strings.Contains(strings.Join(got, ","), "b.txt") {
+		t.Fatalf("the same copy pulling again rescans: %v", got)
 	}
 }
