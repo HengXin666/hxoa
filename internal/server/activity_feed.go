@@ -74,7 +74,7 @@ func (s *Server) actOp(c *reqCtx, op, target string, paths []string) {
 		if c.obs != nil {
 			w := s.actWhoOf(c)
 			for _, f := range c.obs.files {
-				s.activity.op(w, time.Now(), "write", copyAct, f, absIn(c.root, f))
+				s.activity.op(w, time.Now(), "write", copyAct, f, relOrAbs(c.root, absIn(c.root, f)))
 			}
 		}
 		return

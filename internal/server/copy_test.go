@@ -96,6 +96,9 @@ func TestCopyPullPushUnderGate(t *testing.T) {
 	if r := x.Recent[0]; r.Op != "write" || r.Act != copyAct || r.Target != "a.txt" {
 		t.Fatalf("lane should show the container write: %+v", x.Recent)
 	}
+	if len(x.Steps) != 1 || x.Steps[0].Stats == nil || x.Steps[0].Stats.N["write"] != 1 || x.Steps[0].Stats.Top["write"][0].V != "a.txt" {
+		t.Fatalf("the write counts in the current step, inside its files: %+v", x.Steps)
+	}
 	code, body, _ = agentCall(t, s, tok, "/v1/ws/pull?origin="+testCopy+"&after="+strconv.FormatUint(pr.Next, 10), "")
 	if json.Unmarshal([]byte(body), &pr); len(pr.Ops) != 0 {
 		t.Fatalf("the copy's own push must not come back: %s", body)
