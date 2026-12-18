@@ -40,6 +40,19 @@ func pushed(t *testing.T, body string) []wsync.Pushed {
 	return r.Results
 }
 
+// quiesce holds the test's cleanup until AgentHandler's sync loop has
+// written its first settings, so removing the data dir does not race it.
+func quiesce(t *testing.T, s *Server) {
+	t.Cleanup(func() {
+		for i := 0; i < 100; i++ {
+			if _, err := os.Stat(wsync.SettingsPath(s.Store.DataDir())); err == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+}
+
 func lane(t *testing.T, s *Server) AgentActivity {
 	t.Helper()
 	snap := s.activity.snapshot(time.Now())
@@ -55,6 +68,7 @@ func lane(t *testing.T, s *Server) AgentActivity {
 // a conflict instead of being overwritten.
 func TestCopyPullPushUnderGate(t *testing.T) {
 	s, ws, tok := pstackWS(t, true)
+	quiesce(t, s)
 	os.WriteFile(filepath.Join(ws.Path, "a.txt"), []byte("one"), 0o644)
 	code, body, _ := agentCall(t, s, tok, "/v1/ws/pull?origin="+testCopy, "")
 	var pr wsync.PullReply
@@ -98,6 +112,7 @@ func TestCopyPullPushUnderGate(t *testing.T) {
 
 func TestCopyPushScope(t *testing.T) {
 	s, ws := scopeWS(t)
+	quiesce(t, s)
 	ro := scopedToken(t, s, ws, "ro", nil, true)
 	if code, body, _ := agentCall(t, s, ro, "/v1/ws/push", pushBody(writeOp("x.txt", "", "x"))); code != 403 {
 		t.Fatalf("read-only push: %d %s", code, body)
@@ -118,6 +133,7 @@ func TestCopyPushScope(t *testing.T) {
 
 func TestCopyRunReport(t *testing.T) {
 	s, _, tok := pstackWS(t, false)
+	quiesce(t, s)
 	b, _ := json.Marshal(proto.CopyRunReq{Origin: testCopy, Cmd: "go test ./...", Code: 1, MS: 4200, Tail: "FAIL x"})
 	if code, body, _ := agentCall(t, s, tok, "/v1/ws/run", string(b)); code != 200 {
 		t.Fatalf("run: %d %s", code, body)
@@ -142,6 +158,7 @@ func (f *fakeAlert) Alert(a CopyAlert) error { f.got = append(f.got, a); return 
 
 func TestCopyWatchAlertsOncePerOutage(t *testing.T) {
 	s, _, tok := pstackWS(t, false)
+	quiesce(t, s)
 	f := &fakeAlert{}
 	s.Alert = f
 	agentCall(t, s, tok, "/v1/hello", "")

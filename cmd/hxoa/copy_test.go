@@ -7,8 +7,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/HengXin666/hxoa/internal/server"
+	"github.com/HengXin666/hxoa/internal/wsync"
 )
 
 // copyHost is a real hxoad agent API over a git workspace, and a client config for it.
@@ -36,7 +38,15 @@ func copyHost(t *testing.T) (*config, string) {
 	}
 	s := &server.Server{Store: store, Tunnel: server.NewTunnelManager(store, "127.0.0.1:0", "https://hx.example", "")}
 	ts := httptest.NewServer(s.AgentHandler())
-	t.Cleanup(ts.Close)
+	t.Cleanup(func() {
+		ts.Close()
+		for i := 0; i < 100; i++ { // the sync loop's first write must land before the data dir goes
+			if _, err := os.Stat(wsync.SettingsPath(store.DataDir())); err == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 	return &config{Base: ts.URL, Token: tok.Secret}, root
 }
 
