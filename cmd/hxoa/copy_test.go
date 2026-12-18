@@ -238,16 +238,75 @@ func TestCopyWatchBeatsBeforePush(t *testing.T) {
 	}
 }
 
-// A file over the push limit is not sent, and counts as not pushed.
+// A synced file grown over the push limit is not sent, and counts as not
+// pushed; a new one that big is outside the scan rules, as on the host, so
+// it is noted once and sync still ends 0.
 func TestCopySyncCountsTooBig(t *testing.T) {
 	h := newTestHost(t)
 	cp := pulledCopy(t, h)
-	os.WriteFile(filepath.Join(cp.Root, "big.bin"), []byte(strings.Repeat("x", wsync.DefaultMaxBytes+1)), 0o644)
+	big := []byte(strings.Repeat("x", wsync.DefaultMaxBytes+1))
+	os.WriteFile(filepath.Join(cp.Root, "new.bin"), big, 0o644)
+	var errs string
+	var err error
+	errs = stderrOf(t, func() { err = cmdSync(h.c, []string{cp.Root}) })
+	if err != nil {
+		t.Fatalf("a new big file is skipped, not pending: %v", err)
+	}
+	if strings.Count(errs, "new.bin") != 1 {
+		t.Fatalf("a new big file is noted once: %q", errs)
+	}
+	os.WriteFile(filepath.Join(cp.Root, "a.go"), big, 0o644)
 	var ee *exitErr
 	if err := cmdSync(h.c, []string{cp.Root}); !errors.As(err, &ee) || ee.code != 3 {
-		t.Fatalf("sync with a file it cannot push: %v", err)
+		t.Fatalf("sync with a synced file it cannot push: %v", err)
 	}
-	if catFile(t, filepath.Join(h.root, "big.bin")) != "<none>" {
-		t.Fatal("big.bin reached the host")
+	if catFile(t, filepath.Join(h.root, "new.bin")) != "<none>" || catFile(t, filepath.Join(h.root, "a.go")) != "package a\n" {
+		t.Fatal("a big file reached the host")
 	}
+}
+
+// A push the host takes but refuses one op of (here a token scoped to doc/
+// and a new file outside it) backs off like a refused request and says so
+// once, instead of a push and a line every 2 s.
+func TestCopyWatchBacksOffRefusedOp(t *testing.T) {
+	h := newTestHost(t)
+	cp := pulledCopy(t, h)
+	docs := []string{"doc"}
+	if err := h.store.SetTokenScope(h.tok.ID, &docs, nil); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(cp.Root, "outside.go"), []byte("package o\n"), 0o644)
+	s := newSyncer(h.c, cp, true)
+	t0 := time.Now()
+	errs := stderrOf(t, func() {
+		for i := 0; i <= 60; i++ {
+			s.round(t0.Add(time.Duration(i) * copyEvery))
+		}
+	})
+	if n := h.reqs.count("/v1/ws/push"); n > 7 {
+		t.Fatalf("pushes with a refused op must back off, got %d in 2 minutes", n)
+	}
+	if n := strings.Count(errs, "没推上 outside.go"); n != 1 {
+		t.Fatalf("the refusal is said once, got %d: %q", n, errs)
+	}
+}
+
+// stderrOf runs f and returns what it wrote to stderr.
+func stderrOf(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	defer func() { os.Stderr = old }()
+	f()
+	w.Close()
+	return <-done
 }

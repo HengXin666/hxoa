@@ -62,7 +62,7 @@ func pull(t *testing.T, h *Replica, c *Copy) []string {
 
 func push(t *testing.T, h *Replica, c *Copy) []Pushed {
 	t.Helper()
-	ops, _, err := c.Changes()
+	ops, _, _, err := c.Changes()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestCopySnapshotThenIncrement(t *testing.T) {
 	if cat(t, c.Root, "a.go") != "a2" || cat(t, c.Root, "c.go") != "<none>" {
 		t.Fatal("增量没落到副本")
 	}
-	if ops, _, _ := c.Changes(); len(ops) != 0 {
+	if ops, _, _, _ := c.Changes(); len(ops) != 0 {
 		t.Fatalf("刚拉下来的副本不应有待推改动: %+v", ops)
 	}
 }
@@ -171,7 +171,7 @@ func TestCopyPushBack(t *testing.T) {
 	if ops, _, _ := h.Since(c.Cursor(), "other-copy", BatchBytes); len(ops) != 5 {
 		t.Fatalf("别的读者应看到 5 个操作 (两个写, 删, 改名, 新建), 得到 %d", len(ops))
 	}
-	if ops, _, _ := c.Changes(); len(ops) != 0 {
+	if ops, _, _, _ := c.Changes(); len(ops) != 0 {
 		t.Fatalf("推完不应还有待推改动: %+v", ops)
 	}
 }
@@ -194,7 +194,7 @@ func TestCopyConflictNeverOverwrites(t *testing.T) {
 	if cat(t, c.Root, "a.go") != "copy side" || cat(t, c.Root, ".hxoa/copy/theirs/a.go") != "host side" {
 		t.Fatal("冲突时副本保留自己的版本, 本机版本放 theirs/")
 	}
-	if ops, _, _ := c.Changes(); len(ops) != 0 {
+	if ops, _, _, _ := c.Changes(); len(ops) != 0 {
 		t.Fatal("没解决的冲突不推")
 	}
 	put1(t, c.Root, "a.go", "merged")
@@ -239,7 +239,7 @@ func TestPushBasedRetryIsApplied(t *testing.T) {
 	put1(t, c.Root, "a.go", "a2")
 	os.Remove(filepath.Join(c.Root, "b.go"))
 	os.Rename(filepath.Join(c.Root, "c.go"), filepath.Join(c.Root, "c2.go"))
-	ops, _, _ := c.Changes()
+	ops, _, _, _ := c.Changes()
 	for i := 0; i < 2; i++ { // the first reply is lost
 		res, err := h.PushBased(c.ID(), ops)
 		if err != nil {
@@ -351,15 +351,19 @@ func TestCopySaveConcurrent(t *testing.T) {
 	}
 }
 
+// A synced file grown over the limit is an edit that cannot be pushed; a
+// new file that big is skipped like the host's scan skips it.
 func TestCopyChangesReportsTooBig(t *testing.T) {
 	h, c := hostRepo(t), newCopy(t)
 	pull(t, h, c)
-	put1(t, c.Root, "big.bin", strings.Repeat("x", int(DefaultMaxBytes)+1))
-	ops, big, err := c.Changes()
+	big := strings.Repeat("x", int(DefaultMaxBytes)+1)
+	put1(t, c.Root, "big.bin", big)
+	put1(t, c.Root, "a.go", big)
+	ops, tooBig, skipped, err := c.Changes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ops) != 0 || !reflect.DeepEqual(big, []string{"big.bin"}) {
-		t.Fatalf("超限的文件不推但要报出来: ops=%d big=%v", len(ops), big)
+	if len(ops) != 0 || !reflect.DeepEqual(tooBig, []string{"a.go"}) || !reflect.DeepEqual(skipped, []string{"big.bin"}) {
+		t.Fatalf("超限: 同步过的报没推上, 新文件跳过: ops=%d tooBig=%v skipped=%v", len(ops), tooBig, skipped)
 	}
 }

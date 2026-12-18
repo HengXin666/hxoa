@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 )
 
 // pushBackoffMax caps the wait after refused pushes (the pstack gate before
-// a step starts, a read-only token, the host down).
+// a step starts, a read-only token, the host down) or refused ops (a path
+// outside the token's scope, a link).
 const pushBackoffMax = 60 * time.Second
 
 // syncer is one copy under hxoa sync: a round pulls, counts what is not
@@ -65,13 +67,25 @@ func (s *syncer) round(now time.Time) (pending int) {
 	applied := 0
 	if len(ops) > 0 && !now.Before(s.next) {
 		var left int
-		applied, left, _, err = copyPush(s.c, s.cp, ops)
-		if err != nil {
-			s.wait = min(max(2*s.wait, copyEvery), pushBackoffMax)
-			s.next = now.Add(s.wait)
+		var refused []wsync.Pushed
+		applied, left, _, refused, err = copyPush(s.c, s.cp, ops)
+		for _, x := range refused {
+			s.say("refused:"+x.Path, fmt.Sprintf("没推上 %s: %s", x.Path, x.Error))
+		}
+		switch {
+		case err != nil:
+			s.backoff(now)
 			s.say("push", fmt.Sprintf("推送失败, %s 后再试: %v", s.wait, err))
-		} else {
+		case len(refused) > 0:
+			s.backoff(now)
+			s.say("push", fmt.Sprintf("有改动被本机拒绝, 退避重推, 最长每 %s 一次", pushBackoffMax))
+		default:
 			s.wait, s.next, s.said["push"] = 0, time.Time{}, ""
+			for k := range s.said {
+				if strings.HasPrefix(k, "refused:") {
+					delete(s.said, k)
+				}
+			}
 		}
 		pending = left + len(tooBig) + len(s.cp.ConflictPaths())
 		s.beat(now, pending)
@@ -86,6 +100,12 @@ func (s *syncer) round(now time.Time) (pending int) {
 		}
 	}
 	return pending
+}
+
+// backoff doubles the wait before the next push, from copyEvery up to pushBackoffMax.
+func (s *syncer) backoff(now time.Time) {
+	s.wait = min(max(2*s.wait, copyEvery), pushBackoffMax)
+	s.next = now.Add(s.wait)
 }
 
 // beat tells the host pending when it changed or beatEvery has passed.

@@ -56,21 +56,29 @@ func copyPull(c *config, cp *wsync.Copy) (n int, conflicts []string, err error) 
 	}
 }
 
-// copyChanges lists the copy's edits and the files too big to push, saying
-// so once for each path not yet in shown.
+// copyChanges lists the copy's edits and the synced files too big to push,
+// saying so once for each path not yet in shown; a new file that big is
+// skipped like the host's scan skips it, and said once too.
 func copyChanges(cp *wsync.Copy, shown map[string]bool) (ops []wsync.WireOp, tooBig []string, err error) {
-	ops, tooBig, err = cp.Changes()
+	ops, tooBig, skipped, err := cp.Changes()
 	for _, p := range tooBig {
 		if !shown["big:"+p] {
 			shown["big:"+p] = true
 			meta("没推上 %s: 超过 %d MiB, 副本只推比这小的文件", p, wsync.DefaultMaxBytes>>20)
 		}
 	}
+	for _, p := range skipped {
+		if !shown["skip:"+p] {
+			shown["skip:"+p] = true
+			meta("不同步 %s: 新文件超过 %d MiB, 和本机扫描一样跳过", p, wsync.DefaultMaxBytes>>20)
+		}
+	}
 	return ops, tooBig, err
 }
 
-// copyPush sends ops in batches; left counts the ones that did not land.
-func copyPush(c *config, cp *wsync.Copy, ops []wsync.WireOp) (applied, left int, conflicts []string, err error) {
+// copyPush sends ops in batches; left counts the ones that did not land,
+// refused the ones the host turned down for a reason other than a conflict.
+func copyPush(c *config, cp *wsync.Copy, ops []wsync.WireOp) (applied, left int, conflicts []string, refused []wsync.Pushed, err error) {
 	for len(ops) > 0 {
 		n, size := 0, 0
 		for n < len(ops) && (n == 0 || size+len(ops[n].Data) <= wsync.BatchBytes) {
@@ -81,10 +89,10 @@ func copyPush(c *config, cp *wsync.Copy, ops []wsync.WireOp) (applied, left int,
 		ops = ops[n:]
 		var r wsync.CopyPushReply
 		if err := call(c, "POST", "/v1/ws/push", nil, &wsync.CopyPushReq{Origin: cp.ID(), Ops: batch}, &r); err != nil {
-			return applied, left + len(batch) + len(ops), conflicts, err
+			return applied, left + len(batch) + len(ops), conflicts, refused, err
 		}
 		if err := cp.Pushed(batch, r.Results); err != nil {
-			return applied, left, conflicts, err
+			return applied, left, conflicts, refused, err
 		}
 		for _, x := range r.Results {
 			switch x.Status {
@@ -95,11 +103,11 @@ func copyPush(c *config, cp *wsync.Copy, ops []wsync.WireOp) (applied, left int,
 				conflicts = append(conflicts, x.Path)
 			default:
 				left++
-				meta("没推上 %s: %s", x.Path, x.Error)
+				refused = append(refused, x)
 			}
 		}
 	}
-	return applied, left, conflicts, nil
+	return applied, left, conflicts, refused, nil
 }
 
 func printConflicts(cp *wsync.Copy) {
@@ -172,7 +180,10 @@ func cmdCopyPush(c *config, args []string) error {
 	if err != nil {
 		return err
 	}
-	applied, left, conflicts, err := copyPush(c, cp, ops)
+	applied, left, conflicts, refused, err := copyPush(c, cp, ops)
+	for _, x := range refused {
+		meta("没推上 %s: %s", x.Path, x.Error)
+	}
 	left += len(tooBig)
 	if err != nil {
 		return err
@@ -247,7 +258,7 @@ func remindCopy(cp *wsync.Copy) {
 			return
 		}
 	}
-	if ops, tooBig, err := cp.Changes(); err == nil && len(ops)+len(tooBig) > 0 {
+	if ops, tooBig, _, err := cp.Changes(); err == nil && len(ops)+len(tooBig) > 0 {
 		meta("副本有 %d 个改动还没推回本机: hxoa push", len(ops)+len(tooBig))
 	}
 }

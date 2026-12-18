@@ -253,12 +253,13 @@ func (c *Copy) conflict(p, h string, data []byte, mode uint32) (bool, error) {
 // a file gone and a new one with its content become a rename; conflicted
 // paths are left out until Resolve. Every path the host sent counts, even
 // one the copy's listing skips (a tracked file under build/), so new files
-// follow the scan rules and synced ones always go back. tooBig are changed
-// files over DefaultMaxBytes, which cannot be pushed
-func (c *Copy) Changes() (ops []WireOp, tooBig []string, err error) {
+// follow the scan rules and synced ones always go back. Files over
+// DefaultMaxBytes cannot be pushed: tooBig are synced ones, edits that stay
+// pending; skipped are new ones, outside the scan rules as on the host
+func (c *Copy) Changes() (ops []WireOp, tooBig, skipped []string, err error) {
 	files, _, err := listTree(c.Root, DefaultExclude)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	listed := map[string]bool{}
 	for _, p := range files {
@@ -279,7 +280,11 @@ func (c *Copy) Changes() (ops []WireOp, tooBig []string, err error) {
 			continue
 		}
 		if st, err := os.Lstat(filepath.Join(c.Root, filepath.FromSlash(p))); err == nil && st.Mode().IsRegular() && st.Size() > DefaultMaxBytes {
-			tooBig = append(tooBig, p) // the host never sends one this big, so it is always an edit here
+			if _, ok := c.st.Base[p]; ok {
+				tooBig = append(tooBig, p) // the host never sends one this big, so it is an edit here
+			} else {
+				skipped = append(skipped, p)
+			}
 			continue
 		}
 		h, st, err := c.local(p)
@@ -311,7 +316,7 @@ func (c *Copy) Changes() (ops []WireOp, tooBig []string, err error) {
 	}
 	ops = pairCopyRenames(ops)
 	sort.Slice(ops, func(i, j int) bool { return ops[i].Path < ops[j].Path })
-	return ops, tooBig, nil
+	return ops, tooBig, skipped, nil
 }
 
 func pairCopyRenames(ops []WireOp) []WireOp {

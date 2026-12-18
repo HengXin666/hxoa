@@ -329,14 +329,14 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
   hxoa sync --watch             ── POST /v1/ws/beat ──> 30 秒没心跳且有未推改动: 标红, stderr 提示, 告警口
 ```
 
-- **副本**: `hxoa pull <空目录>` 建副本, 生成副本 id (`copy-<十六进制>`), 在目录里 `git init` 让拉下来的 `.gitignore` 生效; 状态在 `<副本>/.hxoa/copy/`: 游标, 每个文件的基线哈希 (上次与本机一致时的内容), 冲突表; 每条命令先拿 `.hxoa/copy/lock` 的 flock 再重读状态, 所以 `sync --watch` 与手动 `push`/`pull` 可以同时跑; 容器重启后从游标续; 拉下的内容不经副本里的符号链接写到副本外, 这样的路径算冲突, 本机版本放 `theirs/`; 推回时副本里新建的文件按拉取的范围挑 (`.gitignore`, 构建目录), 本机发来过的路径改了或删了总会推回; 大于 4MiB 的文件不推, 打一行提示并算进没推上的数
+- **副本**: `hxoa pull <空目录>` 建副本, 生成副本 id (`copy-<十六进制>`), 在目录里 `git init` 让拉下来的 `.gitignore` 生效; 状态在 `<副本>/.hxoa/copy/`: 游标, 每个文件的基线哈希 (上次与本机一致时的内容), 冲突表; 每条命令先拿 `.hxoa/copy/lock` 的 flock 再重读状态, 所以 `sync --watch` 与手动 `push`/`pull` 可以同时跑; 容器重启后从游标续; 拉下的内容不经副本里的符号链接写到副本外, 这样的路径算冲突, 本机版本放 `theirs/`; 推回时副本里新建的文件按拉取的范围挑 (`.gitignore`, 构建目录), 本机发来过的路径改了或删了总会推回; 大于 4MiB 的文件不推: 本机发来过的打一行提示并算进没推上的数, 副本里新建的按本机扫描规则跳过, 只提示一次, 不算没推上
 - **拉取** `GET /v1/ws/pull?origin=<副本 id>&after=<游标>` → `{ok, now, ops: [WireOp], next, more}`; 先扫一遍工作区 (同一根目录 2 秒内只扫一次, 多个副本共用; 同一个副本再拉一定重扫), 范围和排除同 SYNC.md (git 列文件, 跳过 `.git` `.hxoa` `.wt` `node_modules`, 未跟踪的构建目录和大于 4MiB 的文件); `after=0` 拿到每个路径的最新状态, 就是快照; 来源是这个副本的操作不返回; `more` 为真时用 `next` 接着拉; 限定目录的令牌只拿到目录里的, 跨目录边界的改名拆成目录里那一半 (移出去是删除, 移进来是写入), 外面的路径名不会出现
 - **推回** `POST /v1/ws/push` `{origin, ops: [WireOp + base]}` → `{ok, results: [{path, status, hash, error}]}`; `base` 是副本上次同步这个路径时的哈希 (本机没有这个文件时为空, 改名时是 `from` 的); `kind` 只收 `create` `write` `delete` `rename`
   - 整批先过和 `/v1/write` 一样的闸门: 只读令牌拒绝, pstack 强制时要有 mode, 计划和进行中的 step; 限定目录时逐个操作的 `path` 和 `from` 用 `/v1/write` 同一个检查 (字面路径和解析符号链接后的落点都要在目录里), 越界的 `refused`
   - 逐个文件: 本机现在的哈希等于 `base` 才写 (写临时文件再 rename, 删除后清掉变空的上级目录), 否则 `conflict` 并给出本机现在的 `hash`, 不覆盖; 本机已经是推送后的样子 (上次的回应丢了) 也算 `ok`, 所以重试安全; 符号链接和特殊文件 `refused`
   - 写成的文件以副本 id 为来源记进导出日志, 拉取时不会回到这个副本; 实时活动记 `write`, `act: "container"`; 观测日志记 `op: "write", act: "container", via: "container"`
 - **命令** `POST /v1/ws/run` `{origin, cmd, dir, code, ms, tail}`: 记成当前 step 的一条命令 (`act: "container"`, 用时, 成败, 失败时 `exec_failed`), 观测日志记 `op: "run", via: "container"`, 带 `code`, `ms` 和输出末尾 `tail` (最多 2000 字)
-- **心跳** `POST /v1/ws/beat` `{origin, dir, pending}`: 由 `hxoa sync --watch` 发, `pending` 在推之前算 (副本的改动, 超限文件和冲突), 数变了马上发, 否则每 10 秒; 超过 30 秒没心跳且 `pending > 0` 时, 这个会话的实时活动出现 `copy_offline` (一个会话有几个副本时文字列出每个断开的, 按副本各自恢复), 这个令牌下一次请求的 `X-Hxoa-Notice` 带一条提示, 并在后台调用一次告警口 `Server.Alert` (`Alerter` 接口, 默认空, 不发; 慢的告警口不拖住检测); 再来心跳就恢复, 恢复不再告警, 之后再断开会再告警一次; 24 小时没心跳的副本从看护表删掉
+- **心跳** `POST /v1/ws/beat` `{origin, dir, pending}`: 由 `hxoa sync --watch` 发, `pending` 在推之前算 (副本的改动, 本机发来过的超限文件和冲突), 数变了马上发, 否则每 10 秒; 超过 30 秒没心跳且 `pending > 0` 时, 这个会话的实时活动出现 `copy_offline` (一个会话有几个副本时文字列出每个断开的, 按副本各自恢复), 这个令牌下一次请求的 `X-Hxoa-Notice` 带一条提示, 并在后台调用一次告警口 `Server.Alert` (`Alerter` 接口, 默认空, 不发; 慢的告警口不拖住检测); 再来心跳就恢复, 恢复不再告警, 之后再断开会再告警一次; 24 小时没心跳的副本从看护表删掉
 - `ws/pull` 与 `ws/beat` 是轮询, 不进操作记录和实时活动
 
 ## 工作区同步 (`sync`)
