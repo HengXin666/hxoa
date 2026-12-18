@@ -408,6 +408,9 @@ func run(args []string) error {
 	case "write", "put":
 		return cmdWrite(c, rest)
 	case "push":
+		if f := parse(rest, "v", "version"); len(f.pos) < 2 || f.has("resolved") {
+			return cmdCopyPush(c, rest)
+		}
 		return cmdPush(c, rest)
 	case "patch":
 		return cmdPatch(c, rest)
@@ -421,11 +424,16 @@ func run(args []string) error {
 		return cmdMkdir(c, rest)
 	case "grep":
 		return cmdGrep(c, rest)
-	case "exec", "run":
+	case "exec":
 		return cmdExec(c, rest)
+	case "run":
+		return cmdRun(c, rest)
+	case "sync":
+		return cmdSync(c, rest)
 	case "ssh":
 		return cmdSSH(c, rest)
 	case "git":
+		remindCopy(nil)
 		pre, gitArgs := []string{"--local"}, []string{}
 		for _, a := range rest {
 			if a == "--skip-check" {
@@ -438,6 +446,9 @@ func run(args []string) error {
 	case "job":
 		return cmdJob(c, rest)
 	case "pull":
+		if f := parse(rest); len(f.pos) == 1 {
+			return cmdCopyPull(c, f.pos[0])
+		}
 		return cmdPull(c, rest)
 	case "merge":
 		return cmdMerge(c)
