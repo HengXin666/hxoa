@@ -20,7 +20,7 @@ func TestPhasesOfATask(t *testing.T) {
 	w := actWho{Tok: "t1", Agent: "", WS: "proj"}
 	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
 	run := func(m int, cmd string, dur int, res execOutcome) {
-		id := a.execStart(w, at(m), cmd, "", false)
+		id := a.execStart(w, at(m), cmd, "", "")
 		a.execEnd(w.key(), id, at(m+dur), time.Duration(dur)*time.Minute, res)
 	}
 

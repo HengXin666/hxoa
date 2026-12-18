@@ -39,6 +39,8 @@ type Event struct {
 	Need    []Need     `json:"need,omitempty"`  // write: AGENTS.md files on the chain that exist
 	Cmd     string     `json:"cmd,omitempty"`   // exec / commit: redacted, truncated
 	Code    *int       `json:"code,omitempty"`  // commit: exit code when it finished in the foreground
+	MS      int64      `json:"ms,omitempty"`    // run from a container copy: how long it took
+	Tail    string     `json:"tail,omitempty"`  // run from a container copy: last lines of output
 	SHA     string     `json:"sha,omitempty"`   // commit: HEAD after a successful commit
 	OK      *bool      `json:"ok,omitempty"`    // gate: checks passed
 	Skipped bool       `json:"skipped,omitempty"`

@@ -19,20 +19,20 @@ func TestActivityAttentionExec(t *testing.T) {
 	w := actWho{Tok: "t1", Agent: "w1"}
 	lane := func(at time.Time) AgentActivity { return findAgent(t, a.snapshot(at), "t1:w1") }
 
-	id := a.execStart(w, t0, "npm test", "", false)
+	id := a.execStart(w, t0, "npm test", "", "")
 	a.execEnd(w.key(), id, t0.Add(time.Second), time.Second, execFailed)
 	x := lane(t0.Add(2 * time.Second))
 	if k := kinds(x); len(k) != 1 || k[0] != attnExecFailed || x.Attention[0].Text != "npm test" || x.Fails != 1 {
 		t.Fatalf("failed exec: %+v", x.Attention)
 	}
-	id = a.execStart(w, t0.Add(time.Minute), "npm test", "", false)
+	id = a.execStart(w, t0.Add(time.Minute), "npm test", "", "")
 	a.execEnd(w.key(), id, t0.Add(2*time.Minute), time.Minute, execOK)
 	x = lane(t0.Add(2 * time.Minute))
 	if len(x.Attention) != 0 || x.LastErr == nil || x.LastErr.Kind != attnExecFailed || x.Fails != 1 {
 		t.Fatalf("a passing exec closes it, the last error stays: %+v %+v", x.Attention, x.LastErr)
 	}
 
-	a.execStart(w, t0.Add(3*time.Minute), "go test ./...", "", true)
+	a.execStart(w, t0.Add(3*time.Minute), "go test ./...", "", "bg")
 	if k := kinds(lane(t0.Add(7 * time.Minute))); len(k) != 0 {
 		t.Fatalf("4 minutes is not long yet: %v", k)
 	}
@@ -94,7 +94,7 @@ func TestActivityItemIDs(t *testing.T) {
 	var a activity
 	a.op(actWho{Tok: "t1"}, t0, "read", "", "a", "")
 	a.op(actWho{Tok: "t2"}, t0, "read", "", "a", "")
-	a.execStart(actWho{Tok: "t1"}, t0, "ls", "", false)
+	a.execStart(actWho{Tok: "t1"}, t0, "ls", "", "")
 	seen := map[int]bool{}
 	for _, x := range a.snapshot(t0).Agents {
 		for _, it := range x.Recent {
@@ -130,7 +130,7 @@ func TestActivityQuietExits(t *testing.T) {
 	for _, c := range cases {
 		var a activity
 		w := actWho{Tok: "t1", Agent: "w1"}
-		id := a.execStart(w, t0, c.cmd, "", false)
+		id := a.execStart(w, t0, c.cmd, "", "")
 		a.execEnd(w.key(), id, t0.Add(time.Second), time.Second, execResult(c.cmd, c.code))
 		x := findAgent(t, a.snapshot(t0.Add(2*time.Second)), "t1:w1")
 		if got := len(x.Attention) > 0; got != c.attn || (x.Fails > 0) != c.attn {

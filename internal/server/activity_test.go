@@ -40,7 +40,7 @@ func TestActivityStates(t *testing.T) {
 		}
 	}
 	// a long command keeps it working however long ago it started
-	id := a.execStart(w, t0, "sleep 900", "", false)
+	id := a.execStart(w, t0, "sleep 900", "", "")
 	x := findAgent(t, a.snapshot(t0.Add(10*time.Minute)), "t1:w1")
 	if x.State != stateWorking || x.Current == nil || x.Current.Target != "sleep 900" || !x.Current.Since.Equal(t0) {
 		t.Fatalf("running exec: %+v %+v", x.State, x.Current)
@@ -94,7 +94,7 @@ func TestActivityOrderFilesSpark(t *testing.T) {
 	other := actWho{Tok: "t2", Label: "codex"}
 	a.op(old, t0.Add(-10*time.Minute), "read", "", "x", "")
 	a.op(other, t0.Add(-5*time.Minute), "read", "", "y", "")
-	a.execStart(busy, t0.Add(-20*time.Minute), "sleep 2000", "", true)
+	a.execStart(busy, t0.Add(-20*time.Minute), "sleep 2000", "", "bg")
 	var ids []string
 	for _, x := range a.snapshot(t0).Agents {
 		ids = append(ids, x.ID)
@@ -240,10 +240,10 @@ func TestActivityReclaim(t *testing.T) {
 	a.op(idle, t0, "read", "", "a.go", "")
 	// the other lanes start late enough that idle reaches the ttl while they are fresh
 	t1 := t0.Add(actLaneTTL - 2*time.Hour)
-	id := a.execStart(ran, t1, "make", "", false)
+	id := a.execStart(ran, t1, "make", "", "")
 	a.execEnd(ran.key(), id, t1.Add(time.Minute), time.Minute, execOK)
 	a.op(ran, t1.Add(90*time.Minute), "read", "", "b.go", "")
-	a.execStart(long, t1.Add(100*time.Minute), "sleep 1700", "", true)
+	a.execStart(long, t1.Add(100*time.Minute), "sleep 1700", "", "bg")
 
 	ids := func(s Activity) (out []string) {
 		for _, x := range s.Agents {

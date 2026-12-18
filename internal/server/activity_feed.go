@@ -68,7 +68,15 @@ func places(store *Store) map[string]actPlace {
 // (those are fed by their handlers or are not work).
 func (s *Server) actOp(c *reqCtx, op, target string, paths []string) {
 	switch op {
-	case "exec", "ckpt", "job":
+	case "exec", "ckpt", "job", "ws-pull", "ws-beat", "ws-run":
+		return
+	case "ws-push":
+		if c.obs != nil {
+			w := s.actWhoOf(c)
+			for _, f := range c.obs.files {
+				s.activity.op(w, time.Now(), "write", copyAct, f, relOrAbs(c.root, absIn(c.root, f)))
+			}
+		}
 		return
 	}
 	name, act, file := op, "", ""
@@ -89,7 +97,11 @@ func (s *Server) actOp(c *reqCtx, op, target string, paths []string) {
 func (s *Server) actExec(c *reqCtx, cmd, dir string, bg bool, prev func(*job)) (hook func(*job), failed func()) {
 	w := s.actWhoOf(c)
 	d := execDir(c.root, dir, cmd)
-	id := s.activity.execStart(w, time.Now(), cmd, d, bg)
+	act := ""
+	if bg {
+		act = "bg"
+	}
+	id := s.activity.execStart(w, time.Now(), cmd, d, act)
 	hook = func(j *job) {
 		if prev != nil {
 			prev(j)

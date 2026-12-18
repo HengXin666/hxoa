@@ -16,7 +16,8 @@ var retryDelays = []time.Duration{300 * time.Millisecond, 1 * time.Second, 2500 
 // retryable reports whether a request can be sent again without effect:
 // reads only. Writes and exec may already have run when the answer was lost.
 func retryable(method, path string) bool {
-	return method == http.MethodGet || path == "/v1/grep"
+	// a copy's push lands only on its base and reports a retry as done
+	return method == http.MethodGet || path == "/v1/grep" || path == "/v1/ws/push" || path == "/v1/ws/beat"
 }
 
 // edgeLost reports an answer that came from the tunnel or its edge instead of

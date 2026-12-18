@@ -11,13 +11,60 @@ import (
 type attnKind string
 
 const (
-	attnExecFailed attnKind = "exec_failed" // its latest finished command failed
-	attnGateFailed attnKind = "gate_failed" // a commit was refused by .hxoa/checks.yml
-	attnSkipCheck  attnKind = "skip_check"  // a commit went in with --skip-check
-	attnDenied     attnKind = "denied"      // the pstack gate refused a request
-	attnLongExec   attnKind = "long_exec"   // a command has been running a long time
-	attnStalled    attnKind = "stalled"     // quiet with its plan unfinished
+	attnExecFailed attnKind = "exec_failed"  // its latest finished command failed
+	attnGateFailed attnKind = "gate_failed"  // a commit was refused by .hxoa/checks.yml
+	attnSkipCheck  attnKind = "skip_check"   // a commit went in with --skip-check
+	attnDenied     attnKind = "denied"       // the pstack gate refused a request
+	attnLongExec   attnKind = "long_exec"    // a command has been running a long time
+	attnStalled    attnKind = "stalled"      // quiet with its plan unfinished
+	attnCopyOff    attnKind = "copy_offline" // its container copy went quiet with unpushed edits
 )
+
+// copyOffline opens or closes the copy_offline reason of one container copy
+// on the lane. It is a state, not a failure: it does not count toward the
+// lane's failures. A lane with several copies shows one reason naming each
+// copy still down.
+func (a *activity) copyOffline(w actWho, copy string, at time.Time, text string, down bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.m[w.key()]
+	if e == nil && !down {
+		return
+	}
+	if e == nil {
+		e = a.entry(w, at)
+	}
+	if !down {
+		delete(e.copiesOff, copy)
+		return
+	}
+	if e.copiesOff == nil {
+		e.copiesOff = map[string]ActAttn{}
+	}
+	e.copiesOff[copy] = ActAttn{Kind: attnCopyOff, At: at, Text: text}
+}
+
+// copyAttn folds the lane's copies that are down into one reason.
+func (e *actEntry) copyAttn() (ActAttn, bool) {
+	if len(e.copiesOff) == 0 {
+		return ActAttn{}, false
+	}
+	xs := make([]ActAttn, 0, len(e.copiesOff))
+	for _, x := range e.copiesOff {
+		xs = append(xs, x)
+	}
+	slices.SortFunc(xs, func(x, y ActAttn) int {
+		if c := x.At.Compare(y.At); c != 0 {
+			return c
+		}
+		return strings.Compare(x.Text, y.Text)
+	})
+	texts := make([]string, len(xs))
+	for i, x := range xs {
+		texts[i] = x.Text
+	}
+	return ActAttn{Kind: attnCopyOff, At: xs[0].At, Text: strings.Join(texts, "; ")}, true
+}
 
 // ActAttn is one reason; At is when it began.
 type ActAttn struct {
@@ -81,6 +128,9 @@ var attnStates = []func(e *actEntry, now time.Time) (ActAttn, bool){
 func (e *actEntry) attention(now time.Time) []ActAttn {
 	out := []ActAttn{}
 	for _, x := range e.faults {
+		out = append(out, x)
+	}
+	if x, ok := e.copyAttn(); ok {
 		out = append(out, x)
 	}
 	for _, f := range attnStates {

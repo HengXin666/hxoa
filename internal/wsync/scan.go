@@ -18,18 +18,22 @@ import (
 // not ignored ones; Elsewhere it walks the tree and also reports empty
 // directories; Exclude applies to untracked files only
 func (r *Replica) list() (files, dirs []string, err error) {
-	if _, err := os.Stat(filepath.Join(r.cfg.Root, ".git")); err == nil {
-		return r.listGit()
-	}
-	return r.listWalk()
+	return listTree(r.cfg.Root, r.cfg.Exclude)
 }
 
-func (r *Replica) listGit() (files, dirs []string, err error) {
-	tracked, err := gitZ(r.cfg.Root, "ls-files", "-z", "-c")
+func listTree(root string, exclude []string) (files, dirs []string, err error) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		return listGit(root, exclude)
+	}
+	return listWalk(root, exclude)
+}
+
+func listGit(root string, exclude []string) (files, dirs []string, err error) {
+	tracked, err := gitZ(root, "ls-files", "-z", "-c")
 	if err != nil {
 		return nil, nil, err
 	}
-	untracked, err := gitZ(r.cfg.Root, "ls-files", "-z", "-o", "--exclude-standard")
+	untracked, err := gitZ(root, "ls-files", "-z", "-o", "--exclude-standard")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -38,7 +42,7 @@ func (r *Replica) listGit() (files, dirs []string, err error) {
 		if seen[p] || strings.HasSuffix(p, "/") {
 			return
 		}
-		if _, err := cleanRel(p); err != nil || (extra && r.excluded(p)) {
+		if _, err := cleanRel(p); err != nil || (extra && excluded(p, exclude)) {
 			return
 		}
 		seen[p] = true
@@ -53,14 +57,13 @@ func (r *Replica) listGit() (files, dirs []string, err error) {
 	return files, nil, nil
 }
 
-func (r *Replica) listWalk() (files, dirs []string, err error) {
-	root := r.cfg.Root
+func listWalk(root string, exclude []string) (files, dirs []string, err error) {
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == root {
 			return nil
 		}
 		rel := filepath.ToSlash(strings.TrimPrefix(p, root+string(os.PathSeparator)))
-		if _, cerr := cleanRel(rel); cerr != nil || r.excluded(rel) {
+		if _, cerr := cleanRel(rel); cerr != nil || excluded(rel, exclude) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -78,9 +81,9 @@ func (r *Replica) listWalk() (files, dirs []string, err error) {
 	return files, dirs, err
 }
 
-func (r *Replica) excluded(rel string) bool {
+func excluded(rel string, exclude []string) bool {
 	for _, seg := range strings.Split(rel, "/") {
-		for _, x := range r.cfg.Exclude {
+		for _, x := range exclude {
 			if seg == x {
 				return true
 			}

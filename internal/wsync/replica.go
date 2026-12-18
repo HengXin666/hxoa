@@ -112,9 +112,12 @@ func (r *Replica) toHub(local int64) int64 {
 	return min(local+r.meta.Offset, r.hubNow())
 }
 
-// record appends an op made on this side and updates the index
+// record appends an op made on this side, or applied here for a container
+// copy when o names that copy as its origin, and updates the index
 func (r *Replica) record(o Op, e *Entry) error {
-	o.Origin = r.cfg.Node
+	if o.Origin == "" {
+		o.Origin = r.cfg.Node
+	}
 	e.TS, e.Origin = o.TS, o.Origin
 	o, err := r.log.append(o)
 	if err != nil {
@@ -158,8 +161,10 @@ func (r *Replica) Save() error {
 
 // abs maps a clean relative path into the root and refuses one whose
 // existing part resolves outside it through a symlink
-func (r *Replica) abs(rel string) (string, error) {
-	root, err := filepath.EvalSymlinks(r.cfg.Root)
+func (r *Replica) abs(rel string) (string, error) { return underRoot(r.cfg.Root, rel) }
+
+func underRoot(root, rel string) (string, error) {
+	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", err
 	}
@@ -243,11 +248,21 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp") // unique: two processes may save at once
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = tmp.Write(raw)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // Status is what the panel and CLI show about one replica

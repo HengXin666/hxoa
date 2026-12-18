@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.27.0"
+const ServerVersion = "hxoad/2.28.0"
 
 type Server struct {
 	Store  *Store
@@ -27,10 +27,14 @@ type Server struct {
 	collab collab
 	tasks  pstackTasks
 	// activity is what each token and sub-agent is doing, for the panel
-	activity activity
-	push     pusher  // heartbeat and token events to an outside receiver
-	wsync    syncMgr // workspace sync with a peer hxoad
-	remotes  remoteScan
+	activity  activity
+	push      pusher  // heartbeat and token events to an outside receiver
+	wsync     syncMgr // workspace sync with a peer hxoad
+	remotes   remoteScan
+	copies    copyHosts // export replicas for container copies
+	copyWatch copyWatch
+	// Alert receives a container copy that went quiet with unpushed edits; nil sends nothing
+	Alert Alerter
 }
 
 func (s *Server) PublicURL() string { return s.Tunnel.URL() }
@@ -136,6 +140,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.startActivity()
 	s.startPush()
 	s.startSync()
+	s.startCopyWatch()
 	s.refreshAllRemotes()
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
@@ -220,7 +225,7 @@ func (s *Server) AgentHandler() http.Handler {
 				e.Note = err.Error()
 				writeErr(w, err)
 			}
-			if op != "job" || err != nil {
+			if !quietOps[op] || err != nil {
 				s.ops.add(e)
 			}
 		})
@@ -425,6 +430,10 @@ func (s *Server) AgentHandler() http.Handler {
 		return q.Get("path"), writeTar(c.root, q.Get("path"), w, q.Get("all") != "1", tarKeep(c.scope))
 	})
 	h("/v1/gh/attach", "gh-attach", s.ghAttach)
+	h("/v1/ws/pull", "ws-pull", s.wsPull)
+	h("/v1/ws/push", "ws-push", s.wsPush)
+	h("/v1/ws/run", "ws-run", s.wsRun)
+	h("/v1/ws/beat", "ws-beat", s.wsBeat)
 	admin := s.RemoteAdminHandler()
 	mux.Handle(adminPrefix, admin)
 	mux.Handle(adminPrefixOld, admin)
