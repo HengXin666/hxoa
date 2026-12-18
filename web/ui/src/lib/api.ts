@@ -438,5 +438,5 @@ export type ActLink = {
   diagram?: string;
 };
 
-export type AttnKind = "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled";
+export type AttnKind = "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled" | "copy_offline";
 export type Attn = { kind: AttnKind; at: string; text: string };
