@@ -40,7 +40,7 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa cat <path> [start] [end] [-n]   读文件, 可按行; -n 带行号
                                      # path v=<version> lines=N  (按行读时还有 rv=<range_version>)
   hxoa stat <path>                     只取 version
-  hxoa pull <path> <本地目录>           打包下载整个目录 (本地编译/分析用)
+  hxoa pull <path> <本地目录>           打包下载整个目录 (只读快照; 要编辑并推回用下面的容器工作区)
 
 修改 (都基于你读取时的版本, 期间文件被任何人改过就返回冲突, 不会覆盖)
   客户端会记住你最后一次 cat/stat/写入 某个文件时的版本, 所以 -v 一般不用写;
@@ -73,6 +73,18 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
       git / job / pull 和文件命令 (cat, ls, replace ...) 始终作用于映射的本机工作区, 不受默认远端影响
   hxoa merge                          worker 模式: 把你的分支合进用户当前分支 (有冲突会撤销并报错)
   输出超过 64K 时保留头尾.
+
+容器工作区 (在自己的容器里编辑和跑测试, 省本机负载和往返)
+  hxoa pull <空目录>                建副本并拿快照; 在已有副本里再 pull 拿本机的新改动
+                                     副本里用任何工具编辑; 状态在 <副本>/.hxoa/copy/, 容器重启可续
+  hxoa run [--] <command>            在副本里 (当前目录) 跑, 输出照常; 命令, 退出码, 用时, 末尾输出记进当前 step
+                                     只在副本里用; 本机命令仍用 hxoa exec
+  hxoa push                          先拉再推回副本的改动 (含删除, 改名); 和 write 一样要 mode, 计划和进行中的 step
+      冲突 (本机同时改了同一文件): 不覆盖, 退出码 3; 本机版本在 .hxoa/copy/theirs/<路径>,
+      合并进副本的文件后 hxoa push --resolved <路径>
+  hxoa sync [--watch] [目录]          拉一次推一次; --watch 每 2 秒一次, 每 10 秒心跳, Ctrl-C 停时再推一次
+      watch 断开 30 秒且还有没推的改动: 面板标红, 下一次 hxoa 调用 stderr 提示
+  提交推送仍在本机: hxoa git ... (副本里有没推的改动时 stderr 提醒)
 
 GitHub 附件 (issue / PR 里的图片和文件)
   hxoa gh attach <文件...> --repo owner/name [--issue N]     上传为附件, 每个文件打一行 ![名](https://github.com/user-attachments/assets/...)

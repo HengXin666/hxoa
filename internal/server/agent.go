@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.27.0"
+const ServerVersion = "hxoad/2.28.0"
 
 type Server struct {
 	Store  *Store
@@ -442,9 +442,6 @@ func (s *Server) AgentHandler() http.Handler {
 	})
 	return mux
 }
-
-// quietOps are polls: they stay out of the panel's op list and the lane.
-var quietOps = map[string]bool{"job": true, "ws-pull": true, "ws-beat": true}
 
 // gate wraps a git commit in the workspace's .hxoa/checks.yml: the checks that cover
 // the changed files run first and the commit only happens when all pass.

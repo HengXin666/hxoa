@@ -24,6 +24,9 @@ import (
 // read-only switch apply to it in the request wrapper, the token's paths
 // to each op here, and every applied file goes into the lane like hxoa write.
 
+// quietOps are polls: they stay out of the panel's op list and the lane.
+var quietOps = map[string]bool{"job": true, "ws-pull": true, "ws-beat": true}
+
 type copyHosts struct {
 	mu   sync.Mutex
 	reps map[string]*wsync.Replica // by workspace root

@@ -35,6 +35,10 @@
 | GET `/v1/tar?path=&all=1` | 目录的 tar.gz |
 | POST `/v1/merge` | worker 模式: 把自己的分支合进用户当前分支 (同面板合并) |
 | POST `/v1/gh/attach` | 用 hxoad 所在机器浏览器的 github.com 登录上传 issue / PR 附件, 见下 |
+| GET `/v1/ws/pull?origin=&after=` | 容器副本拉取本机的改动, 见「容器副本」 |
+| POST `/v1/ws/push` | 容器副本按基线推回改动, 是一次写入 |
+| POST `/v1/ws/run` | 上报容器副本里跑完的一条命令 |
+| POST `/v1/ws/beat` | 容器副本的心跳和未推改动数 |
 
 任何响应都可能带 `X-Hxoa-Notice`: base64 的 JSON 字符串数组, 客户端逐行以 `# ` 打到 stderr。内容只有服务端观察到的事实:
 - 你读过或改过的文件被同工作区的别的连接改了 (direct 模式: 对方写入时; worker 模式: 有提交进了用户当前分支或 `origin/<同名分支>`, 每 10 秒看一次; 自己分支已包含该提交的连接不提示), 带文件、新版行号、提交号。
@@ -46,7 +50,7 @@
 
 令牌可以收窄, 由建令牌的人设定 (面板或远程管理), 每个请求在执行前检查, 拒绝时返回 `denied` 并记一条操作记录:
 
-- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge; ls, read, grep, tar, ckpt, job 照常。
+- `ro: true`: 拒绝 write, patch, rm, mv, mkdir, exec, merge, ws/push; ls, read, grep, tar, ckpt, job, ws/pull 照常。
 - `paths: ["docs", "src/api"]`: 工作区相对的目录前缀。请求里的 `path` / `from` / `to` 必须在某个前缀里, 按给出的路径和解析符号链接后的真实位置都检查一遍。
   ls, grep, tar 指向前缀的上级目录 (含根目录) 时放行, 但只返回前缀里的内容 (以及通往前缀的目录); grep 只在前缀里搜。
   设了 `paths` 就不能 exec (命令不受目录限制); gh/attach 只能传前缀里的工作区文件。空数组或含根目录 = 整个工作区。
@@ -228,13 +232,13 @@ type Link = {
   at: string;            // 最后一次提到的时间
 };
 type Attn = {
-  kind: "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled";
+  kind: "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled" | "copy_offline";
   at: string;            // 开始的时间
   text: string;          // 命令, 失败的检查, 被拒的规则, 或卡住的计划步骤
 };
 ```
 
-`attention` 的来源: `exec_failed` 最近一次结束的命令失败, 之后有命令成功就消失; `gate_failed` 提交检查未过, `skip_check` 用了 `--skip-check`, 之后检查通过的提交让两者消失; `denied` pstack 强制拒绝了请求, 之后有写入或提交成功就消失; `long_exec` 有命令跑了超过 5 分钟; `stalled` 计划没做完, 没有在跑的命令, 超过 10 分钟没操作。
+`attention` 的来源: `exec_failed` 最近一次结束的命令失败, 之后有命令成功就消失; `gate_failed` 提交检查未过, `skip_check` 用了 `--skip-check`, 之后检查通过的提交让两者消失; `denied` pstack 强制拒绝了请求, 之后有写入或提交成功就消失; `long_exec` 有命令跑了超过 5 分钟; `stalled` 计划没做完, 没有在跑的命令, 超过 10 分钟没操作; `copy_offline` 这个会话的 `hxoa sync --watch` 超过 30 秒没心跳且还有没推回的改动, 下一次心跳就消失。
 
 `links` 的来源: 命令里的 GitHub issue / PR 链接, `gh issue|pr <动作> N` (带 `-R` 时用它, 否则按命令的目录找 origin), `git switch -c feat/N-...` 这类分支名, `Closes #N`, `issue #N` / `PR #N`; `gh` 命令输出里的链接 (如 `gh pr create` 打印的地址); 检查点文字里单独的 `#N` (按最近工作的仓库)。标题和状态由 hxoad 用本机 `gh api repos/<repo>/issues/<N>` 异步补上, 进行中的 2 分钟后刷新, 已结束的 30 分钟; GitHub 回答不存在的 (猜错了仓库) 不显示。
 
@@ -312,6 +316,28 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
  "workspace":{"id":"a1b2c3d4","name":"proj"}}
 ```
 
+
+## 容器副本 (`ws`)
+
+云 Agent 在自己的容器里放一份工作区副本, 用原生工具编辑, 在容器里跑测试; hxoad 只导出, 回写, 记活动和心跳。代码在 `internal/wsync` 的 `based.go` (本机按基线回写), `copy.go` (容器副本) 和 `internal/server/copy.go`
+
+```
+ 容器 (hxoa pull <目录>)                         本机 hxoad
+  副本 + .hxoa/copy/state.json ── GET  /v1/ws/pull ──> 每个工作区根目录一份导出日志 (wsync 扫描, 同 SYNC.md 的范围)
+  原生编辑, hxoa run 跑测试      ── POST /v1/ws/push ──> 写入闸门 → 基线不符退回冲突 → 临时文件 + rename
+                                ── POST /v1/ws/run  ──> 当前 step 的命令, 退出码, 用时
+  hxoa sync --watch             ── POST /v1/ws/beat ──> 30 秒没心跳且有未推改动: 标红, stderr 提示, 告警口
+```
+
+- **副本**: `hxoa pull <空目录>` 建副本, 生成副本 id (`copy-<十六进制>`), 在目录里 `git init` 让拉下来的 `.gitignore` 生效; 状态在 `<副本>/.hxoa/copy/`: 游标, 每个文件的基线哈希 (上次与本机一致时的内容), 冲突表; 容器重启后从游标续
+- **拉取** `GET /v1/ws/pull?origin=<副本 id>&after=<游标>` → `{ok, now, ops: [WireOp], next, more}`; 每次先扫一遍工作区, 范围和排除同 SYNC.md (git 列文件, 跳过 `.git` `.hxoa` `.wt` `node_modules`, 未跟踪的构建目录和大于 4MiB 的文件); `after=0` 拿到每个路径的最新状态, 就是快照; 来源是这个副本的操作不返回; `more` 为真时用 `next` 接着拉; 限定目录的令牌只拿到目录里的
+- **推回** `POST /v1/ws/push` `{origin, ops: [WireOp + base]}` → `{ok, results: [{path, status, hash, error}]}`; `base` 是副本上次同步这个路径时的哈希 (本机没有这个文件时为空, 改名时是 `from` 的); `kind` 只收 `create` `write` `delete` `rename`
+  - 整批先过和 `/v1/write` 一样的闸门: 只读令牌拒绝, pstack 强制时要有 mode, 计划和进行中的 step; 限定目录时逐个路径检查, 越界的 `refused`
+  - 逐个文件: 本机现在的哈希等于 `base` 才写 (写临时文件再 rename, 删除后清掉变空的上级目录), 否则 `conflict` 并给出本机现在的 `hash`, 不覆盖; 本机已经是推送后的样子 (上次的回应丢了) 也算 `ok`, 所以重试安全; 符号链接和特殊文件 `refused`
+  - 写成的文件以副本 id 为来源记进导出日志, 拉取时不会回到这个副本; 实时活动记 `write`, `act: "container"`; 观测日志记 `op: "write", act: "container", via: "container"`
+- **命令** `POST /v1/ws/run` `{origin, cmd, dir, code, ms, tail}`: 记成当前 step 的一条命令 (`act: "container"`, 用时, 成败, 失败时 `exec_failed`), 观测日志记 `op: "run", via: "container"`, 带 `code`, `ms` 和输出末尾 `tail` (最多 2000 字)
+- **心跳** `POST /v1/ws/beat` `{origin, dir, pending, watch}`: 只有 `watch: true` (来自 `hxoa sync --watch`) 的心跳把副本纳入看护; 超过 30 秒没心跳且 `pending > 0` 时, 这个会话的实时活动出现 `copy_offline`, 这个令牌下一次请求的 `X-Hxoa-Notice` 带一条提示, 并调用一次告警口 `Server.Alert` (`Alerter` 接口, 默认空, 不发); 再来心跳就恢复, 恢复不再告警, 之后再断开会再告警一次
+- `ws/pull` 与 `ws/beat` 是轮询, 不进操作记录和实时活动
 
 ## 工作区同步 (`sync`)
 
