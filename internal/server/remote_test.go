@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func remoteServer(t *testing.T) (*Server, string) {
@@ -174,5 +175,49 @@ func TestRemoteObserve(t *testing.T) {
 	}
 	if w, _ := adminDo(s, "POST", "/v1/admin/observe/baseline", secret, "{}"); w.Code != 403 {
 		t.Fatal("baseline reachable remotely", w.Code)
+	}
+}
+
+// Remote admin (HX-AIOA's hxoa plugin) reads the copy hint switch and the git
+// remotes from the state, and turns the switch off and on.
+func TestRemoteCopyHint(t *testing.T) {
+	s, root := remoteServer(t)
+	secret, _, _ := s.Store.AddAdminToken("aioa")
+	ws, err := s.Store.AddWorkspace("p", root, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Store.SetRemotes(ws.ID, []Remote{{Name: "origin", URL: "git@git.example.com:t/r.git", Host: "git.example.com", Path: "t/r"}}, time.Now())
+	tok, _ := s.Store.AddToken(ws.ID, "hark")
+	state := func() map[string]any {
+		t.Helper()
+		w, out := adminDo(s, "GET", "/v1/admin/state", secret, "")
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return out["workspaces"].([]any)[0].(map[string]any)
+	}
+	got := state()
+	if _, set := got["no_copy_hint"]; set {
+		t.Fatal("copy hint off by default", got)
+	}
+	if rs, _ := got["remotes"].([]any); len(rs) != 1 || rs[0].(map[string]any)["host"] != "git.example.com" {
+		t.Fatal("remotes missing from remote state", got)
+	}
+	for _, on := range []bool{false, true} {
+		body := `{"copy_hint":false}`
+		if on {
+			body = `{"copy_hint":true}`
+		}
+		if w, _ := adminDo(s, "PATCH", "/v1/admin/workspaces/"+ws.ID, secret, body); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if off, _ := state()["no_copy_hint"].(bool); off == on {
+			t.Fatalf("copy_hint=%v not stored", on)
+		}
+		p := s.Prompt(s.Store.Workspace(ws.ID), tok)
+		if strings.Contains(p, "hxoa pull <空目录>") != on || !strings.Contains(p, "--login "+tok.Secret) {
+			t.Fatalf("copy_hint=%v prompt:\n%s", on, p)
+		}
 	}
 }

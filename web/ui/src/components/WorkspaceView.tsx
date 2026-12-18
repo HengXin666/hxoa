@@ -340,7 +340,7 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
   const homeOf = all.filter((w) => w.home === ws.id);
   // only registered home libraries can be linked; they are leaves
   const choices = all.filter((w) => w.home_lib && w.id !== ws.id);
-  async function setFlag(b: { workers?: boolean; exec?: boolean; attach?: boolean; home?: string; home_lib?: boolean; pstack?: string }) {
+  async function setFlag(b: { workers?: boolean; exec?: boolean; attach?: boolean; copy_hint?: boolean; home?: string; home_lib?: boolean; pstack?: string }) {
     if (b.workers === false) {
       const ok = await confirm({
         title: "关闭并行编辑?",
@@ -363,6 +363,12 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
           desc="默认开启, 每个连接都能用 hxoa gh attach 借你本机浏览器的 github.com 登录, 把图片上传成 issue / PR 附件 (每个 issue 要一张 SVG 图)。只开放部分目录的连接只能传那些目录里的文件。关掉后这个工作区的连接都不能用。"
         >
           <Switch checked={!ws.no_attach} onCheckedChange={(v) => setFlag({ attach: v })} />
+        </SettingRow>
+        <SettingRow
+          title="提示 Agent 用容器副本"
+          desc="默认开启, 连接提示词带一段: Agent 有自己的机器或容器时, 用 hxoa pull 建副本, 在那边改和跑测试, 再推回本机。代码不能离开本机的仓库关掉, 提示词就不带这段, Agent 直接读写你的目录。"
+        >
+          <Switch checked={!ws.no_copy_hint} onCheckedChange={(v) => setFlag({ copy_hint: v })} />
         </SettingRow>
         <SettingRow
           title="并行编辑 (workers)"
