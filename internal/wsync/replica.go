@@ -112,9 +112,12 @@ func (r *Replica) toHub(local int64) int64 {
 	return min(local+r.meta.Offset, r.hubNow())
 }
 
-// record appends an op made on this side and updates the index
+// record appends an op made on this side, or applied here for a container
+// copy when o names that copy as its origin, and updates the index
 func (r *Replica) record(o Op, e *Entry) error {
-	o.Origin = r.cfg.Node
+	if o.Origin == "" {
+		o.Origin = r.cfg.Node
+	}
 	e.TS, e.Origin = o.TS, o.Origin
 	o, err := r.log.append(o)
 	if err != nil {

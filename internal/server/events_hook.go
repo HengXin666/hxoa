@@ -17,6 +17,8 @@ type obsCtx struct {
 	cmd   string // exec command as the agent sent it, before the commit gate wraps it
 	stdin string
 	dir   string
+	files []string          // ws-push: paths it changed
+	run   *proto.CopyRunReq // ws-run: the command a container copy ran
 }
 
 // eventBase fills who and where. A request through a paired home-repo token
@@ -82,6 +84,11 @@ func (s *Server) observe(c *reqCtx, op string, r *http.Request, paths []string) 
 		l.addNudged(c.tok.ID, s.collab.push, func() []Event { return l.fileEvents(base, home, "read", "", via, []string{rel}) }, nil)
 	case writeOps[op]:
 		l.addNudged(c.tok.ID, s.collab.push, func() []Event { return l.fileEvents(base, home, "write", op, "", paths) }, nil)
+	case op == "ws-push" && c.obs != nil:
+		l.addNudged(c.tok.ID, s.collab.push, func() []Event { return l.fileEvents(base, home, "write", copyAct, copyAct, c.obs.files) }, nil)
+	case op == "ws-run" && c.obs != nil && c.obs.run != nil:
+		e := copyRunEvent(base, c.obs.run)
+		l.Add(func() []Event { return []Event{e} })
 	case op == "exec" && c.obs != nil:
 		o := *c.obs
 		l.addNudged(c.tok.ID, s.collab.push, func() []Event { return l.execEvents(base, home, o) }, func() []Event { return l.execPlaces(base, home, o) })

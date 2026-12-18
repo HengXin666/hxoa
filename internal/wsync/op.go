@@ -38,9 +38,11 @@ type Op struct {
 
 // WireOp is an op on the wire; Data is the content for create, write and
 // rename; Stale means the sender's file has changed since, so a later op
-// carries the content and this one only advances the cursor
+// carries the content and this one only advances the cursor; Base is set
+// only on a container copy's push (based.go)
 type WireOp struct {
 	Op
+	Base  string `json:"base,omitempty"`
 	Data  []byte `json:"data,omitempty"`
 	Stale bool   `json:"stale,omitempty"`
 }

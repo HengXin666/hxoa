@@ -11,13 +11,36 @@ import (
 type attnKind string
 
 const (
-	attnExecFailed attnKind = "exec_failed" // its latest finished command failed
-	attnGateFailed attnKind = "gate_failed" // a commit was refused by .hxoa/checks.yml
-	attnSkipCheck  attnKind = "skip_check"  // a commit went in with --skip-check
-	attnDenied     attnKind = "denied"      // the pstack gate refused a request
-	attnLongExec   attnKind = "long_exec"   // a command has been running a long time
-	attnStalled    attnKind = "stalled"     // quiet with its plan unfinished
+	attnExecFailed attnKind = "exec_failed"  // its latest finished command failed
+	attnGateFailed attnKind = "gate_failed"  // a commit was refused by .hxoa/checks.yml
+	attnSkipCheck  attnKind = "skip_check"   // a commit went in with --skip-check
+	attnDenied     attnKind = "denied"       // the pstack gate refused a request
+	attnLongExec   attnKind = "long_exec"    // a command has been running a long time
+	attnStalled    attnKind = "stalled"      // quiet with its plan unfinished
+	attnCopyOff    attnKind = "copy_offline" // its container copy went quiet with unpushed edits
 )
+
+// copyOffline opens or closes the lane's copy_offline reason. It is a state,
+// not a failure: it does not count toward the lane's failures.
+func (a *activity) copyOffline(w actWho, at time.Time, text string, down bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.m[w.key()]
+	if e == nil && !down {
+		return
+	}
+	if e == nil {
+		e = a.entry(w, at)
+	}
+	if !down {
+		e.clear(attnCopyOff)
+		return
+	}
+	if e.faults == nil {
+		e.faults = map[attnKind]ActAttn{}
+	}
+	e.faults[attnCopyOff] = ActAttn{Kind: attnCopyOff, At: at, Text: text}
+}
 
 // ActAttn is one reason; At is when it began.
 type ActAttn struct {

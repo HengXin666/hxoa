@@ -22,7 +22,7 @@ import (
 // switch come from the login as well as that token, so a read-only login
 // stays read-only in its home repo. paths do not carry over: the home repo
 // is another tree, so only the home token's own paths apply there.
-var roRefused = map[string]bool{"write": true, "patch": true, "rm": true, "mv": true, "mkdir": true, "exec": true, "merge": true}
+var roRefused = map[string]bool{"write": true, "patch": true, "rm": true, "mv": true, "mkdir": true, "exec": true, "merge": true, "ws-push": true}
 
 // scopedOps name paths of the workspace; listOps may start above a prefix.
 var (

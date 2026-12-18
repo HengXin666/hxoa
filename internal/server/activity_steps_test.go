@@ -27,7 +27,7 @@ func TestStepsFromCheckpoints(t *testing.T) {
 	w := actWho{Tok: "t1", WS: "proj"}
 	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
 	run := func(m int, cmd string, res execOutcome) {
-		id := a.execStart(w, at(m), cmd, "", false)
+		id := a.execStart(w, at(m), cmd, "", "")
 		a.execEnd(w.key(), id, at(m), 0, res)
 	}
 
@@ -88,7 +88,7 @@ func TestStepsFallBackToPhases(t *testing.T) {
 	w := actWho{Tok: "t1"}
 	a.op(w, t0, "read", "", "a.go", "")
 	a.op(w, t0.Add(time.Minute), "write", "write", "a.go", "a.go")
-	id := a.execStart(w, t0.Add(2*time.Minute), "go test ./...", "", false)
+	id := a.execStart(w, t0.Add(2*time.Minute), "go test ./...", "", "")
 	x := findAgent(t, a.snapshot(t0.Add(2*time.Minute)), "t1:")
 	var got []string
 	for _, s := range x.Steps {
@@ -216,7 +216,7 @@ func TestPlanItemStats(t *testing.T) {
 	a.ckpt(w, at(2), Ckpt{Phase: "step", Decision: "start", Item: "a", Status: "start"}, nil)
 	a.op(w, at(3), "write", "write", "srv/x.go", "srv/x.go")
 	a.op(w, at(4), "write", "write", "docs/y.md", "docs/y.md")
-	id := a.execStart(w, at(5), "go test ./...", "", false)
+	id := a.execStart(w, at(5), "go test ./...", "", "")
 	a.execEnd(w.key(), id, at(6), time.Minute, execFailed)
 	st, _ := a.ckpt(w, at(7), Ckpt{Phase: "step", Decision: "srv 写完", Item: "a", Status: "done"}, nil)
 	if st == nil || st.N["write"] != 2 || st.N["test_fail"] != 1 {

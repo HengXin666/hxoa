@@ -293,16 +293,13 @@ func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
 }
 
 // execStart records a command starting; the returned id goes to execEnd.
-func (a *activity) execStart(w actWho, at time.Time, cmd, dir string, bg bool) int {
+// act is "bg" for a background job, copyAct for a command a container copy ran.
+func (a *activity) execStart(w actWho, at time.Time, cmd, dir string, act string) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
 	e.dir = dir
 	e.noteRefs(refsIn(cmd, false), dir, at)
-	act := ""
-	if bg {
-		act = "bg"
-	}
 	id := a.count(e, at, ActItem{At: at, Op: "exec", Act: act, Target: clip(cmd, actCmdMax)})
 	sig := execSig(cmd)
 	e.ph.see(at, sig)
