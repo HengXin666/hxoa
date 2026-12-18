@@ -163,26 +163,27 @@ type actExec struct {
 }
 
 type actEntry struct {
-	who     actWho
-	ops     int
-	writes  int
-	files   []string // newest first
-	repos   []string
-	started time.Time
-	last    time.Time
-	plan    *ActPlan
-	ckpt    *ActCkpt
-	running []actExec
-	recent  []ActItem     // newest first
-	perMin  map[int64]int // unix minute -> ops
-	ckpts   int
-	fails   int
-	faults  map[attnKind]ActAttn // event-borne reasons still open
-	lastErr *ActAttn
-	refs    []actRef // newest first
-	dir     string   // last directory it worked in, for mentions that name no repository
-	ph      lanePhases
-	st      laneSteps
+	who       actWho
+	ops       int
+	writes    int
+	files     []string // newest first
+	repos     []string
+	started   time.Time
+	last      time.Time
+	plan      *ActPlan
+	ckpt      *ActCkpt
+	running   []actExec
+	recent    []ActItem     // newest first
+	perMin    map[int64]int // unix minute -> ops
+	ckpts     int
+	fails     int
+	faults    map[attnKind]ActAttn // event-borne reasons still open
+	copiesOff map[string]ActAttn   // container copies gone quiet, by copy id
+	lastErr   *ActAttn
+	refs      []actRef // newest first
+	dir       string   // last directory it worked in, for mentions that name no repository
+	ph        lanePhases
+	st        laneSteps
 }
 
 func (e *actEntry) state(now time.Time) actState {
@@ -293,16 +294,13 @@ func (a *activity) op(w actWho, at time.Time, op, act, target, file string) {
 }
 
 // execStart records a command starting; the returned id goes to execEnd.
-func (a *activity) execStart(w actWho, at time.Time, cmd, dir string, bg bool) int {
+// act is "bg" for a background job, copyAct for a command a container copy ran.
+func (a *activity) execStart(w actWho, at time.Time, cmd, dir string, act string) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.entry(w, at)
 	e.dir = dir
 	e.noteRefs(refsIn(cmd, false), dir, at)
-	act := ""
-	if bg {
-		act = "bg"
-	}
 	id := a.count(e, at, ActItem{At: at, Op: "exec", Act: act, Target: clip(cmd, actCmdMax)})
 	sig := execSig(cmd)
 	e.ph.see(at, sig)

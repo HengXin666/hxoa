@@ -184,6 +184,21 @@ hxoa pull src ./local-src      # 整个目录打包下载
 
 面板 "远程管理" 里可以建管理令牌 (默认没有, 即关闭), 让别的 App (如 HX-AIOA) 经公网地址 `/v1/admin/*` 管理工作区, 连接令牌, 选目录和合并, 并一键拿到连接提示。等于这台机器的远程控制权, 只交给信任的 App; 不能远程建管理令牌或改隧道。接口见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
+## 容器工作区 (云 Agent 在自己的容器里干活)
+
+测试, 搜索和编辑不必跑在本机: 云 Agent 把工作区拉进自己的容器, 原生编辑, 在容器里跑测试, 改完推回; 本机 hxoad 只做导出, 回写 (过和 `hxoa write` 一样的 pstack 闸门), 实时活动和在线状态, 提交推送仍在本机用 `hxoa git`
+
+```bash
+hxoa pull ./proj              # 空目录: 建副本, 拿快照; 已有副本: 拿本机的新改动
+cd proj && vim internal/x.go  # 任何工具
+hxoa run -- go test ./...     # 在容器跑, 命令, 退出码, 用时和末尾输出记进面板当前步骤
+hxoa push                     # 先拉再推; 本机同时改过的文件退回冲突, 不覆盖
+hxoa sync --watch &           # 每 2 秒拉推一次, 每 10 秒心跳; 断开 30 秒且有没推的改动时面板标红
+hxoa git commit -am '...'     # 本机提交 (跑 checks.yml)
+```
+
+冲突时副本保留自己的版本, 本机版本放在 `.hxoa/copy/theirs/<路径>`, 合并后 `hxoa push --resolved <路径>`。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)「容器副本」
+
 ## 本机 ↔ VPS 工作区同步
 
 本机和 VPS 上同名的工作区 (如 `HX-AIOA`) 双向同步工作树, 含没提交的改动: 每端把变化记成有序的操作日志, 对端按序重放 (临时文件 + rename), 断线后按序号续传; 同一个文件两边都改了按改动时间后者覆盖, 时间相同以 VPS 为准, 时钟偏差按 VPS 校正; 遵守 `.gitignore`, 不搬 `.git`, `node_modules` 和大文件; 两边分支不同时暂停

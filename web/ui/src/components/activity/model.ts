@@ -14,6 +14,7 @@ export const ATTN: Record<AttnKind, { label: string; event: boolean; tone: Tone 
   denied: { label: "被 pstack 拒绝", event: true, tone: "destructive" },
   long_exec: { label: "命令跑得太久", event: false, tone: "warning" },
   stalled: { label: "计划停住了", event: false, tone: "warning" },
+  copy_offline: { label: "容器副本断开, 有改动没推回", event: false, tone: "destructive" },
 };
 
 /** What the owner saw of a lane the last time they looked at it; ack is when they last acknowledged its failures. */

@@ -79,7 +79,7 @@ func newGateCtx(c *reqCtx, g gateReq, now time.Time) *gateCtx {
 		x.step.start = isEntry(g.path)
 	case g.op == "ckpt":
 		x.step.mode = modePhases[g.phase]
-	case writeOps[g.op]:
+	case writeOps[g.op] || g.op == "ws-push":
 		x.step.write = true
 	case g.op == "exec":
 		x.scripts = scriptsOf(g.cmd, g.stdin)
