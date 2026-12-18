@@ -29,6 +29,7 @@ type copyState struct {
 	// Conflicts are paths both sides changed; the host's version waits in
 	// theirs/ and the path is not pushed until it is resolved
 	Conflicts map[string]bool `json:"conflicts,omitempty"`
+	Home      bool            `json:"home,omitempty"` // pulled with hxoa -H: the home library
 }
 
 // baseFile is the synced hash plus the local file's size and mtime the last
@@ -49,12 +50,13 @@ func (c *Copy) Theirs(p string) string {
 }
 
 func (c *Copy) ID() string     { return c.st.ID }
+func (c *Copy) Home() bool     { return c.st.Home }
 func (c *Copy) Cursor() uint64 { return c.st.Cursor }
 
 // InitCopy makes dir a new, empty copy; It refuses a directory that has
 // anything in it, so a pull never mixes with files it did not bring; In
 // a fresh git repo the scan honours the .gitignore files the pull brings
-func InitCopy(dir string) (*Copy, error) {
+func InitCopy(dir string, home bool) (*Copy, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -70,7 +72,7 @@ func InitCopy(dir string) (*Copy, error) {
 	}
 	b := make([]byte, 6)
 	rand.Read(b)
-	c := &Copy{Root: abs, st: copyState{ID: "copy-" + hex.EncodeToString(b), Base: map[string]baseFile{}}}
+	c := &Copy{Root: abs, st: copyState{ID: "copy-" + hex.EncodeToString(b), Base: map[string]baseFile{}, Home: home}}
 	return c, c.Save()
 }
 

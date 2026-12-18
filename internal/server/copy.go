@@ -73,7 +73,7 @@ func (s *Server) wsPull(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 	if err != nil {
 		return "", err
 	}
-	if err := rep.ScanIfOlder(time.Second); err != nil {
+	if _, err := rep.Scan(); err != nil {
 		return "", err
 	}
 	if err := rep.Compact(); err != nil {

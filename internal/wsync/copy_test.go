@@ -30,7 +30,7 @@ func hostRepo(t *testing.T) *Replica {
 
 func newCopy(t *testing.T) *Copy {
 	t.Helper()
-	c, err := InitCopy(filepath.Join(t.TempDir(), "copy"))
+	c, err := InitCopy(filepath.Join(t.TempDir(), "copy"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,5 +223,25 @@ func TestPushBasedRefuses(t *testing.T) {
 	}
 	if _, err := h.PushBased("host", nil); err == nil {
 		t.Fatal("来源与本机相同应拒绝")
+	}
+}
+
+func TestPushBasedRetryIsApplied(t *testing.T) {
+	h, c := hostRepo(t), newCopy(t)
+	pull(t, h, c)
+	put1(t, c.Root, "a.go", "a2")
+	os.Remove(filepath.Join(c.Root, "b.go"))
+	os.Rename(filepath.Join(c.Root, "c.go"), filepath.Join(c.Root, "c2.go"))
+	ops, _ := c.Changes()
+	for i := 0; i < 2; i++ { // the first reply is lost
+		res, err := h.PushBased(c.ID(), ops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range res {
+			if r.Status != Applied {
+				t.Fatalf("round %d: %+v", i, r)
+			}
+		}
 	}
 }

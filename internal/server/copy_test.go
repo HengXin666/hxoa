@@ -96,7 +96,6 @@ func TestCopyPullPushUnderGate(t *testing.T) {
 	}
 }
 
-
 func TestCopyPushScope(t *testing.T) {
 	s, ws := scopeWS(t)
 	ro := scopedToken(t, s, ws, "ro", nil, true)

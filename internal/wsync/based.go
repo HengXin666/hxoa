@@ -85,6 +85,14 @@ func (r *Replica) pushOne(origin string, w WireOp) Pushed {
 		res.Error = err.Error()
 		return res
 	}
+	if done, err := r.landed(w, cur); err != nil || done {
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		res.Status, res.Hash = Applied, w.Hash
+		return res
+	}
 	if cur != w.Base {
 		res.Status, res.Hash = Conflict, cur
 		return res
@@ -104,6 +112,22 @@ func (r *Replica) pushOne(origin string, w WireOp) Pushed {
 	}
 	res.Status, res.Hash = Applied, w.Hash
 	return res
+}
+
+// landed says the host already holds what the op leads to, as after a push
+// whose reply was lost: a retry then succeeds instead of conflicting
+func (r *Replica) landed(w WireOp, cur string) (bool, error) {
+	switch w.Kind {
+	case KindDelete:
+		return cur == "" && w.Base != "", nil
+	case KindRename:
+		if cur != "" {
+			return false, nil
+		}
+		to, err := r.diskHash(w.Path)
+		return to == w.Hash, err
+	}
+	return cur == w.Hash && cur != w.Base, nil
 }
 
 // diskHash is the hash of the file at p now, "" when there is none
