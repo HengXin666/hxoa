@@ -113,7 +113,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeGitHub) opts(body string) Options {
-	return Options{Repo: "o/r", Issue: 5, Body: body, Base: f.srv.URL, API: f.srv.URL + "/api",
+	return Options{Repo: "o/r", Issue: 5, Body: body, Browser: "auto", Base: f.srv.URL, API: f.srv.URL + "/api",
 		Files: []File{{"a.png", []byte("PNG-A")}, {"b.png", []byte("PNG-B")}},
 		Token: func() string { return "tok" },
 		Sessions: []Session{

@@ -285,7 +285,7 @@ func (g *ghLinks) info(repo string, num int) (ghInfo, bool) {
 			if err == nil && json.Unmarshal(out, &v) == nil && v.URL != "" {
 				got.Kind, got.Title, got.State, got.URL = "issue", v.Title, v.State, v.URL
 				if m := svgAsset.FindStringSubmatch(v.Body); m != nil {
-					got.Diagram = firstOf(m[1], m[2])
+					got.Diagram = firstOf(m[1], m[2], m[3])
 				}
 				if v.Pull != nil {
 					got.Kind = "pr"

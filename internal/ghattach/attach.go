@@ -1,5 +1,7 @@
-// Package ghattach uploads files as GitHub issue / PR attachments with the
-// web session of a browser on this machine, since gh tokens cannot.
+// Package ghattach puts images into GitHub issues and PRs. By default it
+// commits them into an image repository with the gh token (ModeRepo); with
+// Browser set it uploads them as attachments through a browser's web
+// session on this machine instead, since gh tokens cannot make attachments.
 package ghattach
 
 import (
@@ -22,11 +24,12 @@ type Options struct {
 	Files       []File
 	Body        string // when set, post (or edit) a comment with {{name}} filled
 	EditComment int64
-	Browser     string // auto or one of Browsers
+	Browser     string // "" or ModeRepo: the image repository; auto or one of Browsers: a browser session
 	Profile     string
+	Assets      string // image repository owner/name; default AssetsRepo(Repo)
 
-	// Base and API default to github.com; tests point them at a fake.
-	Base, API string
+	// Base, API and Raw default to github.com; tests point them at a fake.
+	Base, API, Raw string
 	HTTP      *http.Client
 	Token     func() string // REST token for the comment; default DefaultToken
 	Sessions  []Session     // default: profiles found on this machine, tried lazily
@@ -71,6 +74,9 @@ func Attach(ctx context.Context, o Options) (*Result, error) {
 	}
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: 90 * time.Second}
+	}
+	if o.Browser == "" || o.Browser == ModeRepo {
+		return o.viaRepo(ctx)
 	}
 	page := o.Base + "/" + o.Repo
 	if o.Issue > 0 {
@@ -125,6 +131,11 @@ func (o Options) run(ctx context.Context, w *web, repoID string, res *Result) er
 		}
 		res.Uploads = append(res.Uploads, Upload{f.Name, u})
 	}
+	return o.finish(ctx, res)
+}
+
+// finish posts or edits the comment when Body is set.
+func (o Options) finish(ctx context.Context, res *Result) error {
 	if o.Body == "" {
 		return nil
 	}
@@ -160,7 +171,7 @@ func comment(ctx context.Context, o Options, body string) (string, error) {
 	}
 	tok := tokenOf()
 	if tok == "" {
-		return "", errors.New("附件已上传, 但发评论要 GitHub API 令牌: 在 hxoad 所在机器跑 gh auth login, 或给 hxoad 设 GH_TOKEN; 也可以不带 --body-file, 把上面的图片行自己贴进评论")
+		return "", errors.New("图已上传, 但发评论要 GitHub API 令牌: 在 hxoad 所在机器跑 gh auth login, 或给 hxoad 设 GH_TOKEN; 也可以不带 --body-file, 把上面的图片行自己贴进评论")
 	}
 	method, u := "POST", fmt.Sprintf("%s/repos/%s/issues/%d/comments", o.API, o.Repo, o.Issue)
 	if o.EditComment > 0 {
@@ -185,7 +196,7 @@ func comment(ctx context.Context, o Options, body string) (string, error) {
 	}
 	json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("附件已上传, 但评论失败 (HTTP %d): %s", resp.StatusCode, out.Message)
+		return "", fmt.Errorf("图已上传, 但评论失败 (HTTP %d): %s", resp.StatusCode, out.Message)
 	}
 	return out.HTMLURL, nil
 }

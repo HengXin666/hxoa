@@ -9,7 +9,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ghAttachUsage = "gh attach <文件...> --repo owner/name [--issue N] [--body-file f] [--edit-comment ID] [--browser auto|firefox|chrome|chromium|edge|brave] [--profile 路径]"
+const ghAttachUsage = "gh attach <文件...> --repo owner/name [--issue N] [--body-file f] [--edit-comment ID] [--browser repo|auto|firefox|chrome|chromium|edge|brave] [--profile 路径]"
 
 // maxInline caps the local bytes sent in one request (base64 grows it by a
 // third; hxoad takes 64 MiB).
@@ -84,7 +84,11 @@ func cmdGHAttach(c *config, args []string) error {
 	if err := call(c, "POST", "/v1/gh/attach", nil, req, &r); err != nil {
 		return err
 	}
-	meta("用 %s 配置 %s 的 github.com 登录 (%s)", r.Browser, r.Profile, r.Login)
+	if r.Browser == "repo" {
+		meta("传进图床仓库 %s, 链接固定到提交", r.Profile)
+	} else {
+		meta("用 %s 配置 %s 的 github.com 登录 (%s)", r.Browser, r.Profile, r.Login)
+	}
 	if r.Comment != "" {
 		fmt.Println(r.Comment)
 	} else {
