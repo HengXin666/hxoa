@@ -60,9 +60,9 @@
 
 ### gh/attach
 
-gh 令牌建不了附件, 所以 hxoad 借本机浏览器的 github.com 网页登录, 用纯 HTTP 走评论框的上传流程 (取页面里的仓库 id, `POST /upload/policies/assets`, 按返回的表单传到存储, 再 `PUT` 确认), 不启动浏览器。每个连接默认可用 (含只读连接); 工作区设了 `no_attach` (面板「允许 gh attach」关掉) 时返回 `denied`。`hello` 的 `attach` 字段说明这个连接能不能用。
+默认 (`browser` 为空或 `repo`): hxoad 用本机 gh 令牌 (`GH_TOKEN` / `GITHUB_TOKEN` / `gh auth token`) 经 Git 数据 API 把文件提交进图床仓库 (`HXOA_ATTACH_REPO`, 默认 `<目标 owner>/hxoa-assets`, 没有就建成公开仓库, 私有的拒绝): 每个文件一个 blob, 基于默认分支最新提交建树与提交, 改 ref, 撞上别人同时提交 (422/409) 就重读最新提交重试, 最多 4 次。文件放 `<目标 owner>/<目标仓库>/<年-月>/<8 位随机>-<安全文件名>`, 返回 `https://raw.githubusercontent.com/<图床>/<提交>/<路径>`, 回复的 `browser` 为 `repo`, `profile` 为图床仓库。`browser` 为 `auto` 或浏览器名时走老办法: gh 令牌建不了附件, 借本机浏览器的 github.com 网页登录, 用纯 HTTP 走评论框的上传流程 (取页面里的仓库 id, `POST /upload/policies/assets`, 按返回的表单传到存储, 再 `PUT` 确认), 不启动浏览器。每个连接默认可用 (含只读连接); 工作区设了 `no_attach` (面板「允许 gh attach」关掉) 时返回 `denied`。`hello` 的 `attach` 字段说明这个连接能不能用。
 
-仓库规则: 每个 issue 正文至少一张 SVG 流程图或架构图, 用 gh attach 上传。pstack 提示 / 强制的连接跑 `gh issue create` 时, hxoad 读 `--body` / `--body-file` / `$(cat f)` / stdin 的正文, 找不到 `![名.svg](https://github.com/user-attachments/assets/...)` 就提示 / 拒绝 (规则 `issue_diagram`); 开 issue 不算写入, 不需要先记 mode。
+仓库规则: 每个 issue 正文至少一张 SVG 流程图或架构图, 用 gh attach 上传。pstack 提示 / 强制的连接跑 `gh issue create` 时, hxoad 读 `--body` / `--body-file` / `$(cat f)` / stdin 的正文, 找不到 `![名.svg](https://raw.githubusercontent.com/<owner>/<名>/<40 位提交>/....svg)` 或 `![名.svg](https://github.com/user-attachments/assets/...)` 就提示 / 拒绝 (规则 `issue_diagram`); 开 issue 不算写入, 不需要先记 mode。
 
 请求 `{repo, issue, files:[{name, path | data}], body, edit_comment, browser, profile}`:
 

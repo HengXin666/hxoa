@@ -1,6 +1,6 @@
 name: issue-diagram
 
-# 每个 issue 至少要一张 SVG 流程图或架构图, 用 hxoa gh attach 上传成附件。
+# 每个 issue 至少要一张 SVG 流程图或架构图, 用 hxoa gh attach 上传 (图床仓库或 GitHub 附件)。
 # 缺图时打 needs-diagram 标签并留一条说明 (只留一次), 补上后去掉标签; 不关 issue。
 on:
   issues:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            const svg = /!\[[^\]]*\.svg\]\(https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+\)|<img[^>]+src="https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+"[^>]*alt="[^"]*\.svg"/i;
+            const svg = /!\[[^\]]*\.svg\]\(https:\/\/raw\.githubusercontent\.com\/[\w.-]+\/[\w.-]+\/[0-9a-f]{40}\/[^)\s"]+\.svg\)|!\[[^\]]*\.svg\]\(https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+\)|<img[^>]+src="https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+"[^>]*alt="[^"]*\.svg"/i;
             const issue = context.payload.issue;
             const label = 'needs-diagram';
             const mark = '<!-- needs-diagram -->';
@@ -36,5 +36,5 @@ jobs:
             if (comments.some((c) => (c.body || '').includes(mark))) return;
             await github.rest.issues.createComment({
               ...base,
-              body: `${mark}\n这个 issue 还没有 SVG 流程图或架构图。用 \`hxoa gh attach <图.svg> --repo ${base.owner}/${base.repo} --issue ${issue.number}\` 上传, 把它打印的 \`![名.svg](https://github.com/user-attachments/assets/...)\` 放进正文; 不要引用分支里的文件。补上后标签会自动去掉。`,
+              body: `${mark}\n这个 issue 还没有 SVG 流程图或架构图。用 \`hxoa gh attach <图.svg> --repo ${base.owner}/${base.repo} --issue ${issue.number}\` 上传, 把它打印的 \`![名.svg](https://raw.githubusercontent.com/<owner>/hxoa-assets/<提交>/...)\` 放进正文; 不要引用分支里的文件。补上后标签会自动去掉。`,
             });

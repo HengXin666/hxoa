@@ -170,8 +170,9 @@ func rulePushMain(x *gateCtx) string {
 	return ""
 }
 
-// svgAttach is a GitHub attachment of an SVG, as hxoa gh attach prints it.
-var svgAttach = regexp.MustCompile(`(?i)!\[[^\]]*\.svg\]\(https://github\.com/user-attachments/assets/[0-9a-f-]+\)|<img[^>]+src="https://github\.com/user-attachments/assets/[0-9a-f-]+"[^>]*alt="[^"]*\.svg"`)
+// svgAttach is an SVG as hxoa gh attach prints it: a file in the image
+// repository pinned to a commit, or a GitHub attachment (--browser).
+var svgAttach = regexp.MustCompile(`(?i)!\[[^\]]*\.svg\]\(https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/[^)\s"]+\.svg\)|!\[[^\]]*\.svg\]\(https://github\.com/user-attachments/assets/[0-9a-f-]+\)|<img[^>]+src="https://github\.com/user-attachments/assets/[0-9a-f-]+"[^>]*alt="[^"]*\.svg"`)
 
 // ruleIssueDiagram: every issue explains itself with at least one SVG
 // flowchart or architecture diagram uploaded by hxoa gh attach.
@@ -189,7 +190,7 @@ func ruleIssueDiagram(x *gateCtx) string {
 				return "读不到 issue 正文 (" + err.Error() + ")。用 --body-file 写正文, 里面放一张 SVG 图。"
 			}
 			if !svgAttach.MatchString(text) {
-				return "issue 正文里要有至少一张 SVG 流程图或架构图, 用 hxoa gh attach <图.svg> --repo <owner/name> 上传后把它打印的 ![名.svg](https://github.com/user-attachments/assets/...) 放进正文; 不要引用分支里的文件。"
+				return "issue 正文里要有至少一张 SVG 流程图或架构图, 用 hxoa gh attach <图.svg> --repo <owner/name> 上传到图床仓库后把它打印的 ![名.svg](https://raw.githubusercontent.com/<owner>/hxoa-assets/<提交>/...) 放进正文; 不要引用分支里的文件。"
 			}
 		}
 	}

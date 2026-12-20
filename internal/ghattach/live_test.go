@@ -27,7 +27,8 @@ func TestLiveUpload(t *testing.T) {
 	}
 	t.Logf("%s %s (%s)", res.Browser, res.Profile, res.Login)
 	t.Log(res.Uploads[0].Markdown())
-	if !strings.HasPrefix(res.Uploads[0].URL, "https://github.com/user-attachments/assets/") {
+	u := res.Uploads[0].URL
+	if !strings.HasPrefix(u, "https://github.com/user-attachments/assets/") && !strings.HasPrefix(u, "https://raw.githubusercontent.com/") {
 		t.Fatalf("unexpected url %s", res.Uploads[0].URL)
 	}
 }

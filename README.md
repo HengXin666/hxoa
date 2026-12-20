@@ -127,20 +127,23 @@ hxoa ckpt impl "注册表写完" --step 2        # 第 2 步完成
 
 hxoad 在内存里按 (令牌, 子 Agent) 记: 正在跑的命令和跑了多久, 计划进度, 最近检查点, 写过的文件和仓库, 关联的 issue / PR (从命令, `gh` 的输出, 分支名和检查点里认出, 标题和状态用本机 `gh` 查), 最近 40 条操作, 30 分钟的每分钟操作数。页面顶部是各 Agent 的 Todo, 一列一个并排 (子 Agent 单独一列): 已完成的步骤和各自用时, 当前一步高亮并显示已用时间和一句摘要 (如 "改 6 个文件 (internal/server/), go test ×3 (1 失败)"), 后面是待做项; 没有在跑的命令又 10 分钟没信号的标 "无信号"。点任一步, 下面展开这条 lane 的步骤图: 每步用时, 摘要, 命令 / 读 / 写的数量和可展开的前 12 条, 测试和构建的通过失败, 返工次数。步骤按 `hxoa ckpt` 切分, 待做项来自 `ckpt plan` 或 `ckpt mode <playbook>` 的 playbook 步骤, 没有检查点时按自动推出的阶段 (阅读/规划, 编码, 验证, 审查, 返工, PR/CI, 合并, 等你) 显示, Agent 不用为它多报, 规则见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。下面是需要你看的事和每个 Agent 的卡片。启动时从观测日志回放。数据来自本机 `GET /api/activity`, 远程 `GET /v1/admin/activity`, 形状见 [docs/PROTOCOL.md](docs/PROTOCOL.md#实时活动)。
 
-## GitHub 附件 (issue / PR 里的图片)
+## 图床仓库 (issue / PR 里的图片)
 
-gh 令牌建不了 issue / PR 附件, 引用分支里的图片又会在分支删掉或仓库私有时裂掉。`hxoa gh attach` 让 hxoad 借你本机浏览器的 github.com 登录上传, 拿回 `https://github.com/user-attachments/assets/...`:
+引用分支里的图片会在分支删掉后裂掉; GitHub 附件又只能用网页登录上传, gh 令牌做不到, 登录一掉就卡住。`hxoa gh attach` 默认用 hxoad 所在机器的 gh 令牌, 把图片提交进一个公开的图床仓库 (默认 `<目标仓库的 owner>/hxoa-assets`, 没有就自动建), 链接固定到那次提交, 拿回 `https://raw.githubusercontent.com/<owner>/hxoa-assets/<提交>/<owner>/<仓库>/<年-月>/<随机>-<文件名>`:
 
 ```bash
-hxoa gh attach shot.png --repo owner/name --issue 12                 # 打印 ![shot.png](https://github.com/user-attachments/assets/...)
+hxoa gh attach flow.svg --repo owner/name                             # 打印 ![flow.svg](https://raw.githubusercontent.com/owner/hxoa-assets/<提交>/...)
 hxoa gh attach a.png b.png --repo owner/name --issue 12 --body-file c.md   # c.md 里的 {{a.png}} 换成图片后发评论, 打印评论地址
 hxoa gh attach a.png --repo owner/name --issue 12 --body-file c.md --edit-comment 123456   # 改已有评论
+hxoa gh attach shot.png --repo owner/name --browser auto              # 老办法: 借本机浏览器的 github.com 登录传成 GitHub 附件
 ```
 
-- 在本机任一浏览器 (Firefox, Chrome, Edge, Brave, Chromium; Linux, macOS) 登录 github.com 就行, 默认自动挑还登录着的配置; `--browser`, `--profile` 可指定。hxoad 只读 cookie, 不要密码, 不启动浏览器
-- 发评论 / 改评论走 GitHub REST, 需要 hxoad 所在机器 `gh auth login` 过, 或给 hxoad 设 `GH_TOKEN`
+- 要求: hxoad 所在机器 `gh auth login` 过 (要 `repo` 权限), 或给 hxoad 设 `GH_TOKEN`; 每台跑 hxoad 的机器配一次, 之后所有连接都能用, 不靠谁的浏览器登录
+- 换图床: 给 hxoad 设 `HXOA_ATTACH_REPO=owner/name`。图床必须公开 (私有的别人看不到图, 会拒绝); 不要改写它的历史, 链接按提交固定
+- 同一次的多张图在一个提交里; 别人同时在传时按最新提交重试
 - 每个连接默认都能用, 包括只读连接; 限定目录的连接只能传那些目录里的工作区文件 (客户端本地文件照传)。机主不想要时在面板工作区设置里关掉「允许 gh attach」, 只有机主能关
-- 规则: 每个 issue 正文至少一张 SVG 流程图或架构图, 用 gh attach 上传。hxoad 在 pstack 提示 / 强制的连接上检查 `gh issue create` 的正文 (规则 `issue_diagram`), 没有图就提示 / 拒绝; 仓库的 `issue-diagram` workflow 对缺图的 issue 打 `needs-diagram` 标签并留一次说明, 补图后自动去掉, 不关 issue
+- 规则: 每个 issue 正文至少一张 SVG 流程图或架构图, 用 gh attach 上传。hxoad 在 pstack 提示 / 强制的连接上检查 `gh issue create` 的正文 (规则 `issue_diagram`, 认图床链接与 GitHub 附件), 没有图就提示 / 拒绝; 仓库的 `issue-diagram` workflow 对缺图的 issue 打 `needs-diagram` 标签并留一次说明, 补图后自动去掉, 不关 issue
+- `--browser auto|firefox|chrome|chromium|edge|brave` (`--profile` 可指定) 走老办法: hxoad 只读浏览器 cookie, 不要密码, 不启动浏览器; 发评论仍走 REST 令牌
 - Chrome 系在 Linux 要能经 secret-tool (GNOME 钥匙环) 或 kwallet-query (KDE) 读到密钥; 读不到时用 Firefox 最省事
 - Docker 部署: 容器里的 `HOME` 不是你的家目录, 所以按 `HXOA_BROWSER_HOME` 找浏览器配置; compose 默认把它设成挂进来的 `HXOA_HOST_ROOT` (`setup.sh` 默认就是宿主家目录)。挂的不是家目录时, 把家目录 (或浏览器配置目录) 也挂进来并改 `HXOA_BROWSER_HOME`, 或用 `--profile`。容器里没有桌面钥匙环, Chrome 系通常解不开, 用 Firefox
 
