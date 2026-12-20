@@ -22,8 +22,8 @@ import (
 const diagramMax = 2 << 20
 
 var (
-	svgAsset    = regexp.MustCompile(`(?i)!\[[^\]]*\.svg\]\((https://github\.com/user-attachments/assets/[0-9a-f-]+)\)|<img[^>]+src="(https://github\.com/user-attachments/assets/[0-9a-f-]+)"[^>]*alt="[^"]*\.svg"`)
-	diagramOnly = regexp.MustCompile(`^https://github\.com/user-attachments/assets/[0-9a-f-]{8,64}$`)
+	svgAsset    = regexp.MustCompile(`(?i)!\[[^\]]*\.svg\]\((https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/[^)\s"]+\.svg)\)|!\[[^\]]*\.svg\]\((https://github\.com/user-attachments/assets/[0-9a-f-]+)\)|<img[^>]+src="(https://github\.com/user-attachments/assets/[0-9a-f-]+)"[^>]*alt="[^"]*\.svg"`)
+	diagramOnly = regexp.MustCompile(`^(https://github\.com/user-attachments/assets/[0-9a-f-]{8,64}|https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/[^)\s"]+\.svg)$`)
 )
 
 type diagrams struct {
@@ -90,7 +90,7 @@ func (s *Server) diagramRoute(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/activity/diagram", func(w http.ResponseWriter, r *http.Request) {
 		u := r.URL.Query().Get("u")
 		if !diagramOnly.MatchString(u) {
-			http.Error(w, "只代理 GitHub 附件", 400)
+			http.Error(w, "只代理 GitHub 附件与图床仓库里的 SVG", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)

@@ -525,7 +525,7 @@ func printHello(h *proto.Hello) {
 	}
 	fmt.Println("首次使用先跑 hxoa guide 看规则 (写入前必须先读, 冲突重读再改)")
 	if h.Attach {
-		fmt.Println("gh attach 已开启: issue / PR 里的图片用 hxoa gh attach 上传成 GitHub 附件, 不要引用分支文件; 每个 issue 至少放一张 SVG 流程图或架构图")
+		fmt.Println("gh attach 已开启: issue / PR 里的图片用 hxoa gh attach 上传到图床仓库 (链接固定到提交), 不要引用分支文件; 每个 issue 至少放一张 SVG 流程图或架构图")
 	}
 	if h.HomeSync != "" {
 		fmt.Println(h.HomeSync)

@@ -305,11 +305,14 @@ func TestPstackIssueDiagram(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "ok.md"), []byte("## 问题\n"+svg+"\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "png.md"), []byte("![shot.png](https://github.com/user-attachments/assets/1af25968-e1e5-4383-962f-277950e45cda)\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "branch.md"), []byte("![flow.svg](https://github.com/o/r/blob/feat/x/docs/flow.svg)\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "raw.md"), []byte("![plan-flow.svg](https://raw.githubusercontent.com/o/hxoa-assets/5be149a8ec7648cd4a7e1cac8ef974886a953bb2/o/r/2026-12/1a2b3c4d-plan-flow.svg)\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "rawbranch.md"), []byte("![flow.svg](https://raw.githubusercontent.com/o/r/main/docs/flow.svg)\n"), 0o644)
 	refuse := []string{
 		`gh issue create --title x --body "没有图"`,
 		`gh issue create --title x`,
 		`gh issue create -t x -F png.md`,
 		`gh issue create -t x -F branch.md`,
+		`gh issue create -t x -F rawbranch.md`,
 	}
 	for _, c := range refuse {
 		if gateRun(dir, c, "", ruleIssueDiagram) == "" {
@@ -318,6 +321,7 @@ func TestPstackIssueDiagram(t *testing.T) {
 	}
 	allow := []string{
 		`gh issue create -t x -F ok.md`,
+		`gh issue create -t x -F raw.md`,
 		`gh issue create -R o/r -t x --body "$(cat ok.md)"`,
 		`gh issue list`,
 		`gh issue edit 3 --body x`,
