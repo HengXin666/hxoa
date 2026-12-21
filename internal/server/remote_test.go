@@ -187,7 +187,11 @@ func TestRemoteCopyHint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Store.SetRemotes(ws.ID, []Remote{{Name: "origin", URL: "git@git.example.com:t/r.git", Host: "git.example.com", Path: "t/r"}}, time.Now())
+	host := os.Getenv("HXOA_TEST_REMOTE_HOST")
+	if host == "" {
+		host = "git.example.com"
+	}
+	s.Store.SetRemotes(ws.ID, []Remote{{Name: "origin", URL: "git@" + host + ":t/r.git", Host: host, Path: "t/r"}}, time.Now())
 	tok, _ := s.Store.AddToken(ws.ID, "hark")
 	state := func() map[string]any {
 		t.Helper()
@@ -201,7 +205,7 @@ func TestRemoteCopyHint(t *testing.T) {
 	if _, set := got["no_copy_hint"]; set {
 		t.Fatal("copy hint off by default", got)
 	}
-	if rs, _ := got["remotes"].([]any); len(rs) != 1 || rs[0].(map[string]any)["host"] != "git.example.com" {
+	if rs, _ := got["remotes"].([]any); len(rs) != 1 || rs[0].(map[string]any)["host"] != host {
 		t.Fatal("remotes missing from remote state", got)
 	}
 	for _, on := range []bool{false, true} {
