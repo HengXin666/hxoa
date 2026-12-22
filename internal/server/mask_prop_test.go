@@ -12,12 +12,13 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// Random files and random edits made on the alias view, written back through the
-// inbound mapping and the write guard: a write either lands exactly what the AI
-// sent with no secret lost, or is refused with the file byte-identical
+// Random files (natural aliases included) and random edits made on the alias
+// view, written back through the three-way restore and the write guard: a
+// write either lands exactly what the AI sent (Out(disk) == sent) with every
+// secret kept and none created, or is refused with the file byte-identical
 func TestMaskWriteProperty(t *testing.T) {
 	m := mustMask(t, MaskRule{Secret: maskS1, Alias: maskA1}, MaskRule{Secret: maskS2, Alias: maskA2}, MaskRule{Secret: "AAA", Alias: "QQQ"})
-	bits := []string{"a", "b", "G", "Q", "A", "\n", " ", "=", maskS1, maskS2, "AAA", "XX-fake", "G\"G"}
+	bits := []string{"a", "b", "G", "Q", "A", "\n", " ", "=", maskS1, maskS2, "AAA", "XX-fake", "G\"G", maskA1, "QQQ", maskA2}
 	edits := []string{"", "z", "G", "Q", "QQ", "\n", maskA1, maskA2, "QQQ", maskA1[:5], maskS1}
 	maskWriteProperty(t, m, 79, bits, edits)
 }
@@ -26,7 +27,7 @@ func TestMaskWriteProperty(t *testing.T) {
 // secret and the alias come in mixed casings, and the folded count must hold
 func TestMaskWritePropertyICase(t *testing.T) {
 	m := mustMask(t, MaskRule{Secret: maskS1, Alias: maskA1}, MaskRule{Secret: "Acme-7", Alias: "Zorb-4", ICase: true}, MaskRule{Secret: "BBB", Alias: "QQQ"})
-	bits := []string{"a", "c", "Z", "z", "-", "7", "\n", " ", maskS1, "BBB", "Acme-7", "ACME-7", "acme-7", "aCmE-7", "Acm", "e-7"}
+	bits := []string{"a", "c", "Z", "z", "-", "7", "\n", " ", maskS1, "BBB", "Acme-7", "ACME-7", "acme-7", "aCmE-7", "Acm", "e-7", "zorb-4", "QQQ"}
 	edits := []string{"", "z", "Z", "Q", "\n", "-4", maskA1, "QQQ", "Zorb-4", "ZORB-4", "zorb-4", "zOrB-4", "ZoR", "acme-7", "ACME-7"}
 	maskWriteProperty(t, m, 81, bits, edits)
 }
@@ -43,12 +44,17 @@ func maskWriteProperty(t *testing.T, m *maskSet, seed int64, bits, edits []strin
 		}
 		return b.String()
 	}
-	allowed, refused := 0, 0
-	for i := 0; i < 1500; i++ {
-		old := gen(rng.Intn(12), bits)
-		if m.aliasIn([]byte(old)) >= 0 {
-			continue // validation keeps aliases out of the workspace
+	in := (&reqCtx{mask: m}).restorer()
+	aliasCounts := func(b []byte) []int {
+		n := make([]int, len(m.rules))
+		for k, p := range m.in.from {
+			n[k] = p.count(b)
 		}
+		return n
+	}
+	allowed, refused, natural := 0, 0, 0
+	for i := 0; i < 3000; i++ {
+		old := gen(rng.Intn(12), bits)
 		os.WriteFile(abs, []byte(old), 0o644)
 		view := m.OutS(old)
 		a := rng.Intn(len(view) + 1)
@@ -59,14 +65,12 @@ func maskWriteProperty(t *testing.T, m *maskSet, seed int64, bits, edits []strin
 			return m.guard(o, ex, d, rm, func() error { backedUp = true; return nil })
 		}
 		whole := rng.Intn(2) == 0
-		real, err := m.inbound(edited)
-		if err == nil {
-			if whole {
-				_, err = doWriteG(root, &proto.WriteReq{Path: "f.txt", Content: real, IfMatch: "*"}, g, nil)
-			} else {
-				_, err = doPatchG(root, &proto.PatchReq{Path: "f.txt", IfMatch: proto.Hash([]byte(old)),
-					Edits: []proto.Edit{{Op: "lines", Start: 1, End: len(splitLinesN(old)), Lines: splitLinesN(real)}}}, g, nil)
-			}
+		var err error
+		if whole {
+			_, err = doWriteR(root, &proto.WriteReq{Path: "f.txt", Content: edited, IfMatch: "*"}, g, m.Out, in)
+		} else {
+			_, err = doPatchM(root, &proto.PatchReq{Path: "f.txt", IfMatch: proto.Hash([]byte(view)),
+				Edits: []proto.Edit{{Op: "lines", Start: 1, End: len(splitLinesN(old)), Lines: splitLinesN(edited)}}}, g, m.Out, m)
 		}
 		disk, _ := os.ReadFile(abs)
 		if err != nil {
@@ -77,20 +81,34 @@ func maskWriteProperty(t *testing.T, m *maskSet, seed int64, bits, edits []strin
 			continue
 		}
 		allowed++
-		for k, n := range m.counts([]byte(old)) {
-			if got := m.counts(disk)[k]; got < n {
-				t.Fatalf("secret #%d lost: %q -> %q (sent %q)", k+1, old, disk, edited)
+		if m.aliasIn([]byte(old)) >= 0 {
+			natural++
+		}
+		oc, dc := m.counts([]byte(old)), m.counts(disk)
+		for k := range oc {
+			if dc[k] != oc[k] {
+				t.Fatalf("secret #%d count %d -> %d: %q -> %q (sent %q)", k+1, oc[k], dc[k], old, disk, edited)
 			}
 		}
 		if whole && m.OutS(string(disk)) != edited {
 			t.Fatalf("landed %q, AI sent %q", m.OutS(string(disk)), edited)
 		}
+		// the natural aliases on disk are exactly the AI's aliases minus the secrets:
+		// none appears or vanishes except where the AI wrote it
+		if whole && m.in.overlapping([]byte(edited)) < 0 {
+			ac, ec := aliasCounts(disk), aliasCounts([]byte(edited))
+			for k := range ac {
+				if ac[k] != ec[k]-dc[k] {
+					t.Fatalf("natural alias #%d: %d on disk, sent %d with %d secrets: %q -> %q (sent %q)", k+1, ac[k], ec[k], dc[k], old, disk, edited)
+				}
+			}
+		}
 		if backedUp != (m.secretIn([]byte(old)) >= 0 && !bytes.Equal(disk, []byte(old))) {
 			t.Fatalf("backup %v for %q -> %q", backedUp, old, disk)
 		}
 	}
-	if allowed < 100 || refused < 100 {
-		t.Fatalf("property did not exercise both sides: %d allowed, %d refused", allowed, refused)
+	if allowed < 100 || refused < 100 || natural < 50 {
+		t.Fatalf("property did not exercise every side: %d allowed, %d refused, %d with natural aliases", allowed, refused, natural)
 	}
 }
 
@@ -138,8 +156,9 @@ func TestMaskPanelAPI(t *testing.T) {
 	if out := call("POST", base+"/check", `{"rules":[{"secret":"`+maskS1+`","alias":"k=sk-"}]}`); !strings.Contains(out, `"valid":false`) {
 		t.Fatalf("check: %s", out)
 	}
-	// an alias found in another workspace is refused too
-	if out := call("POST", base+"/check", `{"rules":[{"secret":"secret","alias":"ALIAS2"}]}`); !strings.Contains(out, `"valid":false`) {
+	// an alias found in another workspace is allowed and listed where it is
+	if out := call("POST", base+"/check", `{"rules":[{"secret":"secret","alias":"ALIAS2"}]}`); !strings.Contains(out, `"valid":true`) ||
+		!strings.Contains(out, `"workspace":"other","path":"b.txt","line":1`) || !strings.Contains(out, `"found_partial":false`) {
 		t.Fatalf("check across workspaces: %s", out)
 	}
 	if out := call("PUT", base, `{"rules":[{"secret":"`+maskS1+`","alias":"`+maskA1+`"},{"secret":"zzzzz"}]}`); !strings.Contains(out, maskA1) || !strings.Contains(out, "s…0 (18 字节)") {

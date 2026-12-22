@@ -73,22 +73,12 @@ type pushMasked struct {
 	err       error
 }
 
-// maskPush reverse-maps one pushed op, translates its base from the copy's alias
-// view to the host's real hash and runs the write guard on what it would replace
+// maskPush restores one pushed op against the host file it replaces (the same
+// three-way restore as write, R = the current host file), translates its base
+// from the copy's alias view to the host's real hash and runs the write guard
 func (s *Server) maskPush(c *reqCtx, o wsync.WireOp) pushMasked {
 	p := pushMasked{op: o, aliasHash: o.Hash}
 	m := c.mask
-	if len(o.Data) > 0 && !o.Stale {
-		d, err := m.inData(o.Data)
-		if err != nil {
-			p.err = err
-			return p
-		}
-		if sha256Hex(o.Data) == o.Hash {
-			p.op.Hash = sha256Hex(d)
-		}
-		p.op.Data = d
-	}
 	from := o.Path
 	if o.Kind == wsync.KindRename {
 		from = o.From
@@ -100,7 +90,25 @@ func (s *Server) maskPush(c *reqCtx, o wsync.WireOp) pushMasked {
 	}
 	cur, rerr := os.ReadFile(abs)
 	exists := rerr == nil
-	if !exists || sha256Hex(m.Out(cur)) != o.Base {
+	based := exists && sha256Hex(m.Out(cur)) == o.Base
+	if len(o.Data) > 0 && !o.Stale {
+		var d []byte
+		var err error
+		if based {
+			d, err = m.restore(cur, o.Data)
+		} else {
+			d, err = m.literal(o.Data)
+		}
+		if err != nil {
+			p.err = err
+			return p
+		}
+		if sha256Hex(o.Data) == o.Hash {
+			p.op.Hash = sha256Hex(d)
+		}
+		p.op.Data = d
+	}
+	if !based {
 		return p // the replica reports the conflict
 	}
 	p.op.Base = sha256Hex(cur)

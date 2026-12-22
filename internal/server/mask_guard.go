@@ -45,18 +45,37 @@ func (c *reqCtx) view() contentView {
 	return c.mask.Out
 }
 
-// guard is the decision of maskGuard; backup runs only for a change it allows
-func (m *maskSet) guard(old []byte, exists bool, data []byte, remove bool, backup func() error) error {
-	if !remove {
-		if k := m.aliasIn(data); k >= 0 {
-			return maskDenied(k, "写入后的内容里会出现别名原文")
-		}
-	}
-	if !exists {
+// maskRestorer turns a masked connection's new file content (alias form) into
+// real bytes against the file as it is inside the lock; nil when unmasked
+func (c *reqCtx) restorer() restorer {
+	m := c.mask
+	if m == nil {
 		return nil
 	}
-	if k := m.aliasIn(old); k >= 0 {
-		return maskDenied(k, "本机文件里本来就有别名原文, 无法分清哪些该还原成明文"+maskHowTo)
+	return func(old []byte, exists bool, n []byte) ([]byte, error) {
+		if !exists {
+			return m.literal(n)
+		}
+		return m.restore(old, n)
+	}
+}
+
+// guard is the decision of maskGuard; backup runs only for a change it allows.
+// Aliases may stand in a file as plain text (they coexist, see restore); what
+// is guarded is the secrets
+func (m *maskSet) guard(old []byte, exists bool, data []byte, remove bool, backup func() error) error {
+	if err := m.guardSecrets(old, exists, data, remove, backup); err != nil {
+		return err
+	}
+	if !remove {
+		m.markWritten(data)
+	}
+	return nil
+}
+
+func (m *maskSet) guardSecrets(old []byte, exists bool, data []byte, remove bool, backup func() error) error {
+	if !exists {
+		return nil
 	}
 	oc := m.counts(old)
 	held := false
@@ -126,23 +145,4 @@ func (m *maskSet) outData(b []byte) ([]byte, bool) {
 		return b, m.secretIn(b) < 0
 	}
 	return m.Out(b), true
-}
-
-// inData maps file bytes from the AI: text is reverse-mapped with a proven
-// round trip; binary passes unchanged unless an alias is in it
-func (m *maskSet) inData(b []byte) ([]byte, error) {
-	if isBinary(b) {
-		if k := m.aliasIn(b); k >= 0 {
-			return nil, maskDenied(k, "二进制内容里有别名, 无法确定能否还原")
-		}
-		return b, nil
-	}
-	if k := m.in.overlapping(b); k >= 0 {
-		return nil, maskDenied(k, "别名的几处出现互相重叠, 无法确定哪处该还原")
-	}
-	r := m.In(b)
-	if !bytes.Equal(m.Out(r), b) {
-		return nil, maskDenied(m.secretIn(b), "发来的内容里有明文本身, 回传后无法一一还原")
-	}
-	return r, nil
 }

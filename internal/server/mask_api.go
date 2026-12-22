@@ -32,13 +32,13 @@ func (s *Server) maskRoutes(mux *http.ServeMux) {
 		writeJSON(w, code, map[string]any{"ok": false, "error": msg})
 	}
 	save := func(w http.ResponseWriter, r *http.Request, rules []MaskRule) {
-		got, err := s.Store.SetMask(rules)
+		prep, err := s.Store.SetMask(rules)
 		if err != nil {
 			fail(w, 400, err.Error())
 			return
 		}
-		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "mask", Target: strconv.Itoa(len(got)) + " 条脱敏规则 (全局)", OK: true})
-		writeJSON(w, 200, map[string]any{"ok": true, "rules": maskViews(got)})
+		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "mask", Target: strconv.Itoa(len(prep.Rules)) + " 条脱敏规则 (全局)", OK: true})
+		writeJSON(w, 200, map[string]any{"ok": true, "rules": maskViews(prep.Rules), "found": foundList(prep), "found_partial": prep.Partial})
 	}
 	mux.HandleFunc("GET /api/mask", func(w http.ResponseWriter, r *http.Request) {
 		out := map[string]any{"ok": true, "rules": maskViews(s.Store.MaskRules())}
@@ -89,11 +89,19 @@ func (s *Server) maskRoutes(mux *http.ServeMux) {
 		if in.Append {
 			rules = append(s.Store.MaskRules(), rules...)
 		}
-		got, err := PrepareMask(s.Store.maskRoots(), rules)
+		prep, err := PrepareMask(s.Store.maskRoots(), rules)
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"ok": true, "valid": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "valid": true, "rules": maskViews(got)})
+		writeJSON(w, 200, map[string]any{"ok": true, "valid": true, "rules": maskViews(prep.Rules), "found": foundList(prep), "found_partial": prep.Partial})
 	})
+}
+
+// foundList is where the aliases already occur, never nil so the panel gets []
+func foundList(p *MaskPrep) []MaskFound {
+	if p.Found == nil {
+		return []MaskFound{}
+	}
+	return p.Found
 }
