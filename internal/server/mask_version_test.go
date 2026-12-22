@@ -203,8 +203,8 @@ func TestMaskMigratesToGlobal(t *testing.T) {
 			{"id": "w2", "name": "b", "path": t.TempDir(), "created": "2026-02-01T00:00:00Z"},
 		},
 		"masks": map[string][]MaskRule{
-			"w2": {{maskS1, maskA1}, {"other-secret", "OTHER-ALIAS!"}},
-			"w1": {{maskS1, maskA1}, {maskS2, maskA2}},
+			"w2": {{Secret: maskS1, Alias: maskA1}, {Secret: "other-secret", Alias: "OTHER-ALIAS!"}},
+			"w1": {{Secret: maskS1, Alias: maskA1}, {Secret: maskS2, Alias: maskA2}},
 		},
 	}
 	raw, _ := json.Marshal(st)
@@ -214,7 +214,7 @@ func TestMaskMigratesToGlobal(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.MaskRules()
-	want := []MaskRule{{maskS1, maskA1}, {maskS2, maskA2}, {"other-secret", "OTHER-ALIAS!"}}
+	want := []MaskRule{{Secret: maskS1, Alias: maskA1}, {Secret: maskS2, Alias: maskA2}, {Secret: "other-secret", Alias: "OTHER-ALIAS!"}}
 	if len(got) != len(want) {
 		t.Fatalf("merged: %v", got)
 	}
@@ -234,7 +234,7 @@ func TestMaskMigratesToGlobal(t *testing.T) {
 	}
 	// two workspaces with the same alias for different secrets fail closed
 	dir2 := t.TempDir()
-	st["masks"] = map[string][]MaskRule{"w1": {{maskS1, maskA1}}, "w2": {{"another-secret-x1", maskA1[:17]}}}
+	st["masks"] = map[string][]MaskRule{"w1": {{Secret: maskS1, Alias: maskA1}}, "w2": {{Secret: "another-secret-x1", Alias: maskA1[:17]}}}
 	raw, _ = json.Marshal(st)
 	os.WriteFile(filepath.Join(dir2, "state.json"), raw, 0o600)
 	s2, err := OpenStore(dir2)

@@ -16,12 +16,13 @@ type maskRuleView struct {
 	Secret string `json:"secret"`
 	Alias  string `json:"alias"`
 	Bytes  int    `json:"bytes"`
+	ICase  bool   `json:"icase"` // matched in any ASCII casing, casing carried over
 }
 
 func maskViews(rules []MaskRule) []maskRuleView {
 	out := []maskRuleView{}
 	for i, r := range rules {
-		out = append(out, maskRuleView{N: i + 1, Secret: maskedView(r.Secret), Alias: r.Alias, Bytes: len(r.Secret)})
+		out = append(out, maskRuleView{N: i + 1, Secret: maskedView(r.Secret), Alias: r.Alias, Bytes: len(r.Secret), ICase: r.ICase})
 	}
 	return out
 }

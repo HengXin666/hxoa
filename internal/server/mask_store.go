@@ -89,32 +89,37 @@ func PrepareMask(roots []string, rules []MaskRule) ([]MaskRule, error) {
 	if len(rules) == 0 {
 		return nil, nil
 	}
-	rules, err := fillAliases(rules, func(c []string) map[string]bool { return scanRoots(roots, c) })
+	rules, err := fillAliases(rules, func(c []needle) map[string]bool { return scanRoots(roots, c) })
 	if err != nil {
 		return nil, err
 	}
 	if _, err := compileMask(rules); err != nil {
 		return nil, err
 	}
-	var al []string
+	var al []needle
 	for _, r := range rules {
-		al = append(al, r.Alias)
+		al = append(al, r.aliasNeedle())
 	}
 	hit := scanRoots(roots, al)
 	for i, r := range rules {
 		if hit[r.Alias] {
-			return nil, errors.New("规则 #" + itoa(i+1) + " 的别名已出现在某个工作区的文件或路径里, 回写时无法区分; 换一个别名")
+			how := ""
+			if r.ICase {
+				how = " (忽略大小写)"
+			}
+			return nil, errors.New("规则 #" + itoa(i+1) + " 的别名" + how + "已出现在某个工作区的文件或路径里, 回写时无法区分; 换一个别名")
 		}
 	}
 	return rules, nil
 }
 
-func scanRoots(roots []string, cands []string) map[string]bool {
+// scanRoots reports, by text, which candidates occur under any root
+func scanRoots(roots []string, cands []needle) map[string]bool {
 	hit := map[string]bool{}
 	for _, r := range roots {
-		var rest []string
+		var rest []needle
 		for _, c := range cands {
-			if !hit[c] {
+			if !hit[c.text] {
 				rest = append(rest, c)
 			}
 		}
@@ -182,17 +187,21 @@ func (s *Store) loadMasksLocked(global []MaskRule, legacy map[string][]MaskRule)
 	return len(legacy) > 0
 }
 
-// scanFor reports which candidates occur in a path name or a text file under
-// root, skipping what ls and grep skip
-func scanFor(root string, cands []string) map[string]bool {
+// scanFor reports, by text, which candidates occur in a path name or a text file
+// under root, skipping what ls and grep skip; a fold candidate matches any casing
+func scanFor(root string, cands []needle) map[string]bool {
 	hit := map[string]bool{}
 	if len(cands) == 0 {
 		return hit
 	}
+	pats := make([]pattern, len(cands))
+	for i, c := range cands {
+		pats[i] = c.pattern()
+	}
 	look := func(b []byte) {
-		for _, c := range cands {
-			if !hit[c] && bytes.Contains(b, []byte(c)) {
-				hit[c] = true
+		for i, c := range cands {
+			if !hit[c.text] && pats[i].in(b) {
+				hit[c.text] = true
 			}
 		}
 	}

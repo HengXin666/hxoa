@@ -40,7 +40,7 @@ func maskWS(t *testing.T) (*Server, *Workspace, *Token) {
 	put("keys/"+maskS1+".txt", "hello\n")
 	put("bin.dat", "\x00\x01"+maskS1+"\x00")
 	put("plain.bin", "\x00\x01nothing")
-	if _, err := s.Store.SetMask([]MaskRule{{maskS1, maskA1}, {maskS2, maskA2}}); err != nil {
+	if _, err := s.Store.SetMask([]MaskRule{{Secret: maskS1, Alias: maskA1}, {Secret: maskS2, Alias: maskA2}}); err != nil {
 		t.Fatal(err)
 	}
 	return s, ws, tok

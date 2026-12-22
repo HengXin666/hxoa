@@ -156,11 +156,7 @@ func (s *Store) unionMask() *maskSet {
 		return nil
 	}
 	sort.SliceStable(rules, func(i, j int) bool { return len(rules[i].Secret) > len(rules[j].Secret) })
-	var sec, ali []string
-	for _, r := range rules {
-		sec, ali = append(sec, r.Secret), append(ali, r.Alias)
-	}
-	return &maskSet{rules: rules, out: newMatcher(sec, ali), in: newMatcher(ali, sec)}
+	return newMaskSet(rules)
 }
 
 // maskAdmin maps every remote admin reply out, except the peer sync routes,
