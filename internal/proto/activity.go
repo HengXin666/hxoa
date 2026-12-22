@@ -17,7 +17,7 @@ const SessionHeader = "X-Hxoa-Session"
 // ClientHeader carries the client version; clients before 2.18.0 send none.
 const (
 	ClientHeader  = "X-Hxoa-Client"
-	ClientVersion = "2.30.8"
+	ClientVersion = "2.30.9"
 	PlanSince     = "2.18.0" // first client with hxoa plan and hxoa step
 )
 
