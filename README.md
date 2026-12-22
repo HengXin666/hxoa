@@ -68,6 +68,8 @@ docker compose up -d --build
 
 **worker (workers 开)**: 每个连接在 `.hxoa/workers/<身份>-<令牌id>` 的独立 git 工作树和分支 `hxoa/<身份>-<令牌id>` 里干活, 你的目录和其他 AI 都不受影响; 要不要合入、推送由你在对话里决定 (没有远端时用 `hxoa merge`); 你也可以在面板点 **合并** 把它的改动合进你当前的分支 (有冲突会自动撤销, 不会弄乱你的目录)。合并后分支会快进到你的分支, 它接着干活; 删除令牌时, 已全部合并的分支和干净的工作树会一起删掉, 没合并的留着。适合你和本地 Agent, 或多个 AI 并行。
 
+**每个任务一条分支** (有 origin 的仓库): Agent 交带 issue 的计划 (`hxoa start` / `hxoa plan`, `issue: #N`) 时, 工作树干净就先 fetch, 从最新的 `origin/<主线>` 切出 `hxoa/<身份>-<令牌id>-i<N>` 并切过去, 共享分支原样留着; 有未提交改动时不切, 只提醒。面板的状态和 **合并** 跟着工作树当前的分支走。`git push` 和 `gh pr create` 前 hxoad 会 fetch: `origin/<主线>` 超出分支基点时在输出开头提示落后几个提交, 哪些文件两边都改了, 建议 `hxoa git rebase origin/<主线>` (只提示, 不自动变基); 推到一条开放 PR 属于别的 issue 的分支, 或在已有开放 PR 的分支上再 `gh pr create`, 会被拒绝并写明换分支的命令, 确属同一任务用 `hxoa git --skip-check push ...` 放行。
+
 两种模式下写入都有版本校验, 见下。
 
 ## home 库 (共享上下文)

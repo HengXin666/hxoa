@@ -224,6 +224,16 @@ type laneGate struct {
 	pending, mode          string
 }
 
+// planIssue is the issue of the lane's current plan, "" when it has none.
+func (a *activity) planIssue(k actKey) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e := a.m[k]; e != nil && e.st.plan != nil {
+		return e.st.plan.issue
+	}
+	return ""
+}
+
 func (a *activity) gate(k actKey) laneGate {
 	a.mu.Lock()
 	defer a.mu.Unlock()
