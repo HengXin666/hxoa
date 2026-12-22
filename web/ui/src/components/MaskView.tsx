@@ -1,8 +1,8 @@
 // 脱敏: the global mask rules (plaintext secret -> equal-length alias) for every workspace and the home library.
 import * as React from "react";
-import { CheckCircle2, ChevronDown, Eye, EyeOff, Info, Loader2, Plus, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, EyeOff, Eye, GitBranch, Info, Loader2, Lock, Plus, ShieldCheck, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { api, type WorkspaceView } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import { useConfirm } from "@/components/confirm";
 
 export type MaskRuleView = { n: number; secret: string; alias: string; bytes: number; icase: boolean };
 
-export default function MaskView({ run }: { run: Run }) {
+export default function MaskView({ run, workspaces }: { run: Run; workspaces: WorkspaceView[] }) {
   const [rules, setRules] = React.useState<MaskRuleView[]>([]);
   const [loadErr, setLoadErr] = React.useState("");
   const confirm = useConfirm();
@@ -100,6 +100,8 @@ export default function MaskView({ run }: { run: Run }) {
       </div>
 
       <AddMaskForm run={run} onSaved={setRules} />
+      <RemoteHide run={run} workspaces={workspaces} onSaved={setRules} />
+      <StrictGlobal run={run} workspaces={workspaces} />
       <MaskNotes />
     </section>
   );
@@ -263,6 +265,170 @@ function MaskNotes() {
           <li>假名可以是工作区里本来就有的词: AI 改文件时, 没改动的地方 (机密和原有的假名) 按位置原样写回, AI 新写的假名按字面落盘, 不会变成机密。假名不能和别的规则互相包含或首尾重叠。</li>
           <li>规则很短时, 普通文字碰巧含假名也会被还原。</li>
         </ul>
+      )}
+    </div>
+  );
+}
+
+type RemoteProposal = { n: number; kind: string; secret: string; bytes: number; alias: string; skip?: string };
+
+const kindName: Record<string, string> = { owner: "账号 / 组织", repo: "仓库名", host: "私有主机", user: "URL 里的用户名", password: "URL 里的密码" };
+
+// 隐藏仓库远程: propose rules for a workspace's git remotes (owner, repo name, ...), the owner confirms or edits the aliases, then save
+function RemoteHide({ run, workspaces, onSaved }: { run: Run; workspaces: WorkspaceView[]; onSaved: (r: MaskRuleView[]) => void }) {
+  const [busy, setBusy] = React.useState("");
+  const [open, setOpen] = React.useState<{ ws: WorkspaceView; key: string; items: RemoteProposal[] } | null>(null);
+  const gits = workspaces.filter((w) => w.git);
+
+  async function propose(ws: WorkspaceView) {
+    setBusy(ws.id);
+    try {
+      const r = await api<{ key: string; proposal: RemoteProposal[] }>("POST", "api/mask/remote", { workspace: ws.id });
+      setOpen({ ws, key: r.key, items: r.proposal ?? [] });
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function save() {
+    if (!open) return;
+    const aliases: Record<number, string> = {};
+    for (const p of open.items) if (p.n > 0) aliases[p.n] = p.alias;
+    await run(async () => {
+      const got = await api<{ rules: MaskRuleView[]; added: number }>("POST", "api/mask/remote", { workspace: open.ws.id, save: true, key: open.key, aliases });
+      onSaved(got.rules ?? []);
+      setOpen(null);
+    }, "已添加规则");
+  }
+
+  const usable = open?.items.filter((p) => p.n > 0) ?? [];
+  return (
+    <div className="bg-card grid gap-3 rounded-xl border p-5">
+      <div className="font-medium">隐藏仓库远程</div>
+      <div className="text-muted-foreground text-sm">
+        读工作区的 git 远端, 为账号 / 组织名, 仓库名 (以及私有主机, URL 里的凭据) 各生成一条忽略大小写的规则; 完整 URL 和 owner/name 由这几段一起遮住。确认后才保存。
+      </div>
+      {gits.length === 0 ? (
+        <div className="text-muted-foreground text-sm">没有 git 仓库工作区。</div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {gits.map((w) => (
+            <Button key={w.id} variant="outline" size="sm" disabled={!!busy} onClick={() => propose(w)}>
+              {busy === w.id ? <Loader2 className="animate-spin" /> : <GitBranch />}
+              {w.name}
+            </Button>
+          ))}
+        </div>
+      )}
+      {open && (
+        <div className="grid gap-3 rounded-lg border p-3">
+          <div className="text-sm">
+            {open.ws.name} 的远端: {open.items.length === 0 ? "没有需要隐藏的部分" : `建议 ${usable.length} 条`}
+          </div>
+          {open.items.length > 0 && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>类型</TableHead>
+                  <TableHead>机密</TableHead>
+                  <TableHead>假名</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {open.items.map((p, i) => (
+                  <TableRow key={i}>
+                    <TableCell>{kindName[p.kind] ?? p.kind}</TableCell>
+                    <TableCell className="max-w-48 truncate">
+                      <Mono>{p.secret}</Mono>
+                    </TableCell>
+                    <TableCell>
+                      {p.n > 0 ? (
+                        <Input
+                          className="font-mono text-xs"
+                          spellCheck={false}
+                          value={p.alias}
+                          onChange={(e) => setOpen({ ...open, items: open.items.map((q, j) => (j === i ? { ...q, alias: e.target.value } : q)) })}
+                        />
+                      ) : (
+                        <span className="text-muted-foreground text-xs">{p.skip}</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+          <div className="flex gap-2">
+            <Button onClick={save} disabled={usable.length === 0}>
+              <Plus />
+              保存 {usable.length} 条
+            </Button>
+            <Button variant="ghost" onClick={() => setOpen(null)}>
+              取消
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type StrictState = { global: boolean; until?: string; bwrap: boolean; linux: boolean };
+
+// 严格模式: which workspaces have it on, and the temporary global switch
+function StrictGlobal({ run, workspaces }: { run: Run; workspaces: WorkspaceView[] }) {
+  const [st, setSt] = React.useState<StrictState | null>(null);
+  const [hours, setHours] = React.useState("2");
+  const load = React.useCallback(async () => {
+    try {
+      setSt(await api<StrictState>("GET", "api/mask/strict"));
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  }, []);
+  React.useEffect(() => {
+    load();
+  }, [load]);
+
+  async function set(h: number) {
+    await run(async () => setSt(await api<StrictState>("PUT", "api/mask/strict", { hours: h })), h > 0 ? "已临时全局开启严格模式" : "已关闭全局严格模式");
+  }
+
+  const on = workspaces.filter((w) => w.strict);
+  const h = Number(hours);
+  return (
+    <div className="bg-card grid gap-3 rounded-xl border p-5">
+      <div className="flex items-center gap-2 font-medium">
+        <Lock className="size-4" />
+        严格模式
+      </div>
+      <div className="text-muted-foreground text-sm">
+        严格模式的连接看不出脱敏存在 (拒绝和提示都换成普通报错), 命令执行只放行 git / gh, 在 bwrap 沙箱里跑, 连不上面板和 agent 接口。按工作区在「设置」里开; 这里可以临时对所有工作区开启。
+      </div>
+      {st && (!st.linux || !st.bwrap) && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
+          {st.linux ? "本机没有 bwrap" : "不是 Linux"}: 严格模式下的命令执行会全部拒绝 (读写文件照常)。
+        </div>
+      )}
+      <div className="text-sm">已开启的工作区: {on.length === 0 ? <span className="text-muted-foreground">无</span> : on.map((w) => w.name).join(", ")}</div>
+      {st?.global ? (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span>全局开启中, 到 {st.until ? new Date(st.until).toLocaleString() : ""} 自动关闭</span>
+          <Button variant="outline" size="sm" onClick={() => set(0)}>
+            立即关闭
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>临时全局开启</span>
+          <Input className="w-20" type="number" min={0.5} max={168} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)} />
+          <span>小时</span>
+          <Button variant="outline" size="sm" disabled={!(h > 0 && h <= 168)} onClick={() => set(h)}>
+            开启
+          </Button>
+        </div>
       )}
     </div>
   );

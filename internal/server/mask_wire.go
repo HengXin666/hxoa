@@ -92,9 +92,17 @@ type inbound struct {
 	root string
 	raw  map[string]bool
 	note func(int)
+	// literal keeps free text as the AI wrote it: on a strict connection an
+	// alias in a command, commit message or issue body never becomes the secret
+	literal bool
 }
 
-func (in *inbound) text(s string) (string, error) { return in.m.freeText(s, in.note) }
+func (in *inbound) text(s string) (string, error) {
+	if in.literal {
+		return s, nil
+	}
+	return in.m.freeText(s, in.note)
+}
 func (in *inbound) path(s string) (string, error) { return in.m.inPath(in.root, s) }
 
 // walk maps v; key is the field v sits under ("" at the top)
@@ -143,7 +151,7 @@ func (in *inbound) walk(v any, key string) (any, error) {
 // whose mapping is not exact is refused; op gh-attach is mapped by maskAttachBody
 func maskRequest(c *reqCtx, r *http.Request, op string) error {
 	m := c.mask
-	in := &inbound{m: m, root: c.root, raw: maskRaw[op], note: func(k int) {
+	in := &inbound{m: m, root: c.root, raw: maskRaw[op], literal: c.strict, note: func(k int) {
 		if _, seen := m.nat.noted.LoadOrStore(c.tok.ID+"\x00"+itoa(k), true); !seen && c.mw != nil {
 			c.mw.note(naturalNote(k))
 		}
@@ -319,6 +327,7 @@ type maskWriter struct {
 	sent   bool
 	stray  map[int]bool
 	extra  []string // notices to add, already in alias form
+	strict bool     // strict connection: masking's own notices are dropped (strict.go)
 }
 
 func newMaskWriter(w http.ResponseWriter, m *maskSet) *maskWriter {
@@ -355,7 +364,13 @@ func (mw *maskWriter) Flush() {
 // streamed lets the handler write mapped bytes itself
 func (mw *maskWriter) streamed() { mw.stream = true }
 
-func (mw *maskWriter) note(msg string) { mw.extra = append(mw.extra, mw.m.OutS(msg)) }
+// note adds one of masking's own notices; a strict connection never gets them
+func (mw *maskWriter) note(msg string) {
+	if mw.strict {
+		return
+	}
+	mw.extra = append(mw.extra, mw.m.OutS(msg))
+}
 
 func (mw *maskWriter) sendHeader() {
 	mw.sent = true
@@ -393,7 +408,11 @@ func (mw *maskWriter) finish() {
 			body = out
 		} else if mw.m.secretIn(body) >= 0 || jsonLeak(mw.m, body) {
 			mw.status = http.StatusInternalServerError
-			body = encodeAny(proto.Error{Error: "回复无法脱敏, 已拦下", Code: proto.CodeDenied})
+			if mw.strict {
+				body = encodeAny(proto.Error{Error: strictInternal, Code: proto.CodeBadRequest})
+			} else {
+				body = encodeAny(proto.Error{Error: "回复无法脱敏, 已拦下", Code: proto.CodeDenied})
+			}
 		} else {
 			body = mw.m.Out(body)
 		}

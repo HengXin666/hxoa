@@ -36,7 +36,9 @@ func (s *Server) maskedTar(c *reqCtx, rel string, w io.Writer, skipHeavy bool) e
 		return n, d, skip
 	})
 	for _, n := range skipped {
-		s.collab.push(c.tok.ID, "tar 没有打包 "+n+": 二进制文件里有脱敏明文")
+		if !c.strict { // a strict connection is never told why a file is missing
+			s.collab.push(c.tok.ID, "tar 没有打包 "+n+": 二进制文件里有脱敏明文")
+		}
 	}
 	return err
 }

@@ -340,7 +340,7 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
   const homeOf = all.filter((w) => w.home === ws.id);
   // only registered home libraries can be linked; they are leaves
   const choices = all.filter((w) => w.home_lib && w.id !== ws.id);
-  async function setFlag(b: { workers?: boolean; exec?: boolean; attach?: boolean; copy_hint?: boolean; home?: string; home_lib?: boolean; pstack?: string }) {
+  async function setFlag(b: { workers?: boolean; exec?: boolean; attach?: boolean; copy_hint?: boolean; home?: string; home_lib?: boolean; pstack?: string; strict?: boolean }) {
     if (b.workers === false) {
       const ok = await confirm({
         title: "关闭并行编辑?",
@@ -369,6 +369,12 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
           desc="默认开启, 连接提示词带一段: Agent 有自己的机器或容器时, 用 hxoa pull 建副本, 在那边改和跑测试, 再推回本机。代码不能离开本机的仓库关掉, 提示词就不带这段, Agent 直接读写你的目录。"
         >
           <Switch checked={!ws.no_copy_hint} onCheckedChange={(v) => setFlag({ copy_hint: v })} />
+        </SettingRow>
+        <SettingRow
+          title="严格模式"
+          desc="给不放心的连接用: 脱敏的拒绝和提示一律换成普通的报错, AI 看不出有脱敏; 命令执行只放行 git 和 gh (外加 cd, echo 等), 在 bwrap 沙箱里跑, 看不到 hxoad 的数据目录和别的工作区, 也连不上面板和 agent 接口。本机没有 bwrap 或不是 Linux 时这个工作区的命令执行全部拒绝。-H 进 home 库的连接跟着登录的工作区走。"
+        >
+          <Switch checked={!!ws.strict} onCheckedChange={(v) => setFlag({ strict: v })} />
         </SettingRow>
         <SettingRow
           title="并行编辑 (workers)"

@@ -23,6 +23,8 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	s.promptRoutes(mux)  // panel only
 	s.tunnelRoutes(mux)  // panel only
 	s.maskRoutes(mux)    // panel only: desensitization rules
+	s.strictRoutes(mux)  // panel only: strict mode's temporary global switch
+	s.maskRemoteRoutes(mux)
 	s.traceRoute(mux)
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)
@@ -197,9 +199,17 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			HomeLib  *bool   `json:"home_lib"`  // register / unregister as a home library
 			Pstack   *string `json:"pstack"`    // "" is automatic
 			Path     *string `json:"path"`      // move the workspace to this existing directory
+			Strict   *bool   `json:"strict"`    // strict mode; the local panel only
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Attach: in.Attach, CopyHint: in.CopyHint, Home: in.Home, HomeLib: in.HomeLib, Path: in.Path}
+		if in.Strict != nil {
+			if isRemote(r) {
+				writeJSON(w, 403, map[string]any{"ok": false, "error": "严格模式只能在本机面板里改"})
+				return
+			}
+			p.Strict = in.Strict
+		}
 		if in.Pstack != nil {
 			l, err := parsePstack(*in.Pstack)
 			if err != nil {
