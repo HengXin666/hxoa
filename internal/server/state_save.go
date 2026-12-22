@@ -42,6 +42,10 @@ func (s *Store) saveLocked() error {
 	if len(s.mask) > 0 {
 		f.Mask = s.mask
 	}
+	if s.recycle != (RecycleConfig{}) {
+		rc := s.recycle
+		f.Recycle = &rc
+	}
 	for _, w := range s.ws {
 		f.Workspaces = append(f.Workspaces, w)
 	}
