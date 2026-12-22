@@ -16,12 +16,26 @@ import (
 // inbound mapping and the write guard: a write either lands exactly what the AI
 // sent with no secret lost, or is refused with the file byte-identical
 func TestMaskWriteProperty(t *testing.T) {
-	m := mustMask(t, MaskRule{maskS1, maskA1}, MaskRule{maskS2, maskA2}, MaskRule{"AAA", "QQQ"})
-	root := t.TempDir()
-	abs := filepath.Join(root, "f.txt")
-	rng := rand.New(rand.NewSource(79))
+	m := mustMask(t, MaskRule{Secret: maskS1, Alias: maskA1}, MaskRule{Secret: maskS2, Alias: maskA2}, MaskRule{Secret: "AAA", Alias: "QQQ"})
 	bits := []string{"a", "b", "G", "Q", "A", "\n", " ", "=", maskS1, maskS2, "AAA", "XX-fake", "G\"G"}
 	edits := []string{"", "z", "G", "Q", "QQ", "\n", maskA1, maskA2, "QQQ", maskA1[:5], maskS1}
+	maskWriteProperty(t, m, 79, bits, edits)
+}
+
+// The same property with an icase rule beside exact ones: occurrences of the
+// secret and the alias come in mixed casings, and the folded count must hold
+func TestMaskWritePropertyICase(t *testing.T) {
+	m := mustMask(t, MaskRule{Secret: maskS1, Alias: maskA1}, MaskRule{Secret: "Acme-7", Alias: "Zorb-4", ICase: true}, MaskRule{Secret: "BBB", Alias: "QQQ"})
+	bits := []string{"a", "c", "Z", "z", "-", "7", "\n", " ", maskS1, "BBB", "Acme-7", "ACME-7", "acme-7", "aCmE-7", "Acm", "e-7"}
+	edits := []string{"", "z", "Z", "Q", "\n", "-4", maskA1, "QQQ", "Zorb-4", "ZORB-4", "zorb-4", "zOrB-4", "ZoR", "acme-7", "ACME-7"}
+	maskWriteProperty(t, m, 81, bits, edits)
+}
+
+func maskWriteProperty(t *testing.T, m *maskSet, seed int64, bits, edits []string) {
+	t.Helper()
+	root := t.TempDir()
+	abs := filepath.Join(root, "f.txt")
+	rng := rand.New(rand.NewSource(seed))
 	gen := func(n int, from []string) string {
 		var b strings.Builder
 		for i := 0; i < n; i++ {
@@ -90,7 +104,7 @@ func TestMaskFailsClosed(t *testing.T) {
 	s, _, tok := pstackWS(t, false)
 	quiesce(t, s)
 	s.Store.mu.Lock()
-	s.Store.loadMasksLocked([]MaskRule{{maskS1, "short"}}, nil)
+	s.Store.loadMasksLocked([]MaskRule{{Secret: maskS1, Alias: "short"}}, nil)
 	s.Store.mu.Unlock()
 	code, body, _ := agentCall(t, s, tok, "/v1/read?path=x", "")
 	if code != 403 || !strings.Contains(body, "脱敏规则无效") || strings.Contains(body, maskS1) {

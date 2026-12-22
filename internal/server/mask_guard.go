@@ -68,7 +68,7 @@ func (m *maskSet) guard(old []byte, exists bool, data []byte, remove bool, backu
 		if remove {
 			return maskDenied(i, "这个文件含明文, 不能删除"+maskHowTo)
 		}
-		if got := bytes.Count(data, []byte(m.rules[i].Secret)); got < n {
+		if got := m.out.from[i].count(data); got < n {
 			return maskDenied(i, fmt.Sprintf("这次修改会让明文从 %d 处减到 %d 处", n, got)+maskHowTo)
 		}
 	}

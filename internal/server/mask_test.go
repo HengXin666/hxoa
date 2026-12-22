@@ -32,20 +32,20 @@ func TestMaskRulesRejected(t *testing.T) {
 		rules []MaskRule
 		want  string
 	}{
-		{"empty secret", []MaskRule{{"", ""}}, "至少"},
-		{"short", []MaskRule{{"ab", "cd"}}, "至少"},
-		{"length", []MaskRule{{"secret1", "alias"}}, "字节数相同"},
-		{"same", []MaskRule{{"secret1", "secret1"}}, "不能等于"},
-		{"newline", []MaskRule{{"sec\nret", "abcdefg"}}, "换行"},
-		{"alias newline", []MaskRule{{"secret1", "abc\ndef"}}, "换行"},
-		{"duplicate alias", []MaskRule{{"secret1", "ALIAS01"}, {"secret2", "ALIAS01"}}, "包含"},
-		{"duplicate secret", []MaskRule{{"secret1", "ALIAS01"}, {"secret1", "ALIAS02"}}, "包含"},
-		{"substring", []MaskRule{{"secret1", "ALIAS01"}, {"cret", "QQQQ"}}, "包含"},
-		{"alias holds a secret", []MaskRule{{"secret1", "xxcretx"}, {"cret", "QQQQ"}}, "包含"},
-		{"overlap", []MaskRule{{"abcdef1", "ALIAS01"}, {"ef1zzzz", "ALIAS02"}}, "重叠"},
-		{"alias in a file", []MaskRule{{"secret", "TAKEN1"}}, "已出现在某个工作区"},
-		{"alias not in the workspace", []MaskRule{{"secret1", "NAMED7x"}}, ""},
-		{"alias in a dir name", []MaskRule{{"secret", "NAMED7"}}, "已出现在某个工作区"},
+		{"empty secret", []MaskRule{{Secret: "", Alias: ""}}, "至少"},
+		{"short", []MaskRule{{Secret: "ab", Alias: "cd"}}, "至少"},
+		{"length", []MaskRule{{Secret: "secret1", Alias: "alias"}}, "字节数相同"},
+		{"same", []MaskRule{{Secret: "secret1", Alias: "secret1"}}, "不能等于"},
+		{"newline", []MaskRule{{Secret: "sec\nret", Alias: "abcdefg"}}, "换行"},
+		{"alias newline", []MaskRule{{Secret: "secret1", Alias: "abc\ndef"}}, "换行"},
+		{"duplicate alias", []MaskRule{{Secret: "secret1", Alias: "ALIAS01"}, {Secret: "secret2", Alias: "ALIAS01"}}, "包含"},
+		{"duplicate secret", []MaskRule{{Secret: "secret1", Alias: "ALIAS01"}, {Secret: "secret1", Alias: "ALIAS02"}}, "包含"},
+		{"substring", []MaskRule{{Secret: "secret1", Alias: "ALIAS01"}, {Secret: "cret", Alias: "QQQQ"}}, "包含"},
+		{"alias holds a secret", []MaskRule{{Secret: "secret1", Alias: "xxcretx"}, {Secret: "cret", Alias: "QQQQ"}}, "包含"},
+		{"overlap", []MaskRule{{Secret: "abcdef1", Alias: "ALIAS01"}, {Secret: "ef1zzzz", Alias: "ALIAS02"}}, "重叠"},
+		{"alias in a file", []MaskRule{{Secret: "secret", Alias: "TAKEN1"}}, "已出现在某个工作区"},
+		{"alias not in the workspace", []MaskRule{{Secret: "secret1", Alias: "NAMED7x"}}, ""},
+		{"alias in a dir name", []MaskRule{{Secret: "secret", Alias: "NAMED7"}}, "已出现在某个工作区"},
 	}
 	for _, c := range cases {
 		_, err := PrepareMask([]string{root}, c.rules)
@@ -63,7 +63,7 @@ func TestMaskRulesRejected(t *testing.T) {
 		}
 	}
 	// node_modules is skipped like ls and grep skip it
-	if _, err := PrepareMask([]string{root}, []MaskRule{{"secret", "SKIPD1"}}); err != nil {
+	if _, err := PrepareMask([]string{root}, []MaskRule{{Secret: "secret", Alias: "SKIPD1"}}); err != nil {
 		t.Fatalf("skipped dir counted: %v", err)
 	}
 }
@@ -71,7 +71,7 @@ func TestMaskRulesRejected(t *testing.T) {
 // The owner's own example: a self-overlapping alias is accepted, but text where
 // two copies of it overlap is refused instead of guessed
 func TestMaskSelfOverlapAlias(t *testing.T) {
-	m := mustMask(t, MaskRule{"AAA", "GGG"})
+	m := mustMask(t, MaskRule{Secret: "AAA", Alias: "GGG"})
 	if got := m.OutS("x GAAA y"); got != "x GGGG y" {
 		t.Fatalf("out: %q", got)
 	}
@@ -101,15 +101,15 @@ func TestMaskAutoAlias(t *testing.T) {
 	}
 	// a drawn alias found in the workspace is drawn again
 	seen := 0
-	got, err := fillAliases([]MaskRule{{Secret: "secret-x"}}, func(c []string) map[string]bool {
+	got, err := fillAliases([]MaskRule{{Secret: "secret-x"}}, func(c []needle) map[string]bool {
 		seen++
-		return map[string]bool{c[0]: seen < 3}
+		return map[string]bool{c[0].text: seen < 3}
 	})
 	if err != nil || seen != 3 || len(got[0].Alias) != 8 {
 		t.Fatalf("redraw: %v %d %+v", err, seen, got)
 	}
 	// a hand-picked alias is kept as given
-	got, err = PrepareMask([]string{root}, []MaskRule{{"AAA", "GGG"}})
+	got, err = PrepareMask([]string{root}, []MaskRule{{Secret: "AAA", Alias: "GGG"}})
 	if err != nil || got[0].Alias != "GGG" {
 		t.Fatalf("hand alias: %v %+v", err, got)
 	}
@@ -117,8 +117,8 @@ func TestMaskAutoAlias(t *testing.T) {
 
 func TestMaskMapping(t *testing.T) {
 	m := mustMask(t,
-		MaskRule{`pa"ss\wd`, `G"G-G-GG`},               // JSON-escaped secret and alias
-		MaskRule{"密码一二", "MIMA-1234567"[:len("密码一二")]}, // non-ASCII secret, ASCII alias
+		MaskRule{Secret: `pa"ss\wd`, Alias: `G"G-G-GG`},               // JSON-escaped secret and alias
+		MaskRule{Secret: "密码一二", Alias: "MIMA-1234567"[:len("密码一二")]}, // non-ASCII secret, ASCII alias
 	)
 	text := "a=pa\"ss\\wd b=密码一二\n"
 	out := m.OutS(text)
@@ -152,7 +152,7 @@ func TestMaskMapping(t *testing.T) {
 }
 
 func TestMaskCutOutput(t *testing.T) {
-	m := mustMask(t, MaskRule{"sk-0123456789", "XX-fakefake00"})
+	m := mustMask(t, MaskRule{Secret: "sk-0123456789", Alias: "XX-fakefake00"})
 	s := "head sk-0123" + cutMark + "456789 tail"
 	got := m.outString(s, map[int]bool{})
 	if strings.Contains(got, "sk-0123") || strings.Contains(got, "456789") || len(got) != len(s) {

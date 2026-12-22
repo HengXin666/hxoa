@@ -12,10 +12,13 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// MaskRule is one plaintext secret and the same-length alias the remote AI sees instead
+// MaskRule is one plaintext secret and the same-length alias the remote AI sees
+// instead; an ICase rule matches either side in any ASCII casing and carries the
+// casing over to the other side
 type MaskRule struct {
 	Secret string `json:"secret"`
 	Alias  string `json:"alias"`
+	ICase  bool   `json:"icase,omitempty"`
 }
 
 // maskMinLen keeps short rules from matching ordinary protocol text (ids, words)
@@ -30,18 +33,126 @@ type maskSet struct {
 	in    matcher // aliases
 }
 
-type matcher struct {
-	from  [][]byte
-	to    [][]byte
-	first [256][]int // candidate patterns by first byte
+// caseMode is how one rule's patterns compare and replace: exact bytes, or
+// ASCII case folded with the matched casing carried onto the replacement.
+// Every scan goes through a rule's mode, so no caller branches on ICase
+type caseMode struct {
+	eq    func(a, b []byte) bool  // a and b have the same length
+	index func(s, sep []byte) int // first match of sep in s, -1 when none
+	put   func(dst, to []byte)    // dst holds the matched text; overwrite it with to
 }
 
-func newMatcher(from, to []string) matcher {
+var (
+	exactCase = &caseMode{eq: bytes.Equal, index: bytes.Index, put: func(dst, to []byte) { copy(dst, to) }}
+	foldCase  = &caseMode{eq: equalFoldASCII, index: indexFoldASCII, put: transferCase}
+)
+
+func (r MaskRule) mode() *caseMode {
+	if r.ICase {
+		return foldCase
+	}
+	return exactCase
+}
+
+// pattern is one side of a rule with the mode it is matched in
+type pattern struct {
+	text []byte
+	mode *caseMode
+}
+
+// prefixOf says b starts with p
+func (p pattern) prefixOf(b []byte) bool {
+	return len(b) >= len(p.text) && p.mode.eq(b[:len(p.text)], p.text)
+}
+
+func (p pattern) in(b []byte) bool { return p.mode.index(b, p.text) >= 0 }
+
+// count is the number of non-overlapping matches, left to right
+func (p pattern) count(b []byte) int {
+	n := 0
+	for {
+		i := p.mode.index(b, p.text)
+		if i < 0 {
+			return n
+		}
+		n++
+		b = b[i+len(p.text):]
+	}
+}
+
+func isASCIILetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
+
+func lowerASCII(c byte) byte {
+	if isASCIILetter(c) {
+		return c | 0x20
+	}
+	return c
+}
+
+func equalFoldASCII(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if lowerASCII(a[i]) != lowerASCII(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func indexFoldASCII(s, sep []byte) int {
+	n := len(sep)
+	if n == 0 {
+		return 0
+	}
+	c := lowerASCII(sep[0])
+	for i := 0; i+n <= len(s); i++ {
+		if lowerASCII(s[i]) == c && equalFoldASCII(s[i:i+n], sep) {
+			return i
+		}
+	}
+	return -1
+}
+
+// foldASCII lowers the ASCII letters of s, leaving every other byte
+func foldASCII(s string) string {
+	b := []byte(s)
+	for i := range b {
+		b[i] = lowerASCII(b[i])
+	}
+	return string(b)
+}
+
+// transferCase overwrites dst with to, giving each letter of to the case of the
+// letter dst held at that position; a position where dst has no letter takes
+// to's byte as is
+func transferCase(dst, to []byte) {
+	for i, c := range to {
+		if isASCIILetter(dst[i]) && isASCIILetter(c) {
+			c = c&^0x20 | dst[i]&0x20
+		}
+		dst[i] = c
+	}
+}
+
+type matcher struct {
+	from  []pattern
+	to    [][]byte
+	first [256][]int // candidate patterns by first byte, both casings for a folded one
+}
+
+func newMatcher(from, to []string, modes []*caseMode) matcher {
 	var m matcher
 	for i := range from {
-		m.from = append(m.from, []byte(from[i]))
+		m.from = append(m.from, pattern{[]byte(from[i]), modes[i]})
 		m.to = append(m.to, []byte(to[i]))
-		m.first[from[i][0]] = append(m.first[from[i][0]], i)
+		c := from[i][0]
+		m.first[c] = append(m.first[c], i)
+		if modes[i] == foldCase && isASCIILetter(c) {
+			c ^= 0x20
+			m.first[c] = append(m.first[c], i)
+		}
 	}
 	return m
 }
@@ -57,8 +168,9 @@ func (m *matcher) replace(b []byte) []byte {
 		if out == nil {
 			out = append(make([]byte, 0, len(b)), b...)
 		}
-		copy(out[i:], m.to[k])
-		i += len(m.from[k]) - 1
+		n := len(m.from[k].text)
+		m.from[k].mode.put(out[i:i+n], m.to[k])
+		i += n - 1
 	}
 	if out == nil {
 		return b
@@ -68,7 +180,7 @@ func (m *matcher) replace(b []byte) []byte {
 
 func (m *matcher) at(b []byte, i int) int {
 	for _, k := range m.first[b[i]] {
-		if bytes.HasPrefix(b[i:], m.from[k]) {
+		if m.from[k].prefixOf(b[i:]) {
 			return k
 		}
 	}
@@ -81,13 +193,13 @@ func (m *matcher) overlapping(b []byte) int {
 	end := -1
 	for i := range b {
 		for _, k := range m.first[b[i]] {
-			if !bytes.HasPrefix(b[i:], m.from[k]) {
+			if !m.from[k].prefixOf(b[i:]) {
 				continue
 			}
 			if i < end {
 				return k
 			}
-			end = max(end, i+len(m.from[k]))
+			end = max(end, i+len(m.from[k].text))
 		}
 	}
 	return -1
@@ -103,6 +215,16 @@ func (m *matcher) find(b []byte) int {
 	return -1
 }
 
+// newMaskSet builds the matchers of rules taken as they are, unvalidated
+func newMaskSet(rules []MaskRule) *maskSet {
+	var sec, ali []string
+	var modes []*caseMode
+	for _, r := range rules {
+		sec, ali, modes = append(sec, r.Secret), append(ali, r.Alias), append(modes, r.mode())
+	}
+	return &maskSet{rules: rules, out: newMatcher(sec, ali, modes), in: newMatcher(ali, sec, modes)}
+}
+
 // compileMask validates rules and builds the set; nil rules give a nil set
 func compileMask(rules []MaskRule) (*maskSet, error) {
 	if len(rules) == 0 {
@@ -111,14 +233,7 @@ func compileMask(rules []MaskRule) (*maskSet, error) {
 	if err := checkRules(rules); err != nil {
 		return nil, err
 	}
-	var sec, ali []string
-	for _, r := range rules {
-		sec = append(sec, r.Secret)
-		ali = append(ali, r.Alias)
-	}
-	m := &maskSet{rules: append([]MaskRule(nil), rules...)}
-	m.out, m.in = newMatcher(sec, ali), newMatcher(ali, sec)
-	return m, nil
+	return newMaskSet(append([]MaskRule(nil), rules...)), nil
 }
 
 // checkRules refuses a set that cannot be mapped both ways without loss; errors
@@ -139,20 +254,46 @@ func checkRules(rules []MaskRule) error {
 		if !utf8.ValidString(r.Alias) || strings.ContainsAny(r.Alias, "\n\r\x00") {
 			return fmt.Errorf("规则 #%d: 别名必须是 UTF-8 且不含换行或 NUL", n)
 		}
+		if r.ICase {
+			if err := checkICase(n, r); err != nil {
+				return err
+			}
+		}
 		pats = append(pats, r.Secret, r.Alias)
 	}
-	// pattern 2i is rule i's secret, 2i+1 its alias
+	// pattern 2i is rule i's secret, 2i+1 its alias; a pair is compared case
+	// folded when either rule is icase
 	for a := range pats {
 		for b := range pats {
-			if a != b && strings.Contains(pats[b], pats[a]) {
+			if a == b {
+				// a pattern overlapping itself is allowed: a secret's own copies never
+				// leak, and inbound refuses text where alias copies overlap
+				continue
+			}
+			pa, pb := pats[a], pats[b]
+			if rules[a/2].ICase || rules[b/2].ICase {
+				pa, pb = foldASCII(pa), foldASCII(pb)
+			}
+			if strings.Contains(pb, pa) {
 				return fmt.Errorf("%s包含了%s, 映射会有歧义", patName(b), patName(a))
 			}
-			// a pattern overlapping itself is allowed: a secret's own copies never
-			// leak, and inbound refuses text where alias copies overlap
-			if k := overlap(pats[a], pats[b]); k > 0 && a != b {
+			if k := overlap(pa, pb); k > 0 {
 				return fmt.Errorf("%s的结尾与%s的开头重叠 %d 字节, 映射会有歧义", patName(a), patName(b), k)
 			}
 		}
+	}
+	return nil
+}
+
+// checkICase: case can only be carried across where both sides have a letter
+func checkICase(n int, r MaskRule) error {
+	for i := 0; i < len(r.Secret); i++ {
+		if isASCIILetter(r.Secret[i]) != isASCIILetter(r.Alias[i]) {
+			return fmt.Errorf("规则 #%d: 忽略大小写的规则, 明文和别名的 ASCII 字母必须在相同的字节位置 (第 %d 字节不对齐)", n, i+1)
+		}
+	}
+	if foldASCII(r.Secret) == foldASCII(r.Alias) {
+		return fmt.Errorf("规则 #%d: 忽略大小写的规则, 别名不能只是明文换了大小写", n)
 	}
 	return nil
 }
@@ -221,8 +362,8 @@ func (m *maskSet) aliasIn(b []byte) int {
 // counts is how often each secret occurs in b
 func (m *maskSet) counts(b []byte) []int {
 	n := make([]int, len(m.rules))
-	for i, r := range m.rules {
-		n[i] = bytes.Count(b, []byte(r.Secret))
+	for i, p := range m.out.from {
+		n[i] = p.count(b)
 	}
 	return n
 }
@@ -268,17 +409,55 @@ const aliasChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567
 // randAlias is a random [A-Za-z0-9] string of n bytes
 func randAlias(n int) string {
 	b := make([]byte, n)
-	max := big.NewInt(int64(len(aliasChars)))
 	for i := range b {
-		k, _ := rand.Int(rand.Reader, max)
-		b[i] = aliasChars[k.Int64()]
+		b[i] = randFrom(aliasChars)
 	}
 	return string(b)
 }
 
+func randFrom(set string) byte {
+	k, _ := rand.Int(rand.Reader, big.NewInt(int64(len(set))))
+	return set[k.Int64()]
+}
+
+var aliasLetters, aliasDigits = aliasChars[:52], aliasChars[52:]
+
+// randAliasFor is a random alias for r: [A-Za-z0-9] for an exact rule; for an
+// icase rule a letter wherever the secret has one and a digit everywhere else
+func randAliasFor(r MaskRule) string {
+	if !r.ICase {
+		return randAlias(len(r.Secret))
+	}
+	b := make([]byte, len(r.Secret))
+	for i := range b {
+		if isASCIILetter(r.Secret[i]) {
+			b[i] = randFrom(aliasLetters)
+		} else {
+			b[i] = randFrom(aliasDigits)
+		}
+	}
+	return string(b)
+}
+
+// needle is a text the workspace scan looks for; fold matches any ASCII casing
+type needle struct {
+	text string
+	fold bool
+}
+
+func (r MaskRule) aliasNeedle() needle { return needle{r.Alias, r.ICase} }
+
+func (n needle) pattern() pattern {
+	p := pattern{[]byte(n.text), exactCase}
+	if n.fold {
+		p.mode = foldCase
+	}
+	return p
+}
+
 // fillAliases draws an alias for every rule that has none, redrawing until the set
-// is valid and found(candidates) reports none of them in the workspace
-func fillAliases(rules []MaskRule, found func([]string) map[string]bool) ([]MaskRule, error) {
+// is valid and found(candidates) reports none of them in the workspace (keyed by text)
+func fillAliases(rules []MaskRule, found func([]needle) map[string]bool) ([]MaskRule, error) {
 	out := append([]MaskRule(nil), rules...)
 	var todo []int
 	for i, r := range out {
@@ -293,10 +472,10 @@ func fillAliases(rules []MaskRule, found func([]string) map[string]bool) ([]Mask
 		if try == 50 {
 			return nil, errors.New("生成不出与工作区不冲突的别名, 请手动指定")
 		}
-		var cands []string
+		var cands []needle
 		for _, i := range todo {
-			out[i].Alias = randAlias(len(out[i].Secret))
-			cands = append(cands, out[i].Alias)
+			out[i].Alias = randAliasFor(out[i])
+			cands = append(cands, out[i].aliasNeedle())
 		}
 		hit := found(cands)
 		var again []int

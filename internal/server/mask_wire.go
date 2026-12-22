@@ -209,17 +209,17 @@ func (m *maskSet) maskCuts(s string) string {
 	parts := strings.Split(s, cutMark)
 	for i := range parts {
 		b := []byte(parts[i])
-		for _, r := range m.rules {
-			sec, al := r.Secret, r.Alias
-			for k := len(sec) - 1; k >= 2 && i < len(parts)-1; k-- {
-				if bytes.HasSuffix(b, []byte(sec[:k])) {
-					copy(b[len(b)-k:], al[:k])
+		for k, sp := range m.out.from {
+			sec, al, mode := sp.text, m.out.to[k], sp.mode
+			for n := len(sec) - 1; n >= 2 && i < len(parts)-1; n-- {
+				if n <= len(b) && mode.eq(b[len(b)-n:], sec[:n]) {
+					mode.put(b[len(b)-n:], al[:n])
 					break
 				}
 			}
-			for k := len(sec) - 1; k >= 2 && i > 0; k-- {
-				if bytes.HasPrefix(b, []byte(sec[len(sec)-k:])) {
-					copy(b, al[len(al)-k:])
+			for n := len(sec) - 1; n >= 2 && i > 0; n-- {
+				if n <= len(b) && mode.eq(b[:n], sec[len(sec)-n:]) {
+					mode.put(b[:n], al[len(al)-n:])
 					break
 				}
 			}
@@ -342,12 +342,13 @@ func (mw *maskWriter) finish() {
 	mw.w.Write(body)
 }
 
-// jsonLeak checks for the JSON escaped form of any secret
+// jsonLeak checks for the JSON escaped form of any secret, in any casing for an icase rule
 func jsonLeak(m *maskSet, body []byte) bool {
 	for _, r := range m.rules {
 		e, _ := json.Marshal(r.Secret)
 		f := bytes.TrimSpace(encodeAny(r.Secret))
-		if bytes.Contains(body, e[1:len(e)-1]) || bytes.Contains(body, f[1:len(f)-1]) {
+		mode := r.mode()
+		if mode.index(body, e[1:len(e)-1]) >= 0 || mode.index(body, f[1:len(f)-1]) >= 0 {
 			return true
 		}
 	}
