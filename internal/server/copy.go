@@ -112,7 +112,7 @@ func (s *Server) wsPull(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 	}
 	out := wsync.PullReply{OK: true, Now: time.Now().UnixNano()}
 	out.Ops, out.Next, out.More = host.rep.Since(after, q.Get("origin"), wsync.BatchBytes)
-	out.Ops = pullScope(c.scope, out.Ops)
+	out.Ops = maskPull(c, pullScope(c.scope, out.Ops))
 	writeJSON(w, 200, out)
 	return strconv.FormatUint(after, 10), nil
 }
@@ -131,17 +131,29 @@ func (s *Server) wsPush(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 		return "", err
 	}
 	var allowed []wsync.WireOp
+	var sent []pushMasked
 	var out []wsync.Pushed
 	for _, o := range req.Ops {
 		if err := pushScope(c, o); err != nil {
 			out = append(out, wsync.Pushed{Path: o.Path, Status: wsync.Refused, Error: err.Error()})
 			continue
 		}
+		if c.mask != nil {
+			p := s.maskPush(c, o)
+			if p.err != nil {
+				out = append(out, wsync.Pushed{Path: o.Path, Status: wsync.Refused, Error: p.err.Error()})
+				continue
+			}
+			sent, o = append(sent, p), p.op
+		}
 		allowed = append(allowed, o)
 	}
 	res, err := host.rep.PushBased(req.Origin, allowed)
 	if err != nil {
 		return "", errf(proto.CodeBadRequest, err.Error())
+	}
+	if c.mask != nil {
+		maskPushed(c, sent, res)
 	}
 	c.obs = &obsCtx{}
 	for i, x := range res {

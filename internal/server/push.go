@@ -371,6 +371,11 @@ func (s *Server) pushPost(cfg PushConfig, m PushMsg) error {
 	if err != nil {
 		return err
 	}
+	if mk := s.Store.unionMask(); mk != nil { // the receiver is outside this machine
+		if out, ok := mk.mapReplyJSON(body, map[int]bool{}); ok {
+			body = out
+		}
+	}
 	req, err := http.NewRequest("POST", cfg.URL, bytes.NewReader(body))
 	if err != nil {
 		return err

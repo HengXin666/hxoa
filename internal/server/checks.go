@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 // readChecks reads <workspace>/.hxoa/checks.yml. It lives in the user's own
@@ -213,4 +215,50 @@ func unquote(v string) string {
 		return v[1 : len(v)-1]
 	}
 	return v
+}
+
+// gate wraps a git commit in the workspace's .hxoa/checks.yml: the checks that cover
+// the changed files run first and the commit only happens when all pass.
+// The returned hook records the outcome on the connection for the panel.
+func (s *Server) gate(c *reqCtx, req *proto.ExecReq) func(*job) {
+	commit, push := isCommit(req.Cmd), isPush(req.Cmd)
+	if !commit && !push {
+		return nil
+	}
+	checks := parseChecks(readChecks(c.ws))
+	if len(checks) == 0 {
+		return nil
+	}
+	id := c.tok.ID
+	if req.SkipCheck {
+		st := &CheckState{At: time.Now(), Skipped: true}
+		s.Store.SetCheck(id, st)
+		s.gateEvent(c, st)
+		return nil
+	}
+	var files []string
+	if commit {
+		files = changedFiles(c.root)
+	}
+	if push {
+		files = append(files, pushedFiles(c.root, c.base)...)
+	}
+	run := applicable(checks, files)
+	if len(run) == 0 {
+		return nil
+	}
+	script, extra := gateScript(run, req.Cmd)
+	req.Cmd = script
+	if req.Timeout <= 0 {
+		req.Timeout = defaultTimeout
+	}
+	req.Timeout += extra
+	return func(j *job) {
+		st := &CheckState{At: time.Now(), OK: j.code != gateFailCode}
+		if !st.OK {
+			st.Failed = failedOf(j.stderr.String())
+		}
+		s.Store.SetCheck(id, st)
+		s.gateEvent(c, st)
+	}
 }

@@ -22,6 +22,7 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	s.observeRoutes(mux) // panel only: baseline settings
 	s.promptRoutes(mux)  // panel only
 	s.tunnelRoutes(mux)  // panel only
+	s.maskRoutes(mux)    // panel only: desensitization rules
 	s.traceRoute(mux)
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)

@@ -86,8 +86,10 @@ type reqCtx struct {
 	sess     string // login session from X-Hxoa-Session, "" before 2.19.0
 	client   string // client version from X-Hxoa-Client, "" before 2.18.0
 	obs      *obsCtx
-	ro       bool     // read only, from the login or the token in use
-	scope    []string // paths of the token in use; empty is the whole workspace
+	ro       bool        // read only, from the login or the token in use
+	scope    []string    // paths of the token in use; empty is the whole workspace
+	mask     *maskSet    // the workspace's desensitization rules; nil maps nothing
+	mw       *maskWriter // set with mask: the reply on its way out
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -170,10 +172,21 @@ func (s *Server) AgentHandler() http.Handler {
 				}
 				secret = ht.Secret
 			}
-			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl, agent: agentOf(r), sess: sessOf(r), client: r.Header.Get(proto.ClientHeader)}
-			root, branch, base, err := ensureWorker(ws, tok)
+			m, err := s.Store.MaskSet()
 			if err != nil {
 				writeErr(w, err)
+				return
+			}
+			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl, agent: agentOf(r), sess: sessOf(r), client: r.Header.Get(proto.ClientHeader), mask: m}
+			var out http.ResponseWriter = w
+			if m != nil {
+				c.mw = newMaskWriter(w, m)
+				out = c.mw
+				defer c.mw.finish()
+			}
+			root, branch, base, err := ensureWorker(ws, tok)
+			if err != nil {
+				writeErr(out, err)
 				return
 			}
 			c.root, c.branch, c.base = root, branch, base
@@ -186,17 +199,24 @@ func (s *Server) AgentHandler() http.Handler {
 				s.Store.ByeSession(who.ID, c.sess, false)
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+			if m != nil {
+				if err := maskRequest(m, r, op); err != nil {
+					s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Note: err.Error()})
+					writeErr(out, err)
+					return
+				}
+			}
 			s.watch(ws)
 			paths := peekPaths(r)
 			if err := s.scopeGate(c, who, op, paths); err != nil {
 				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: strings.Join(paths, " "), Note: err.Error()})
-				writeErr(w, err)
+				writeErr(out, err)
 				return
 			}
 			gx := newGateCtx(c, peekGate(r, op), time.Now())
 			if err := s.pstackGate(c, owner, lvl, gx); err != nil {
 				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: gx.req.path + gx.req.cmd, Note: err.Error()})
-				writeErr(w, err)
+				writeErr(out, err)
 				return
 			}
 			s.rescan(c)
@@ -210,8 +230,8 @@ func (s *Server) AgentHandler() http.Handler {
 			if homeNote != "" {
 				notes = append(notes, homeNote)
 			}
-			setNotices(w, notes)
-			target, err := fn(w, r, c)
+			setNotices(out, notes)
+			target, err := fn(out, r, c)
 			if err == nil {
 				s.tasks.record(taskKey(owner, c), gx.step)
 				s.track(c, op, paths)
@@ -223,7 +243,7 @@ func (s *Server) AgentHandler() http.Handler {
 			e := opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: target, OK: err == nil}
 			if err != nil {
 				e.Note = err.Error()
-				writeErr(w, err)
+				writeErr(out, err)
 			}
 			if !quietOps[op] || err != nil {
 				s.ops.add(e)
@@ -284,7 +304,7 @@ func (s *Server) AgentHandler() http.Handler {
 		q := r.URL.Query()
 		start, _ := strconv.Atoi(q.Get("start"))
 		end, _ := strconv.Atoi(q.Get("end"))
-		out, err := doRead(c.root, q.Get("path"), start, end)
+		out, err := doReadV(c.root, q.Get("path"), start, end, c.view())
 		if err != nil {
 			return q.Get("path"), err
 		}
@@ -296,7 +316,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		out, err := doWrite(c.root, &req)
+		out, err := doWriteG(c.root, &req, s.maskGuard(c), c.view())
 		if err != nil {
 			return req.Path, err
 		}
@@ -308,7 +328,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		out, err := doPatch(c.root, &req)
+		out, err := doPatchG(c.root, &req, s.maskGuard(c), c.view())
 		if err != nil {
 			return req.Path, err
 		}
@@ -320,7 +340,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		if err := doRm(c.root, &req); err != nil {
+		if err := doRmG(c.root, &req, s.maskGuard(c), c.view()); err != nil {
 			return req.Path, err
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -331,7 +351,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		if err := doMv(c.root, &req); err != nil {
+		if err := doMvV(c.root, &req, c.view()); err != nil {
 			return req.From, err
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -433,7 +453,7 @@ func (s *Server) AgentHandler() http.Handler {
 			return q.Get("path"), err
 		}
 		w.Header().Set("Content-Type", "application/gzip")
-		return q.Get("path"), writeTar(c.root, q.Get("path"), w, q.Get("all") != "1", tarKeep(c.scope))
+		return q.Get("path"), s.maskedTar(c, q.Get("path"), w, q.Get("all") != "1")
 	})
 	h("/v1/gh/attach", "gh-attach", s.ghAttach)
 	h("/v1/ws/pull", "ws-pull", s.wsPull)
@@ -441,58 +461,12 @@ func (s *Server) AgentHandler() http.Handler {
 	h("/v1/ws/run", "ws-run", s.wsRun)
 	h("/v1/ws/beat", "ws-beat", s.wsBeat)
 	admin := s.RemoteAdminHandler()
-	mux.Handle(adminPrefix, admin)
-	mux.Handle(adminPrefixOld, admin)
+	mux.Handle(adminPrefix, s.maskAdmin(admin))
+	mux.Handle(adminPrefixOld, s.maskAdmin(admin))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, proto.Error{Error: "hxoad agent API; 用 hxoa 客户端连接", Code: proto.CodeNotFound})
 	})
 	return mux
-}
-
-// gate wraps a git commit in the workspace's .hxoa/checks.yml: the checks that cover
-// the changed files run first and the commit only happens when all pass.
-// The returned hook records the outcome on the connection for the panel.
-func (s *Server) gate(c *reqCtx, req *proto.ExecReq) func(*job) {
-	commit, push := isCommit(req.Cmd), isPush(req.Cmd)
-	if !commit && !push {
-		return nil
-	}
-	checks := parseChecks(readChecks(c.ws))
-	if len(checks) == 0 {
-		return nil
-	}
-	id := c.tok.ID
-	if req.SkipCheck {
-		st := &CheckState{At: time.Now(), Skipped: true}
-		s.Store.SetCheck(id, st)
-		s.gateEvent(c, st)
-		return nil
-	}
-	var files []string
-	if commit {
-		files = changedFiles(c.root)
-	}
-	if push {
-		files = append(files, pushedFiles(c.root, c.base)...)
-	}
-	run := applicable(checks, files)
-	if len(run) == 0 {
-		return nil
-	}
-	script, extra := gateScript(run, req.Cmd)
-	req.Cmd = script
-	if req.Timeout <= 0 {
-		req.Timeout = defaultTimeout
-	}
-	req.Timeout += extra
-	return func(j *job) {
-		st := &CheckState{At: time.Now(), OK: j.code != gateFailCode}
-		if !st.OK {
-			st.Failed = failedOf(j.stderr.String())
-		}
-		s.Store.SetCheck(id, st)
-		s.gateEvent(c, st)
-	}
 }
 
 // jobEnded tells the token that started a background job how it ended, on its next call.
