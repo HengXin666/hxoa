@@ -85,6 +85,14 @@ func doGrep(root string, req *proto.GrepReq) (*proto.TextReply, error) {
 // writeTar streams a gzip tarball of a subtree, skipping heavy dirs. keep,
 // when set, sees each path relative to root and drops what it refuses.
 func writeTar(root, rel string, w io.Writer, skipHeavy bool, keep func(rel string, dir bool) bool) error {
+	return writeTarF(root, rel, w, skipHeavy, keep, nil)
+}
+
+// tarFilter rewrites a name, and a regular file's content when data is not
+// nil, on the way into the tar; skip leaves the entry out
+type tarFilter func(name string, data []byte) (string, []byte, bool)
+
+func writeTarF(root, rel string, w io.Writer, skipHeavy bool, keep func(rel string, dir bool) bool, f tarFilter) error {
 	abs, err := resolve(root, rel, false)
 	if err != nil {
 		return err
@@ -128,6 +136,9 @@ func writeTar(root, rel string, w io.Writer, skipHeavy bool, keep func(rel strin
 			return nil
 		}
 		hdr.Name = filepath.ToSlash(name)
+		if f != nil {
+			return tarFiltered(tw, hdr, p, info, f)
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
@@ -143,5 +154,34 @@ func writeTar(root, rel string, w io.Writer, skipHeavy bool, keep func(rel strin
 	})
 	tw.Close()
 	gz.Close()
+	return err
+}
+
+// tarFiltered writes one entry through f; a regular file is read whole so its
+// content can be rewritten before its header goes out
+func tarFiltered(tw *tar.Writer, hdr *tar.Header, p string, info fs.FileInfo, f tarFilter) error {
+	var data []byte
+	if info.Mode().IsRegular() {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		data = b
+	}
+	name, data, skip := f(hdr.Name, data)
+	if skip {
+		return nil
+	}
+	hdr.Name = name
+	if hdr.Linkname != "" {
+		hdr.Linkname, _, _ = f(hdr.Linkname, nil)
+	}
+	if data != nil {
+		hdr.Size = int64(len(data))
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err := tw.Write(data)
 	return err
 }

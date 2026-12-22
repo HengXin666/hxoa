@@ -84,6 +84,12 @@ type stateFile struct {
 	Monitor    *MonitorState `json:"monitor,omitempty"`
 	// PstackTasks keeps each session's chosen mode across restarts
 	PstackTasks map[string]PstackTaskState `json:"pstack_tasks,omitempty"`
+	// Mask is the global ordered desensitization rule list (mask.go), applied to
+	// every workspace
+	Mask []MaskRule `json:"mask,omitempty"`
+	// Masks is the per-workspace shape older versions wrote; read once and
+	// folded into Mask, never written
+	Masks map[string][]MaskRule `json:"masks,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -100,6 +106,9 @@ type Store struct {
 	monitor   MonitorState
 	tasks     map[string]PstackTaskState
 	byeSess   map[string]bool // tok|sess logged out, in memory only
+	mask      []MaskRule      // global, ordered
+	maskSet   *maskSet
+	maskErr   error
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -146,7 +155,8 @@ func OpenStore(dir string) (*Store, error) {
 			s.monitor = *f.Monitor
 		}
 		s.tasks = f.PstackTasks
-		if s.migrateHomeLibsLocked() {
+		migrated := s.loadMasksLocked(f.Mask, f.Masks)
+		if s.migrateHomeLibsLocked() || migrated {
 			if err := s.saveLocked(); err != nil {
 				return nil, err
 			}

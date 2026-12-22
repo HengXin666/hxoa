@@ -349,3 +349,38 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 - 两者的 `now` 是 hub 的 unix 纳秒, 客户端据此校正时钟; 分支和 hub 不同时 `ok: false`, `code: "branch"`
 - `WireOp` = `{seq, origin, kind, path, from, hash, size, mode, ts, data, stale}`; `kind` 为 `create` / `write` / `delete` / `rename` / `mkdir`, `data` 是内容 (JSON 里 base64), `hash` 是内容 sha256 的十六进制, `ts` 是 hub 时钟的 unix 纳秒, `stale` 表示发送方文件已经又变了, 不带内容
 - `GET /api/sync` (本机面板) 与 `GET /v1/admin/sync` → `{sync: {at, node, role, peer, interval, max_bytes, exclude, workspaces: [{name, path, branch, last_sync, error, files, seq, pending, pushed, pulled, offset_ms, last_scan}]}}`, 不含令牌
+
+## 脱敏 (`mask`)
+
+工作区里的明文密钥不发给远端 AI: 机主给每个密钥配一个别名, hxoad 发出去的一律 明文 → 别名, 收进来的一律 别名 → 明文; 本机文件始终是明文; 规则是全局的, 对这个 hxoad 服务的所有工作区 (项目工作区, `-H` 进的 home 库, worker 工作树) 生效, 所有连接共用一套; 代码在 `internal/server/mask*.go`
+
+- **规则**: `{secret, alias}` 成对, 存在 `state.json` 的 `mask` (一个有序列表, 不在 Workspace 里, 所以 `GET /api/state` 等列表不会带出); 旧版本按工作区存的 `masks` 启动时按工作区创建顺序并进 `mask` (完全相同的去重, 同一明文以先出现的别名为准), 合并后整组校验, 再以新格式保存; 别名一般由机主手填 (如 `AAA` → `GGG`), 可含引号, 反斜杠和非 ASCII; 不填时生成同字节数的随机 `[A-Za-z0-9]`, 重抽到所有工作区里都没有为止
+- **校验** (整组拒绝, 报错只写规则序号, 不写明文): 明文至少 3 字节; 明文与别名都是 UTF-8, 不含换行和 NUL; 别名字节数等于明文且不同; 任一明文或别名不能包含另一条规则的明文或别名, 也不能与之首尾重叠 (同一个别名自身首尾重叠可以, 如 `GGG`); 别名不能出现在任何一个工作区 (及其 `.hxoa/workers/*` 下的 worker 工作树) 的路径名或文本文件里 (跳过 `.git` `.hxoa` `node_modules` 和大于 16MiB 的文件)。启动时存着的规则不再合法就所有工作区拒绝所有请求, 不放行明文
+- **映射位置**: 所有 agent 端点经过同一个包装
+  - 收: 查询串 (数字和 id 类除外) 与 JSON 请求体解码后逐个字符串 (含键名) 别名 → 明文, 再编码交给端点, 所以转义形式的别名 (`G\"G`) 也能还原, 数字不会被碰到; 每个字符串都要证明回程无损: `Out(In(x)) == x`, 别名的几处出现互不重叠, 还原后不含别名; 否则 403 `denied`, 文件不动 (AI 发来明文本身也会被这条挡下)
+  - 发: JSON 回复解码后逐个字符串和键名 明文 → 别名 (read, grep, ls, exec / job 输出, hello, merge, 错误信息, 通知头 `X-Hxoa-Notice` 都在内); 回复解不开且含明文 (原样或 JSON 转义) 时换成 500 错误; 长输出中间省略处被截断的半个明文也换成别名的对应部分
+  - 不映射的字段: `version` `range_version` `current_version` `if_match` `range_match`, `hash` `base` `data` (容器副本和 gh attach 在端点里单独处理)
+  - 版本: 脱敏连接看到和发来的 `version` `range_version` `current_version` (read 整读与按行读, write, patch, rm, mv 及冲突错误) 都按**别名形式的内容**算 (`Hash(Out(文件))`, 按行的是映射后各行的 `RangeHash`); `if_match` / `range_match` 在文件锁内与当前文件映射后的哈希比较, 和写入, 写保护用的是同一次读取; 映射在写保护下是双射, 所以乐观并发照样精确; `new` `*` 不变; 没有规则的连接仍按明文算, 回复逐字节不变; 明文内容的哈希不会发给脱敏连接
+  - 别名与明文等长, 所以字节偏移和行号有无脱敏都一样
+  - tar: 路径名和文本文件内容映射; 含明文的二进制文件 (前 8000 字节有 NUL 或不是 UTF-8) 不打包, 下一次请求的通知里说明
+  - 容器副本: `ws/pull` 的 `data` 映射后 `hash` 按映射后的内容重算, 含明文的二进制不发并通知; `ws/push` 的文本 `data` 还原 (同样证明回程无损), `hash` 按明文重算, `base` 与本机文件映射后的哈希相等才换成本机明文哈希, 回复里的 `hash` 换回副本视角
+  - gh attach: 发到外部 (GitHub) 的东西保持别名形式: 正文, 文件名, 仓库等文字都不还原, 只有 `files[].path` 和 `profile` (本机路径) 还原; 文字里有明文本身就拒绝; 按路径读的工作区文件以别名形式上传, 含明文的二进制拒绝; 内联 `data` 原样, 含明文则拒绝
+  - 远程管理 `/v1/admin/*` 与推送 (`push`) 的回复用全局规则只做 明文 → 别名 (规则校验不过时也照样遮); `sync/` 例外, 那是机主两台 hxoad 之间的真实内容
+- **写保护** (write, patch, rm, ws/push; 在文件锁内, 落盘前):
+  - 现有文件里已经有别名原文: 拒绝, 分不清哪处该还原
+  - 写后内容里出现别名原文: 拒绝
+  - 任一明文在新内容里的次数少于现有文件: 拒绝; 含明文的文件不能 rm; mv 本来就不覆盖已有文件
+  - 拒绝时 403 `denied`, 文件逐字节不变, 操作记录里记一条失败; 要改这一处请机主在本机编辑, 或在面板删掉这条规则
+  - 放行且改动了含明文的文件时, 先把原文件存到 `<数据目录>/mask-backup/<工作区 id>/<UTC 时间>-<路径, / 换成 __>`, 每个工作区留最新 50 份; 备份失败就拒绝写
+- **面板 API** (只在本机面板, 远程管理和 agent 都碰不到; 回复里明文只显示为首尾字符加字节数, 不足 8 个字符只显示字节数):
+  `GET /api/mask` → `{rules: [{n, secret, alias, bytes}], error}`;
+  `PUT /api/mask` `{rules: [{secret, alias}]}` 整组替换, `[]` 关闭;
+  `POST /api/mask/rules` `{secret, alias}` 追加一条; `DELETE /api/mask/rules/{n}` 删第 n 条;
+  `POST /api/mask/check` `{rules, append}` 只校验不保存 → `{valid, error, rules}`; 都对全局规则生效, 别名按所有工作区检查
+- **限制**:
+  - 只认明文原样; base64, URL 编码, 大小写变体, 拆开的明文都不认
+  - exec 的命令和 stdin 先还原再在本机执行, 能读写真实文件; 破坏性的命令 (`rm`, `sed -i`, `git checkout`) 仍能删掉明文, hxoad 不拦; 输出照常脱敏
+  - 命令里还原出的明文会进入本机的操作记录和观测日志 (只在本机; 经远程管理读取时再脱敏)
+  - AI 发往外部的东西 (gh attach) 保持别名形式; 但 exec 的命令仍会还原, 因为它在本机执行: AI 用别名写的 `git commit -m` 或 `gh issue create` 会带着真实明文离开本机, 这是已知限制
+  - 命令输出里的内容哈希 (`git` 的提交和 blob 哈希, `sha256sum` 等) 按明文算, hxoad 不改; 很短或很好猜的明文可以拿它离线穷举, 只给高熵的密钥配规则
+  - 规则很短时, 协议里的普通文字 (分支名, 计划文字) 碰巧含别名也会被还原

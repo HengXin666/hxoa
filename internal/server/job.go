@@ -30,6 +30,9 @@ const (
 // syncWait: a foreground exec answers within this long (var for tests).
 var syncWait = 60 * time.Second
 
+// cutMark stands where capBuf dropped the middle of a stream
+const cutMark = "\n…[输出过长, 中间已省略]…\n"
+
 // capBuf keeps the head and tail of a long stream: the error that ends a
 // build is usually at the bottom, the command echo at the top.
 type capBuf struct {
@@ -62,7 +65,7 @@ func (c *capBuf) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.truncated {
-		return c.head.String() + "\n…[输出过长, 中间已省略]…\n" + string(c.tail)
+		return c.head.String() + cutMark + string(c.tail)
 	}
 	return c.head.String() + string(c.tail)
 }

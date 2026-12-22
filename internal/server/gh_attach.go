@@ -28,7 +28,7 @@ func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	if err := decodeJSON(r, &req); err != nil {
 		return "", err
 	}
-	files, err := attachFiles(c.root, c.scope, req.Files)
+	files, err := attachFiles(c.root, c.scope, req.Files, c.mask)
 	if err != nil {
 		return req.Repo, err
 	}
@@ -63,14 +63,21 @@ func decodeJSON(r *http.Request, v any) error {
 	return nil
 }
 
-// attachFiles loads workspace paths and keeps inline data as sent.
-func attachFiles(root string, scope []string, in []proto.AttachFile) ([]ghattach.File, error) {
+// attachFiles loads workspace paths and keeps inline data as sent; with a mask
+// a workspace file goes up in its alias form, a binary holding a secret is refused,
+// and so is inline data holding one. The comment body is posted as the AI wrote
+// it, in alias form (maskAttachBody does not reverse-map it)
+func attachFiles(root string, scope []string, in []proto.AttachFile, m *maskSet) ([]ghattach.File, error) {
 	if len(in) == 0 {
 		return nil, errf(proto.CodeBadRequest, "没有要上传的文件")
 	}
 	var out []ghattach.File
 	for _, f := range in {
 		data := f.Data
+		if f.Path == "" && m.secretIn(data) >= 0 {
+			// inline bytes came from the AI, which never saw a secret: one in them is refused
+			return nil, maskDenied(m.secretIn(data), "内联 data 里有明文, 不能上传")
+		}
 		if f.Path != "" {
 			abs, err := resolve(root, f.Path, false)
 			if err != nil {
@@ -82,10 +89,16 @@ func attachFiles(root string, scope []string, in []proto.AttachFile) ([]ghattach
 			if data, err = os.ReadFile(abs); err != nil {
 				return nil, errf(proto.CodeNotFound, "读不到 "+f.Path)
 			}
+			if m != nil {
+				var ok bool
+				if data, ok = m.outData(data); !ok {
+					return nil, maskDenied(m.secretIn(data), "这个二进制文件含明文, 不能上传")
+				}
+			}
 		}
 		name := f.Name
 		if name == "" {
-			name = path.Base(strings.ReplaceAll(f.Path, "\\", "/"))
+			name = path.Base(strings.ReplaceAll(m.OutS(f.Path), "\\", "/"))
 		}
 		if name == "" || name == "." || name == "/" || len(data) == 0 {
 			return nil, errf(proto.CodeBadRequest, "文件缺名字或是空的: "+f.Path)

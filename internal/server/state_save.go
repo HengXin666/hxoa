@@ -39,6 +39,9 @@ func (s *Store) saveLocked() error {
 	if len(s.tasks) > 0 {
 		f.PstackTasks = s.tasks
 	}
+	if len(s.mask) > 0 {
+		f.Mask = s.mask
+	}
 	for _, w := range s.ws {
 		f.Workspaces = append(f.Workspaces, w)
 	}
