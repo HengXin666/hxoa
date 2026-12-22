@@ -109,6 +109,13 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Kind          string      `json:"kind"`        // user | temp (the workspace itself)
 			TempTokens    int         `json:"temp_tokens"` // how many of Tokens are temp
 		}
+		// a paired auto token is temp only when the token it pairs is
+		pairTemp := map[string]bool{}
+		for _, t := range ts {
+			if t.Home != "" && t.Temp {
+				pairTemp[t.Home] = true
+			}
+		}
 		out := []wsView{}
 		for _, w := range ws {
 			v := wsView{Workspace: w, PstackDefault: s.pstackDefault(&w), Git: isGitRepo(w.Path), Tokens: []tokView{}, Kind: "user"}
@@ -122,8 +129,11 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 				if t.Workspace != w.ID {
 					continue
 				}
-				tv := tokView{Token: t, Online: s.Store.Online(&t), PstackLevel: s.pstackLevel(&w, &t), Kind: "user", RecycleAt: s.Store.recycleAt(&t)}
-				if t.IsTemp() {
+				tv := tokView{Token: t, Online: s.Store.Online(&t), PstackLevel: s.pstackLevel(&w, &t), Kind: "user"}
+				if !t.Auto {
+					tv.RecycleAt = s.Store.recycleAt(&t)
+				}
+				if t.Temp || (t.Auto && pairTemp[t.ID]) {
 					tv.Kind = "temp"
 					v.TempTokens++
 				}
