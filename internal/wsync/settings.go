@@ -20,6 +20,9 @@ type Settings struct {
 	MaxBytes int64    `json:"max_bytes,omitempty"`
 	Exclude  []string `json:"exclude,omitempty"` // nil is DefaultExclude
 	On       []string `json:"on,omitempty"`
+	// MirrorRoot is where a hub creates workspaces from placeholders; empty
+	// is the directory most existing workspaces sit in
+	MirrorRoot string `json:"mirror_root,omitempty"`
 }
 
 // DefaultExclude are build output directory names skipped among untracked
@@ -88,6 +91,12 @@ type Report struct {
 	MaxBytes   int64      `json:"max_bytes"`
 	Exclude    []string   `json:"exclude"`
 	Workspaces []WSReport `json:"workspaces"`
+	// Want: on a client, the workspaces synced because the hub uses them
+	Want []string `json:"want,omitempty"`
+	// OfferError: on a client, why the last report to the hub failed
+	OfferError string `json:"offer_error,omitempty"`
+	// Placeholders: on a hub, workspaces clients have and this one lacks
+	Placeholders []Placeholder `json:"placeholders,omitempty"`
 }
 
 type WSReport struct {

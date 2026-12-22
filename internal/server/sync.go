@@ -31,6 +31,12 @@ type syncMgr struct {
 	set  wsync.Settings
 	mod  time.Time
 	reps map[string]*syncRep // by workspace name
+	// placeholders (mirror_offer.go): a hub's book of client offers, a
+	// client's Want from its hub and why its last report failed
+	offers   map[string]nodeOffers
+	want     []string
+	offerErr string
+	fetch    mirrorRuns
 }
 
 type syncRep struct {
@@ -56,6 +62,7 @@ func (s *Server) startSync() {
 				time.Sleep(time.Second)
 			}
 		}()
+		go m.offerLoop(s.Store)
 	})
 }
 
@@ -78,7 +85,8 @@ func (m *syncMgr) reconcile(store *Store) {
 		}
 	}
 	want := map[string]bool{}
-	for _, name := range m.set.On {
+	names := m.wantedLocked(store)
+	for _, name := range names {
 		want[name] = true
 		root, err := workspaceByName(store, name)
 		key := m.keyFor(root)
@@ -102,8 +110,8 @@ func (m *syncMgr) reconcile(store *Store) {
 			delete(m.reps, name)
 		}
 	}
-	if len(m.set.On) > 0 {
-		wsync.WriteReport(m.data, m.reportLocked())
+	if len(names) > 0 || m.set.Peer != "" || len(m.offers) > 0 {
+		wsync.WriteReport(m.data, m.reportLocked(store))
 	}
 }
 
@@ -196,9 +204,10 @@ func workspaceByName(store *Store, name string) (string, error) {
 	return "", errors.New("有多个叫 " + name + " 的工作区, 改名后再同步")
 }
 
-func (m *syncMgr) reportLocked() wsync.Report {
+func (m *syncMgr) reportLocked(store *Store) wsync.Report {
 	rep := wsync.Report{At: time.Now(), Node: m.set.Node, Role: "hub", Peer: m.set.Peer,
-		Interval: m.set.Every().String(), MaxBytes: m.set.MaxBytes, Exclude: m.set.Excludes()}
+		Interval: m.set.Every().String(), MaxBytes: m.set.MaxBytes, Exclude: m.set.Excludes(),
+		Want: m.want, OfferError: m.offerErr, Placeholders: m.placeholdersLocked(store)}
 	if rep.MaxBytes <= 0 {
 		rep.MaxBytes = wsync.DefaultMaxBytes
 	}
@@ -240,7 +249,7 @@ func (m *syncMgr) hubReplica(name string) (*wsync.Replica, error) {
 func (s *Server) syncRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sync", func(w http.ResponseWriter, r *http.Request) {
 		s.wsync.mu.Lock()
-		rep := s.wsync.reportLocked()
+		rep := s.wsync.reportLocked(s.Store)
 		s.wsync.mu.Unlock()
 		writeJSON(w, 200, map[string]any{"ok": true, "sync": rep})
 	})

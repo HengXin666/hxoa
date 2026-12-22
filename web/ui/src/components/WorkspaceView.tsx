@@ -32,6 +32,7 @@ import OpsTable from "@/components/OpsCard";
 import HomeLibConnections from "@/components/HomeLibConnections";
 import { PstackBadge, PstackSelect } from "@/components/PstackLevel";
 import { SettingRow, WorkspacePathRow } from "@/components/SettingRow";
+import { MappingRows, MirrorBadge } from "@/components/Placeholders";
 
 export default function WorkspaceView({
   ws,
@@ -70,6 +71,7 @@ export default function WorkspaceView({
             </Badge>
           )}
           {ws.workers && <Badge variant="secondary">并行编辑</Badge>}
+          <MirrorBadge m={ws.mirror} />
           {ws.home_lib && (
             <Badge variant="secondary">
               <BookOpen />
@@ -370,6 +372,7 @@ function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run
         >
           <Switch checked={!ws.no_copy_hint} onCheckedChange={(v) => setFlag({ copy_hint: v })} />
         </SettingRow>
+        <MappingRows ws={ws} run={run} />
         <SettingRow
           title="并行编辑 (workers)"
           desc={

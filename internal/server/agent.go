@@ -113,6 +113,8 @@ func statusFor(code string) int {
 		return http.StatusUnauthorized
 	case proto.CodeTooLarge:
 		return http.StatusRequestEntityTooLarge
+	case proto.CodeBusy:
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusBadRequest
 }
@@ -155,6 +157,16 @@ func (s *Server) AgentHandler() http.Handler {
 			if tok == nil {
 				writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
 				return
+			}
+			if ws.Mirror != nil && ws.Mirror.State != MirrorReady {
+				if !s.mirrorReady(ws.ID, mirrorWait) {
+					writeErr(w, &apiErr{code: proto.CodeBusy, msg: mirrorBusy(s.Store.Workspace(ws.ID))})
+					return
+				}
+				if tok, ws = s.Store.Auth(secret, clientIP(r)); tok == nil {
+					writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
+					return
+				}
 			}
 			who, whoWS := tok, ws // the login, even when -H switches to its home token
 			defer func() {

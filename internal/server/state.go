@@ -47,6 +47,12 @@ type Workspace struct {
 	// (recycle.go). Only these are ever unregistered by recycling; a
 	// workspace the user added in the panel never is. Files are never touched.
 	Temp bool `json:"temp,omitempty"`
+	// NoMap keeps this workspace off the hub: never offered as a placeholder,
+	// never synced because the hub asks (docs/SYNC.md 占位与懒同步)
+	NoMap bool `json:"no_map,omitempty"`
+	// Mirror marks a workspace made from a client's placeholder; its files
+	// arrive the first time it is used (mirror.go)
+	Mirror *Mirror `json:"mirror,omitempty"`
 }
 
 // Token is one connection identity. Deleting it cuts that agent off at once and
@@ -279,6 +285,7 @@ type WorkspacePatch struct {
 	HomeLib  *bool   // register as / turn back from a home library
 	Pstack   *PstackLevel
 	Path     *string // new root, an existing directory
+	Map      *bool   // offered to the hub; false sets NoMap
 }
 
 func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, home *string) (*Workspace, error) {
@@ -354,6 +361,9 @@ func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) 
 	}
 	if p.CopyHint != nil {
 		w.NoCopyHint = !*p.CopyHint
+	}
+	if p.Map != nil {
+		w.NoMap = !*p.Map
 	}
 	w.HomeLib = lib
 	if p.Pstack != nil {

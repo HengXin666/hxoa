@@ -31,6 +31,7 @@ import PromptsView, { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prom
 import ActivityView from "@/components/activity/ActivityView";
 import { AlertToggle, ReachBanner, useAlertPref, useReachAlert } from "@/components/ReachAlert";
 import { HomeSyncBanner } from "@/components/HomeSyncBanner";
+import { PlaceholderList } from "@/components/Placeholders";
 import { useRoute, type View } from "@/lib/routes";
 
 export type Run = (fn: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -215,6 +216,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
                 登记一个 home 库, 项目工作区就能在「设置」里关联它
               </button>
             )}
+            <PlaceholderList list={state?.placeholders} run={run} />
           </nav>
         </aside>
 
