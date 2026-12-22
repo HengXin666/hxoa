@@ -1,6 +1,6 @@
 // 脱敏: the global mask rules (plaintext secret -> equal-length alias) for every workspace and the home library.
 import * as React from "react";
-import { CheckCircle2, ChevronDown, Eye, EyeOff, Loader2, Plus, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, Eye, EyeOff, Info, Loader2, Plus, ShieldCheck, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -107,7 +107,9 @@ export default function MaskView({ run }: { run: Run }) {
 
 const utf8Len = (s: string) => new TextEncoder().encode(s).length;
 
-type Check = { valid: boolean; error?: string; alias?: string } | null;
+export type MaskFound = { rule: number; workspace: string; path: string; line: number };
+
+type Check = { valid: boolean; error?: string; alias?: string; found?: MaskFound[]; partial?: boolean } | null;
 
 function AddMaskForm({ run, onSaved }: { run: Run; onSaved: (r: MaskRuleView[]) => void }) {
   const [secret, setSecret] = React.useState("");
@@ -127,8 +129,18 @@ function AddMaskForm({ run, onSaved }: { run: Run; onSaved: (r: MaskRuleView[]) 
   async function runCheck() {
     setChecking(true);
     try {
-      const r = await api<{ valid: boolean; error?: string; rules?: MaskRuleView[] }>("POST", "api/mask/check", { rules: [rule], append: true });
-      setCheck({ valid: r.valid, error: r.error, alias: r.rules?.[r.rules.length - 1]?.alias });
+      const r = await api<{ valid: boolean; error?: string; rules?: MaskRuleView[]; found?: MaskFound[]; found_partial?: boolean }>("POST", "api/mask/check", {
+        rules: [rule],
+        append: true,
+      });
+      const n = r.rules?.length ?? 0;
+      setCheck({
+        valid: r.valid,
+        error: r.error,
+        alias: r.rules?.[n - 1]?.alias,
+        found: (r.found ?? []).filter((f) => f.rule === n),
+        partial: r.found_partial,
+      });
     } catch (e) {
       setCheck({ valid: false, error: (e as Error).message });
     } finally {
@@ -199,6 +211,7 @@ function AddMaskForm({ run, onSaved }: { run: Run; onSaved: (r: MaskRuleView[]) 
           </span>
         </div>
       )}
+      {check?.valid && alias && (check.found?.length ?? 0) > 0 && <FoundBox found={check.found!} partial={!!check.partial} />}
       <div className="flex items-center gap-2">
         <Button variant="outline" onClick={runCheck} disabled={!secret || checking}>
           {checking ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
@@ -209,6 +222,26 @@ function AddMaskForm({ run, onSaved }: { run: Run; onSaved: (r: MaskRuleView[]) 
           保存
         </Button>
         {!check && secret && <span className="text-muted-foreground text-xs">先校验再保存</span>}
+      </div>
+    </div>
+  );
+}
+
+function FoundBox({ found, partial }: { found: MaskFound[]; partial: boolean }) {
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
+      <Info className="size-4 shrink-0" />
+      <div className="grid gap-1">
+        <span>假名已在这些位置出现; 已有的会原样保留, AI 新写的按字面保留, 不会变成机密。</span>
+        <ul className="grid gap-0.5 font-mono text-xs">
+          {found.map((f, i) => (
+            <li key={i} className="break-all">
+              {f.workspace}: {f.path}
+              {f.line > 0 ? `:${f.line}` : " (路径名)"}
+            </li>
+          ))}
+        </ul>
+        {partial && <span className="text-xs">只扫了一部分工作区, 可能还有别处。</span>}
       </div>
     </div>
   );
@@ -225,9 +258,9 @@ function MaskNotes() {
       {open && (
         <ul className="text-muted-foreground grid list-disc gap-1.5 px-10 pb-5 text-sm leading-relaxed">
           <li>只认原样明文 (忽略大小写的规则另认 ASCII 大小写变体); base64, URL 编码, 拆开的明文都不认。</li>
-          <li>exec 的命令先把假名还原成真值再在本机执行, 能读写真实文件; 输出照常脱敏。AI 用假名写的 git commit -m 或 gh issue create 会带着真值离开本机。</li>
+          <li>exec 的命令先把假名还原成真值再在本机执行, 能读写真实文件; 输出照常脱敏。AI 用假名写的 git commit -m 或 gh issue create 会带着真值离开本机。假名在工作区里本来就有时, 命令和搜索里的假名按字面使用, 不还原。</li>
           <li>git 的提交和 blob 哈希, sha256sum 等输出的哈希按明文算, 不改写; 只给高熵的密钥配规则。</li>
-          <li>假名不能出现在任何工作区的路径名或文本文件里, 也不能和别的规则互相包含或首尾重叠。</li>
+          <li>假名可以是工作区里本来就有的词: AI 改文件时, 没改动的地方 (机密和原有的假名) 按位置原样写回, AI 新写的假名按字面落盘, 不会变成机密。假名不能和别的规则互相包含或首尾重叠。</li>
           <li>规则很短时, 普通文字碰巧含假名也会被还原。</li>
         </ul>
       )}

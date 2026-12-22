@@ -151,7 +151,7 @@ func TestMaskWriteSide(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(ws.Path, rel))
 		return string(b)
 	}
-	if code, body, _ := maskCall(t, s, tok, "/v1/write", `{"path":"new.txt","content":"t=`+maskA1+`\n","if_match":"new"}`); code != 200 || disk("new.txt") != "t="+maskS1+"\n" {
+	if code, body, _ := maskCall(t, s, tok, "/v1/write", `{"path":"new.txt","content":"t=`+maskA1+`\n","if_match":"new"}`); code != 200 || disk("new.txt") != "t="+maskA1+"\n" {
 		t.Fatalf("write: %d %s %q", code, body, disk("new.txt"))
 	}
 	v := proto.Hash(m.Out([]byte(maskConfig)))

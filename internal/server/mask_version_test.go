@@ -251,9 +251,10 @@ func TestMaskMigratesToGlobal(t *testing.T) {
 func TestMaskGHAttachStaysAliased(t *testing.T) {
 	s, ws, _ := maskWS(t)
 	m, _ := s.Store.MaskSet()
+	c := &reqCtx{mask: m, root: ws.Path, tok: &Token{ID: "t"}}
 	body := `{"repo":"o/r","body":"key is ` + maskA1 + ` {{a.png}}","files":[{"name":"` + maskA1 + `.png","path":"keys/` + maskA1 + `.txt"},{"name":"b.png","data":"aGVsbG8="}]}`
 	r := httptest.NewRequest("POST", "/v1/gh/attach", strings.NewReader(body))
-	if err := maskRequest(m, r, "gh-attach"); err != nil {
+	if err := maskRequest(c, r, "gh-attach"); err != nil {
 		t.Fatal(err)
 	}
 	var req proto.GHAttachReq
@@ -272,7 +273,7 @@ func TestMaskGHAttachStaysAliased(t *testing.T) {
 	}
 	// the AI sending a real secret in the body is refused
 	r = httptest.NewRequest("POST", "/v1/gh/attach", strings.NewReader(`{"repo":"o/r","body":"`+maskS1+`","files":[{"name":"b.png","data":"aGVsbG8="}]}`))
-	if err := maskRequest(m, r, "gh-attach"); err == nil || strings.Contains(err.Error(), maskS1) {
+	if err := maskRequest(c, r, "gh-attach"); err == nil || strings.Contains(err.Error(), maskS1) {
 		t.Fatalf("secret in body: %v", err)
 	}
 	// inline data holding a secret is refused

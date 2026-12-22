@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -75,20 +74,94 @@ func encodeAny(v any) []byte {
 	return b.Bytes()
 }
 
-// maskRequest turns aliases in the body and query back into secrets, refusing
-// any string whose round trip is not exact; op gh-attach is mapped by maskAttachBody
-func maskRequest(m *maskSet, r *http.Request, op ...string) error {
+// maskRaw are the fields of an op carrying new file content in alias form;
+// they reach the endpoint as sent and are restored against the file there
+var maskRaw = map[string]map[string]bool{
+	"write": {"content": true},
+	"patch": {"lines": true, "old": true, "new": true},
+}
+
+// maskPathKeys are fields naming a file or directory on this machine; they
+// are resolved against the disk (maskSet.inPath)
+var maskPathKeys = map[string]bool{"path": true, "from": true, "to": true, "dir": true}
+
+// inbound is how one request maps what the AI sent: paths against the disk,
+// free text by freeText, file content left for its endpoint
+type inbound struct {
+	m    *maskSet
+	root string
+	raw  map[string]bool
+	note func(int)
+}
+
+func (in *inbound) text(s string) (string, error) { return in.m.freeText(s, in.note) }
+func (in *inbound) path(s string) (string, error) { return in.m.inPath(in.root, s) }
+
+// walk maps v; key is the field v sits under ("" at the top)
+func (in *inbound) walk(v any, key string) (any, error) {
+	switch x := v.(type) {
+	case string:
+		switch {
+		case in.raw[key]:
+			return x, nil
+		case maskPathKeys[key]:
+			return in.path(x)
+		}
+		return in.text(x)
+	case []any:
+		for i := range x {
+			y, err := in.walk(x[i], key)
+			if err != nil {
+				return nil, err
+			}
+			x[i] = y
+		}
+		return x, nil
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if !maskSkip[k] {
+				var err error
+				if val, err = in.walk(val, k); err != nil {
+					return nil, err
+				}
+			}
+			nk, err := in.text(k)
+			if err != nil {
+				return nil, err
+			}
+			out[nk] = val
+		}
+		return out, nil
+	}
+	return v, nil
+}
+
+// maskRequest maps the query and body of a masked request: path fields are
+// resolved against the disk, new file content (write, patch) is left in alias
+// form for its endpoint to restore, everything else is free text. Any string
+// whose mapping is not exact is refused; op gh-attach is mapped by maskAttachBody
+func maskRequest(c *reqCtx, r *http.Request, op string) error {
+	m := c.mask
+	in := &inbound{m: m, root: c.root, raw: maskRaw[op], note: func(k int) {
+		if _, seen := m.nat.noted.LoadOrStore(c.tok.ID+"\x00"+itoa(k), true); !seen && c.mw != nil {
+			c.mw.note(naturalNote(k))
+		}
+	}}
+	if m.nat == nil {
+		in.note = nil
+	}
 	q := r.URL.Query()
 	for k, vals := range q {
 		if maskQuerySkip[k] {
 			continue
 		}
 		for i, v := range vals {
-			x, err := m.inbound(v)
+			x, err := in.walk(v, k)
 			if err != nil {
 				return err
 			}
-			vals[i] = x
+			vals[i] = x.(string)
 		}
 	}
 	r.URL.RawQuery = q.Encode()
@@ -99,12 +172,12 @@ func maskRequest(m *maskSet, r *http.Request, op ...string) error {
 	if err != nil {
 		return errf(proto.CodeTooLarge, "请求体读取失败: "+err.Error())
 	}
-	if len(op) > 0 && op[0] == "gh-attach" {
-		if raw, err = m.maskAttachBody(raw); err != nil {
+	if op == "gh-attach" {
+		if raw, err = m.maskAttachBody(raw, in); err != nil {
 			return err
 		}
 	} else if v, derr := decodeAny(raw); derr == nil {
-		v, err = walkJSON(v, m.inbound)
+		v, err = in.walk(v, "")
 		if err != nil {
 			return err
 		}
@@ -122,7 +195,7 @@ func maskRequest(m *maskSet, r *http.Request, op ...string) error {
 // published; only files[].path and profile, which name files on this machine, are
 // reverse-mapped. A string holding a real secret is refused; inline data is
 // checked in attachFiles
-func (m *maskSet) maskAttachBody(raw []byte) ([]byte, error) {
+func (m *maskSet) maskAttachBody(raw []byte, in *inbound) ([]byte, error) {
 	v, err := decodeAny(raw)
 	if err != nil {
 		return nil, errf(proto.CodeBadRequest, "请求体不是合法 JSON: "+err.Error())
@@ -142,7 +215,7 @@ func (m *maskSet) maskAttachBody(raw []byte) ([]byte, error) {
 		var err error
 		switch k {
 		case "profile":
-			val, err = walkJSON(val, m.inbound)
+			val, err = walkJSON(val, in.text)
 		case "files":
 			list, _ := val.([]any)
 			for i, f := range list {
@@ -155,7 +228,7 @@ func (m *maskSet) maskAttachBody(raw []byte) ([]byte, error) {
 					switch fk {
 					case "data": // base64 bytes, checked decoded in attachFiles
 					case "path":
-						fv, err = walkJSON(fv, m.inbound)
+						fv, err = walkJSON(fv, in.path)
 					default:
 						fv, err = walkJSON(fv, keep)
 					}
@@ -186,18 +259,13 @@ func (m *maskSet) maskAttachBody(raw []byte) ([]byte, error) {
 	return encodeAny(out), nil
 }
 
-// outString maps one string bound for the AI; stray collects rules whose alias
-// the AI could not tell from plain text: already there, or overlapping a copy
-func (m *maskSet) outString(s string, stray map[int]bool) string {
-	if k := m.aliasIn([]byte(s)); k >= 0 {
-		stray[k] = true
-	}
+// outString maps one string bound for the AI. An alias already in the text
+// stays as it is: it coexists with the secret's alias, and a write back
+// restores both by position (see restore)
+func (m *maskSet) outString(s string, _ map[int]bool) string {
 	s = m.OutS(s)
 	if strings.Contains(s, cutMark) {
 		s = m.maskCuts(s)
-	}
-	if k := m.in.overlapping([]byte(s)); k >= 0 {
-		stray[k] = true
 	}
 	return s
 }
@@ -229,13 +297,7 @@ func (m *maskSet) maskCuts(s string) string {
 	return strings.Join(parts, cutMark)
 }
 
-func strayNote(stray map[int]bool) []string {
-	var out []string
-	for k := range stray {
-		out = append(out, fmt.Sprintf("返回内容里脱敏规则 #%d 的别名有歧义 (本机文本里本来就有别名原文, 或与别名相邻的字符拼出了别名), 这段原样写回会被拒绝; 让机主换别名", k+1))
-	}
-	return out
-}
+func strayNote(map[int]bool) []string { return nil }
 
 // mapReplyJSON maps a JSON reply; ok is false when it does not decode
 func (m *maskSet) mapReplyJSON(raw []byte, stray map[int]bool) ([]byte, bool) {

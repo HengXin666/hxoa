@@ -43,12 +43,12 @@ func TestMaskRulesRejected(t *testing.T) {
 		{"substring", []MaskRule{{Secret: "secret1", Alias: "ALIAS01"}, {Secret: "cret", Alias: "QQQQ"}}, "包含"},
 		{"alias holds a secret", []MaskRule{{Secret: "secret1", Alias: "xxcretx"}, {Secret: "cret", Alias: "QQQQ"}}, "包含"},
 		{"overlap", []MaskRule{{Secret: "abcdef1", Alias: "ALIAS01"}, {Secret: "ef1zzzz", Alias: "ALIAS02"}}, "重叠"},
-		{"alias in a file", []MaskRule{{Secret: "secret", Alias: "TAKEN1"}}, "已出现在某个工作区"},
+		{"alias in a file is allowed", []MaskRule{{Secret: "secret", Alias: "TAKEN1"}}, ""},
 		{"alias not in the workspace", []MaskRule{{Secret: "secret1", Alias: "NAMED7x"}}, ""},
-		{"alias in a dir name", []MaskRule{{Secret: "secret", Alias: "NAMED7"}}, "已出现在某个工作区"},
+		{"alias in a dir name is allowed", []MaskRule{{Secret: "secret", Alias: "NAMED7"}}, ""},
 	}
 	for _, c := range cases {
-		_, err := PrepareMask([]string{root}, c.rules)
+		_, err := PrepareMask(pathRoots(root), c.rules)
 		if c.want == "" {
 			if err != nil {
 				t.Errorf("%s: %v", c.name, err)
@@ -63,7 +63,7 @@ func TestMaskRulesRejected(t *testing.T) {
 		}
 	}
 	// node_modules is skipped like ls and grep skip it
-	if _, err := PrepareMask([]string{root}, []MaskRule{{Secret: "secret", Alias: "SKIPD1"}}); err != nil {
+	if _, err := PrepareMask(pathRoots(root), []MaskRule{{Secret: "secret", Alias: "SKIPD1"}}); err != nil {
 		t.Fatalf("skipped dir counted: %v", err)
 	}
 }
@@ -85,11 +85,11 @@ func TestMaskSelfOverlapAlias(t *testing.T) {
 
 func TestMaskAutoAlias(t *testing.T) {
 	root := t.TempDir()
-	rules, err := PrepareMask([]string{root}, []MaskRule{{Secret: "sk-live-abcdef"}, {Secret: "密码是一二三"}})
+	rules, err := PrepareMask(pathRoots(root), []MaskRule{{Secret: "sk-live-abcdef"}, {Secret: "密码是一二三"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range rules {
+	for _, r := range rules.Rules {
 		if len(r.Alias) != len(r.Secret) || r.Alias == r.Secret {
 			t.Fatalf("alias %q for %d bytes", r.Alias, len(r.Secret))
 		}
@@ -99,19 +99,15 @@ func TestMaskAutoAlias(t *testing.T) {
 			}
 		}
 	}
-	// a drawn alias found in the workspace is drawn again
-	seen := 0
-	got, err := fillAliases([]MaskRule{{Secret: "secret-x"}}, func(c []needle) map[string]bool {
-		seen++
-		return map[string]bool{c[0].text: seen < 3}
-	})
-	if err != nil || seen != 3 || len(got[0].Alias) != 8 {
-		t.Fatalf("redraw: %v %d %+v", err, seen, got)
+	// spare candidates are drawn, each valid against the other rules
+	got, cands, err := drawAliases([]MaskRule{{Secret: "secret-x"}, {Secret: "other-1", Alias: "OTHER-9"}})
+	if err != nil || len(cands[0]) < 2 || got[0].Alias != cands[0][0] || got[1].Alias != "OTHER-9" {
+		t.Fatalf("draw: %v %+v %v", err, got, cands)
 	}
 	// a hand-picked alias is kept as given
-	got, err = PrepareMask([]string{root}, []MaskRule{{Secret: "AAA", Alias: "GGG"}})
-	if err != nil || got[0].Alias != "GGG" {
-		t.Fatalf("hand alias: %v %+v", err, got)
+	prep, err := PrepareMask(pathRoots(root), []MaskRule{{Secret: "AAA", Alias: "GGG"}})
+	if err != nil || prep.Rules[0].Alias != "GGG" {
+		t.Fatalf("hand alias: %v %+v", err, prep)
 	}
 }
 
@@ -135,18 +131,31 @@ func TestMaskMapping(t *testing.T) {
 		t.Fatalf("reply: %s", got)
 	}
 	// a request carrying the hand-picked alias with a quote, escaped in JSON
-	r := httptest.NewRequest("POST", "/v1/write?path=G%22G-G-GG.txt", strings.NewReader(`{"content":"k=G\"G-G-GG","if_match":"new"}`))
-	if err := maskRequest(m, r); err != nil {
+	// (free text and an existing path map back; write content stays for its endpoint)
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, `pa"ss\wd.txt`), nil, 0o644)
+	c := &reqCtx{mask: m, root: root, tok: &Token{ID: "t"}}
+	r := httptest.NewRequest("POST", "/v1/exec?path=G%22G-G-GG.txt", strings.NewReader(`{"cmd":"k=G\"G-G-GG","if_match":"new"}`))
+	if err := maskRequest(c, r, "exec"); err != nil {
 		t.Fatal(err)
 	}
-	var body proto.WriteReq
+	var body proto.ExecReq
 	decodeJSON(r, &body)
-	if body.IfMatch != "new" || body.Content != `k=pa"ss\wd` || r.URL.Query().Get("path") != `pa"ss\wd.txt` {
+	if body.Cmd != `k=pa"ss\wd` || r.URL.Query().Get("path") != `pa"ss\wd.txt` {
 		t.Fatalf("request: %+v %q", body, r.URL.Query().Get("path"))
 	}
+	r = httptest.NewRequest("POST", "/v1/write", strings.NewReader(`{"path":"n.txt","content":"k=G\"G-G-GG"}`))
+	if err := maskRequest(c, r, "write"); err != nil {
+		t.Fatal(err)
+	}
+	var wb proto.WriteReq
+	decodeJSON(r, &wb)
+	if wb.Content != `k=G"G-G-GG` || wb.Path != "n.txt" {
+		t.Fatalf("write request: %+v", wb)
+	}
 	// the AI sending a secret itself would not survive the trip back
-	r = httptest.NewRequest("POST", "/v1/write", strings.NewReader(`{"content":"k=pa\"ss\\wd"}`))
-	if err := maskRequest(m, r); err == nil || strings.Contains(err.Error(), "pa\"ss") {
+	r = httptest.NewRequest("POST", "/v1/exec", strings.NewReader(`{"cmd":"k=pa\"ss\\wd"}`))
+	if err := maskRequest(c, r, "exec"); err == nil || strings.Contains(err.Error(), "pa\"ss") {
 		t.Fatalf("secret in a request: %v", err)
 	}
 }

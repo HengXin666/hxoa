@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/HengXin666/hxoa/internal/proto"
@@ -31,6 +32,7 @@ type maskSet struct {
 	rules []MaskRule
 	out   matcher // secrets
 	in    matcher // aliases
+	nat   *maskNatural
 }
 
 // caseMode is how one rule's patterns compare and replace: exact bytes, or
@@ -233,7 +235,9 @@ func compileMask(rules []MaskRule) (*maskSet, error) {
 	if err := checkRules(rules); err != nil {
 		return nil, err
 	}
-	return newMaskSet(append([]MaskRule(nil), rules...)), nil
+	m := newMaskSet(append([]MaskRule(nil), rules...))
+	m.nat = &maskNatural{flag: make([]atomic.Bool, len(rules)), touched: make([]atomic.Bool, len(rules))}
+	return m, nil
 }
 
 // checkRules refuses a set that cannot be mapped both ways without loss; errors
@@ -455,38 +459,47 @@ func (n needle) pattern() pattern {
 	return p
 }
 
-// fillAliases draws an alias for every rule that has none, redrawing until the set
-// is valid and found(candidates) reports none of them in the workspace (keyed by text)
-func fillAliases(rules []MaskRule, found func([]needle) map[string]bool) ([]MaskRule, error) {
+// aliasCands is how many aliases are drawn for each rule without one; the
+// workspace scan then prefers one that is not already there
+const aliasCands = 6
+
+// drawAliases gives every rule without an alias up to aliasCands candidates,
+// each valid against the rest of the set (other rules' secrets and aliases).
+// It never looks at the workspace: an alias may coexist with plain text there,
+// so the set it returns (the first candidates) is always usable as is
+func drawAliases(rules []MaskRule) ([]MaskRule, map[int][]string, error) {
 	out := append([]MaskRule(nil), rules...)
-	var todo []int
+	cands := map[int][]string{}
 	for i, r := range out {
 		if err := checkSecret(i+1, r.Secret); err != nil {
-			return nil, err
-		}
-		if r.Alias == "" {
-			todo = append(todo, i)
+			return nil, nil, err
 		}
 	}
-	for try := 0; len(todo) > 0; try++ {
-		if try == 50 {
-			return nil, errors.New("生成不出与工作区不冲突的别名, 请手动指定")
+	for i := range out {
+		if out[i].Alias != "" {
+			continue
 		}
-		var cands []needle
-		for _, i := range todo {
+		var got []string
+		for try := 0; try < 200 && len(got) < aliasCands; try++ {
 			out[i].Alias = randAliasFor(out[i])
-			cands = append(cands, out[i].aliasNeedle())
-		}
-		hit := found(cands)
-		var again []int
-		for _, i := range todo {
-			if hit[out[i].Alias] || ruleClash(out, i) {
-				again = append(again, i)
+			if ruleClash(out, i) || out[i].Alias == out[i].Secret {
+				continue
+			}
+			dup := false
+			for _, g := range got {
+				dup = dup || g == out[i].Alias
+			}
+			if !dup {
+				got = append(got, out[i].Alias)
 			}
 		}
-		todo = again
+		if len(got) == 0 {
+			return nil, nil, errors.New("规则 #" + itoa(i+1) + ": 生成不出与其它规则不冲突的别名, 请手动指定")
+		}
+		out[i].Alias = got[0]
+		cands[i] = got
 	}
-	return out, nil
+	return out, cands, nil
 }
 
 // ruleClash says rule i's alias makes the set invalid while the rest is fine
@@ -501,5 +514,9 @@ func ruleClash(rules []MaskRule, i int) bool {
 	if checkRules(keep) != nil {
 		return false // the clash is elsewhere; checkRules on the whole set reports it
 	}
-	return checkRules(append(keep, rules[i])) != nil
+	r := rules[i]
+	if r.ICase && foldASCII(r.Secret) == foldASCII(r.Alias) {
+		return true
+	}
+	return checkRules(append(keep, r)) != nil
 }

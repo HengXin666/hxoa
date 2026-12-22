@@ -90,15 +90,15 @@ func TestMaskICaseRejected(t *testing.T) {
 		{"exact secret holds folded alias", []MaskRule{{Secret: "xxWXYZxx", Alias: "QQQQQQQQ"}, ic("Acme", "wxyz")}, "包含"},
 		{"folded overlap with exact", []MaskRule{ic("abcdef", "uvwxyz"), {Secret: "DEFghi", Alias: "QQQQQQ"}}, "重叠"},
 		{"two icase overlap", []MaskRule{ic("abcdef", "uvwxyz"), ic("XYZqrs", "mnopkl")}, "重叠"},
-		{"alias in a file, other casing", []MaskRule{ic("Acme", "Zorb")}, "已出现在某个工作区"},
+		{"alias in a file, other casing, is allowed", []MaskRule{ic("Acme", "Zorb")}, ""},
 		{"letter against a digit", []MaskRule{ic("Secret", "Quux9a")}, "第 5 字节"},
-		{"alias in a dir name, folded", []MaskRule{ic("Abcd1", "Quux9")}, "已出现在某个工作区"},
+		{"alias in a dir name, folded, is allowed", []MaskRule{ic("Abcd1", "Quux9")}, ""},
 		// exact rules keep exact checks
 		{"exact alias other casing is fine", []MaskRule{{Secret: "Acme", Alias: "Zorb"}}, ""},
 		{"exact rules differing in case are fine", []MaskRule{{Secret: "Acme", Alias: "Wxyz"}, {Secret: "ACME", Alias: "Qqqq"}}, ""},
 	}
 	for _, c := range cases {
-		_, err := PrepareMask([]string{root}, c.rules)
+		_, err := PrepareMask(pathRoots(root), c.rules)
 		if c.want == "" {
 			if err != nil {
 				t.Errorf("%s: %v", c.name, err)
@@ -118,12 +118,12 @@ func TestMaskICaseRejected(t *testing.T) {
 func TestMaskICaseAutoAlias(t *testing.T) {
 	sec := "Ab-1é_z9"
 	for i := 0; i < 20; i++ {
-		rules, err := PrepareMask([]string{t.TempDir()}, []MaskRule{{Secret: sec, ICase: true}})
+		rules, err := PrepareMask(pathRoots(t.TempDir()), []MaskRule{{Secret: sec, ICase: true}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		a := rules[0].Alias
-		if len(a) != len(sec) || !rules[0].ICase {
+		a := rules.Rules[0].Alias
+		if len(a) != len(sec) || !rules.Rules[0].ICase {
 			t.Fatalf("alias %q", a)
 		}
 		for k := 0; k < len(sec); k++ {
@@ -178,8 +178,8 @@ func TestMaskICaseAgent(t *testing.T) {
 	if er.Stdout != view+"ZoRb\n" {
 		t.Fatalf("exec: %s", body)
 	}
-	// a write sending ZORB lands ACME
-	if code, body, _ := icaseCall(t, s, tok, "/v1/write", `{"path":"b.txt","content":"k=ZORB v=zOrb\n","if_match":"new"}`); code != 200 || disk("b.txt") != "k=ACME v=aCme\n" {
+	// a new file keeps the alias literally: secrets only exist where the owner put them
+	if code, body, _ := icaseCall(t, s, tok, "/v1/write", `{"path":"b.txt","content":"k=ZORB v=zOrb\n","if_match":"new"}`); code != 200 || disk("b.txt") != "k=ZORB v=zOrb\n" {
 		t.Fatalf("write: %d %s %q", code, body, disk("b.txt"))
 	}
 	patch := func(old, new string) (int, string) {
@@ -221,7 +221,7 @@ func TestMaskICaseCopyRoundTrip(t *testing.T) {
 	if r := pushed(t, body); code != 200 || len(r) != 1 || r[0].Status != wsync.Applied || r[0].Hash != sha(edited) {
 		t.Fatalf("push: %d %s", code, body)
 	}
-	want := icaseFile + "new ACME\n"
+	want := icaseFile + "new ZORB\n" // a line the AI added keeps its alias literally
 	if b, _ := os.ReadFile(filepath.Join(ws.Path, "a.txt")); string(b) != want {
 		t.Fatalf("disk after push: %q", b)
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -42,41 +43,64 @@ func conflict(cur string) error {
 	return &apiErr{code: proto.CodeConflict, msg: "文件在你读取之后被改过, 请重新读取再改", current: cur}
 }
 
+// restorer turns the content a connection sent into the bytes to write,
+// given the file as it is inside the lock (see maskSet.restore); nil keeps it
+type restorer func(old []byte, exists bool, n []byte) ([]byte, error)
+
 // atomicWrite writes via a temp file + rename and keeps the old mode. expect
 // is the version the caller checked ("" = file must not exist): it is checked
 // again right before the rename, which shrinks the window in which an editor
 // outside hxoad could slip a change in to a few microseconds.
 func atomicWrite(abs string, data []byte, expect string, g writeGuard, v contentView) error {
+	_, err := atomicWriteR(abs, data, expect, g, v, nil)
+	return err
+}
+
+// atomicWriteR is atomicWrite with the content passed through in first; it
+// returns the bytes written
+func atomicWriteR(abs string, data []byte, expect string, g writeGuard, v contentView, in restorer) ([]byte, error) {
 	mode := fs.FileMode(0o644)
 	if st, err := os.Stat(abs); err == nil {
 		mode = st.Mode().Perm()
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-		return err
+		return nil, err
+	}
+	cur, old, exists := currentVersion(abs, v)
+	if expect != "*" && ((expect == "" && exists) || (expect != "" && cur != expect)) {
+		return nil, conflict(cur)
+	}
+	if in != nil {
+		var err error
+		if data, err = in(old, exists, data); err != nil {
+			return nil, err
+		}
+	}
+	if g != nil {
+		if err := g(abs, old, exists, data, false); err != nil {
+			return nil, err
+		}
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(abs), ".hxoa-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
-		return err
+		return nil, err
 	}
 	tmp.Close()
 	os.Chmod(tmp.Name(), mode)
-	cur, old, exists := currentVersion(abs, v)
-	if expect != "*" && ((expect == "" && exists) || (expect != "" && cur != expect)) {
-		os.Remove(tmp.Name())
-		return conflict(cur)
-	}
-	if g != nil {
-		if err := g(abs, old, exists, data, false); err != nil {
+	// the file must still be what the version check, the restore and the guard saw
+	if expect != "*" || in != nil || g != nil {
+		cur2, old2, exists2 := currentVersion(abs, v)
+		if exists2 != exists || !bytes.Equal(old2, old) {
 			os.Remove(tmp.Name())
-			return err
+			return nil, conflict(cur2)
 		}
 	}
-	return os.Rename(tmp.Name(), abs)
+	return data, os.Rename(tmp.Name(), abs)
 }
 
 // currentVersion is the file's version in view v, with its real bytes
@@ -93,6 +117,11 @@ func doWrite(root string, req *proto.WriteReq) (*proto.WriteReply, error) {
 }
 
 func doWriteG(root string, req *proto.WriteReq, g writeGuard, v contentView) (*proto.WriteReply, error) {
+	return doWriteR(root, req, g, v, nil)
+}
+
+// doWriteR is a write whose content in maps against the file inside the lock
+func doWriteR(root string, req *proto.WriteReq, g writeGuard, v contentView, in restorer) (*proto.WriteReply, error) {
 	abs, err := resolve(root, req.Path, true)
 	if err != nil {
 		return nil, err
@@ -118,7 +147,8 @@ func doWriteG(root string, req *proto.WriteReq, g writeGuard, v contentView) (*p
 	if req.IfMatch == "*" {
 		expect = "*"
 	}
-	if err := atomicWrite(abs, data, expect, g, v); err != nil {
+	data, err = atomicWriteR(abs, data, expect, g, v, in)
+	if err != nil {
 		return nil, asAPI(err)
 	}
 	lines, _ := splitLines(data)
@@ -130,6 +160,14 @@ func doPatch(root string, req *proto.PatchReq) (*proto.WriteReply, error) {
 }
 
 func doPatchG(root string, req *proto.PatchReq, g writeGuard, v contentView) (*proto.WriteReply, error) {
+	return doPatchM(root, req, g, v, nil)
+}
+
+// doPatchM applies the edits of a masked connection (m set): they are located
+// in the alias view of the file and applied to the real bytes at the same
+// offsets, each edited region restored against what it replaces (restoreSeg),
+// and the result must map back to exactly the AI's edited view
+func doPatchM(root string, req *proto.PatchReq, g writeGuard, v contentView, m *maskSet) (*proto.WriteReply, error) {
 	if len(req.Edits) == 0 {
 		return nil, errf(proto.CodeBadRequest, "没有 edits")
 	}
@@ -175,8 +213,15 @@ func doPatchG(root string, req *proto.PatchReq, g writeGuard, v contentView) (*p
 	if len(lineEdits) > 0 && len(strEdits) > 0 {
 		return nil, errf(proto.CodeBadRequest, "一次 patch 里不要混用 lines 和 replace")
 	}
-	var out []byte
+	a := b // what the edits are located in: the alias view when masked
+	seg := func(r, a, n []byte) []byte { return n }
+	if m != nil {
+		a = m.Out(b)
+		seg = m.restoreSeg
+	}
+	var out, view []byte
 	if len(lineEdits) > 0 {
+		al, _ := splitLines(a)
 		sort.Slice(lineEdits, func(i, j int) bool { return lineEdits[i].Start > lineEdits[j].Start })
 		prevStart := len(lines) + 1
 		for _, e := range lineEdits {
@@ -187,34 +232,57 @@ func doPatchG(root string, req *proto.PatchReq, g writeGuard, v contentView) (*p
 				return nil, errf(proto.CodeBadRequest, "lines 编辑范围重叠")
 			}
 			prevStart = e.Start
-			nlines := append([]string{}, lines[:e.Start-1]...)
-			nlines = append(nlines, e.Lines...)
-			lines = append(nlines, lines[e.End:]...)
+			nr := e.Lines
+			if m != nil && len(e.Lines) > 0 {
+				got := seg(joinLines(lines[e.Start-1:e.End], true), joinLines(al[e.Start-1:e.End], true), joinLines(e.Lines, true))
+				nr = strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
+			}
+			lines = append(append(append([]string{}, lines[:e.Start-1]...), nr...), lines[e.End:]...)
+			al = append(append(append([]string{}, al[:e.Start-1]...), e.Lines...), al[e.End:]...)
 		}
 		if !nl && len(b) == 0 {
 			nl = true
 		}
-		out = joinLines(lines, nl)
+		out, view = joinLines(lines, nl), joinLines(al, nl)
 	} else {
-		s := string(b)
+		s, sa := string(b), string(a)
 		for i, e := range strEdits {
 			if e.Old == "" {
 				return nil, errf(proto.CodeBadRequest, "replace 的 old 不能为空")
 			}
-			n := strings.Count(s, e.Old)
+			n := strings.Count(sa, e.Old)
 			if n == 0 {
 				return nil, &apiErr{code: proto.CodeNoMatch, msg: "第 " + itoa(i+1) + " 个 replace 没找到 old", current: cur}
 			}
 			if n > 1 && !e.All {
 				return nil, &apiErr{code: proto.CodeAmbiguous, msg: "第 " + itoa(i+1) + " 个 replace 的 old 出现 " + itoa(n) + " 次, 请多带几行上下文", current: cur}
 			}
-			if e.All {
-				s = strings.ReplaceAll(s, e.Old, e.New)
-			} else {
-				s = strings.Replace(s, e.Old, e.New, 1)
+			var rb, ab strings.Builder
+			last := 0
+			for {
+				at := strings.Index(sa[last:], e.Old)
+				if at < 0 {
+					break
+				}
+				at += last
+				end := at + len(e.Old)
+				rb.WriteString(s[last:at])
+				rb.Write(seg([]byte(s[at:end]), []byte(sa[at:end]), []byte(e.New)))
+				ab.WriteString(sa[last:at])
+				ab.WriteString(e.New)
+				last = end
+				if !e.All {
+					break
+				}
 			}
+			rb.WriteString(s[last:])
+			ab.WriteString(sa[last:])
+			s, sa = rb.String(), ab.String()
 		}
-		out = []byte(s)
+		out, view = []byte(s), []byte(sa)
+	}
+	if m != nil && !bytes.Equal(m.Out(out), view) {
+		return nil, maskDenied(m.secretIn(view), "发来的内容里有明文本身, 或改动拼出了明文, 回传后无法一一还原")
 	}
 	if err := atomicWrite(abs, out, cur, g, v); err != nil {
 		return nil, asAPI(err)

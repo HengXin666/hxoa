@@ -200,7 +200,7 @@ func (s *Server) AgentHandler() http.Handler {
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 			if m != nil {
-				if err := maskRequest(m, r, op); err != nil {
+				if err := maskRequest(c, r, op); err != nil {
 					s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Note: err.Error()})
 					writeErr(out, err)
 					return
@@ -316,7 +316,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		out, err := doWriteG(c.root, &req, s.maskGuard(c), c.view())
+		out, err := doWriteR(c.root, &req, s.maskGuard(c), c.view(), c.restorer())
 		if err != nil {
 			return req.Path, err
 		}
@@ -328,7 +328,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		out, err := doPatchG(c.root, &req, s.maskGuard(c), c.view())
+		out, err := doPatchM(c.root, &req, s.maskGuard(c), c.view(), c.mask)
 		if err != nil {
 			return req.Path, err
 		}
