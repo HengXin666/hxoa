@@ -371,6 +371,9 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		c.obs = &obsCtx{cmd: req.Cmd, stdin: req.Stdin, dir: req.Dir}
 		cmd := req.Cmd
+		if err := s.branchGuard(c, &req); err != nil {
+			return cmd, err
+		}
 		done := s.gate(c, &req)
 		gated := done != nil
 		done = s.commitHook(c, done)
@@ -407,6 +410,9 @@ func (s *Server) AgentHandler() http.Handler {
 		at, err := s.ckptEvent(c, &req)
 		if err != nil {
 			return "", err
+		}
+		if strings.TrimSpace(req.Phase) == "plan" && req.Plan != nil && c.ws.Workers {
+			warn = append(warn, onPlanBranch(c.root, workerBranch(c.tok), req.Plan.Issue)...)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "ts": at, "logged": s.Events != nil, "plan": s.activity.planVersion(s.actWhoOf(c).key()), "warn": warn})
 		return req.Phase, nil

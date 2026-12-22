@@ -138,6 +138,7 @@ func workerStatus(ws *Workspace, t *Token) WorkerStatus {
 		return st
 	}
 	st.Exists = true
+	st.Branch = worktreeBranch(dir, t)
 	st.BaseRef, _ = git(ws.Path, "rev-parse", "--abbrev-ref", "HEAD")
 	if out, err := git(ws.Path, "rev-list", "--left-right", "--count", "HEAD..."+st.Branch); err == nil {
 		f := strings.Fields(out)
@@ -161,10 +162,10 @@ func mergeWorker(ws *Workspace, t *Token) (string, error) {
 	worktreeMu.Lock()
 	defer worktreeMu.Unlock()
 	dir := workerDir(ws, t)
-	branch := workerBranch(t)
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		return "", errors.New("这个 worker 还没有工作树")
 	}
+	branch := worktreeBranch(dir, t)
 	if out, _ := git(dir, "status", "--porcelain"); out != "" {
 		git(dir, "add", "-A")
 		if _, err := git(dir, "-c", "user.name=hxoa", "-c", "user.email=hxoa@localhost", "commit", "-m", "hxoa: "+label+" 的改动"); err != nil {
