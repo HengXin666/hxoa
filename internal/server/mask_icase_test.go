@@ -259,4 +259,11 @@ func TestMaskICasePanelAPI(t *testing.T) {
 	if r := s.Store.MaskRules(); len(r) != 2 || !r[0].ICase || r[1].ICase {
 		t.Fatalf("stored: %+v", r)
 	}
+	// an empty alias on append gets a generated one of the same byte length
+	if out := call("POST", "/api/mask/rules", `{"secret":"Gamma-secret-9"}`); !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("append auto alias: %s", out)
+	}
+	if r := s.Store.MaskRules(); len(r) != 3 || r[2].Alias == "" || len(r[2].Alias) != len(r[2].Secret) || r[2].Alias == r[2].Secret {
+		t.Fatalf("auto alias: %+v", r)
+	}
 }
