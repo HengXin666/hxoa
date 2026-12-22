@@ -217,6 +217,8 @@ hxoad sync on HX-AIOA HX-Home
 hxoad sync status                                     # 最后同步时间, 待推送数, 错误
 ```
 
+本机有, VPS 没有的工作区: 本机连着 VPS 时自动报清单, VPS 面板左侧列成「远端占位」, 那边点新建只建空目录, 第一次被连接用到才部分克隆并同步; 本机工作区设置里关掉「映射到远端」就不报
+
 设计, 范围和限制见 [docs/SYNC.md](docs/SYNC.md)
 
 ## 面板账号

@@ -24,6 +24,7 @@ const (
 	CodeTooLarge   = "too_large"    // read without a range on a big file
 	CodeAmbiguous  = "ambiguous"    // replace: old text matched more than once
 	CodeNoMatch    = "no_match"     // replace: old text not found
+	CodeBusy       = "busy"         // workspace made from a placeholder is still fetching its files
 )
 
 // Hash returns the short content version used for optimistic concurrency.

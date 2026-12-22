@@ -279,7 +279,7 @@ type Attn = {
   `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
   `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`,
-  `GET sync`, `POST sync/{名}/push`, `GET sync/{名}/pull` (见下面「工作区同步」)。
+  `GET sync`, `POST sync/{名}/push`, `GET sync/{名}/pull`, `POST sync/offers`, `POST placeholders/{名}`, `POST workspaces/{id}/mirror` (见下面「工作区同步」)。
 - `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
 - 令牌错误按 IP 计数, 连续 5 次起锁定 (每多一次加 1 分钟, 429)。写操作和失败都记进操作记录, 身份为 `管理:<名字>`。
@@ -348,7 +348,10 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 - `GET /v1/admin/sync/{名}/pull?after=<hub seq>&origin=<客户端 id>&branch=<分支>&max=<字节>` → `{ok, now, ops: [WireOp], next, more, error, code}`; 不含来源是 `origin` 的操作; `more` 为真时用 `next` 接着拉
 - 两者的 `now` 是 hub 的 unix 纳秒, 客户端据此校正时钟; 分支和 hub 不同时 `ok: false`, `code: "branch"`
 - `WireOp` = `{seq, origin, kind, path, from, hash, size, mode, ts, data, stale}`; `kind` 为 `create` / `write` / `delete` / `rename` / `mkdir`, `data` 是内容 (JSON 里 base64), `hash` 是内容 sha256 的十六进制, `ts` 是 hub 时钟的 unix 纳秒, `stale` 表示发送方文件已经又变了, 不带内容
-- `GET /api/sync` (本机面板) 与 `GET /v1/admin/sync` → `{sync: {at, node, role, peer, interval, max_bytes, exclude, workspaces: [{name, path, branch, last_sync, error, files, seq, pending, pushed, pulled, offset_ms, last_scan}]}}`, 不含令牌
+- `POST /v1/admin/sync/offers` `{node, offers: [{name, remote, web, branch, head, git}]}` → `{ok, now, want: [名]}`: 客户端每 30 秒报一次可映射的工作区 (不含 `no_map` 的); `want` 是其中 hub 已从占位新建并拉好的, 客户端自动对它们开同步 (占位与懒同步, 见 SYNC.md)
+- `GET state` 在 hub 上多 `placeholders: [{name, remote, branch, head, git, from, seen}]`; 每个工作区可带 `no_map` (关了「映射到远端」) 和 `mirror: {name, remote, branch, head, git, from, state, error, at, used}`, `state` 为 `placeholder` / `fetching` / `ready` / `error`; `PATCH workspaces/{id}` 收 `map: false` 设 `no_map`
+- `POST placeholders/{名}` `{path?, exec?}` → `{ok, workspace}`: 照占位新建空目录工作区, 不克隆; `POST workspaces/{id}/mirror` → `{ok, workspace}`: 现在就开始按需拉取 (最多等 2 秒再回当前状态); 占位工作区拉好之前, 连接令牌的请求最多等 25 秒, 还没好回 503 `code: "busy"`
+- `GET /api/sync` (本机面板) 与 `GET /v1/admin/sync` → `{sync: {at, node, role, peer, interval, max_bytes, exclude, want, offer_error, placeholders, workspaces: [{name, path, branch, last_sync, error, files, seq, pending, pushed, pulled, offset_ms, last_scan}]}}`, 不含令牌
 
 ## 脱敏 (`mask`)
 

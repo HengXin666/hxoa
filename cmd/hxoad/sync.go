@@ -22,6 +22,10 @@ const syncUsage = `hxoad sync: 本机工作区与 VPS 工作区双向同步 (按
   hxoad sync set interval 3s            扫描与同步间隔
   hxoad sync set max-size 4MiB          超过的文件不同步
   hxoad sync set exclude dist,build     未跟踪文件里跳过的目录名 (default 恢复默认)
+  hxoad sync set mirror-root <目录>      hub 从占位新建工作区放在哪 (default 放在多数工作区所在的目录)
+
+  占位与懒同步: 客户端每 30 秒把工作区清单报给 hub (面板里关了「映射到远端」的不报),
+  hub 面板列成占位, 新建后第一次用到才克隆和同步; 见 docs/SYNC.md
 
   -data <目录>  hxoad 的数据目录, 和运行中的 hxoad 一致 (默认同 hxoad)
 运行中的 hxoad 一秒内读到改动; status 读它写的状态文件`
@@ -117,8 +121,13 @@ func applySet(set *wsync.Settings, key, val string) error {
 				}
 			}
 		}
+	case "mirror-root":
+		set.MirrorRoot = ""
+		if val != "default" {
+			set.MirrorRoot = val
+		}
 	default:
-		return fmt.Errorf("不认识的设置 %s (interval, max-size, exclude)", key)
+		return fmt.Errorf("不认识的设置 %s (interval, max-size, exclude, mirror-root)", key)
 	}
 	return nil
 }
@@ -147,21 +156,31 @@ func syncStatus(data string, set wsync.Settings, out io.Writer) int {
 		role = "客户端, 连 " + set.Peer
 	}
 	fmt.Fprintf(out, "本机 %s, 角色 %s, 间隔 %s\n", set.Node, role, set.Every())
-	if len(set.On) == 0 {
+	rep, err := wsync.ReadReport(data)
+	stale := err != nil || rep.At.IsZero() || time.Since(rep.At) > 10*time.Second
+	names := append([]string{}, set.On...)
+	for _, n := range rep.Want {
+		if !set.IsOn(n) && !stale {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 && (stale || len(rep.Placeholders) == 0 && rep.OfferError == "") {
 		fmt.Fprintln(out, "没有工作区开同步; hxoad sync on <工作区名>")
 		return 0
 	}
-	rep, err := wsync.ReadReport(data)
-	if err != nil || rep.At.IsZero() || time.Since(rep.At) > 10*time.Second {
+	if stale {
 		fmt.Fprintln(out, "hxoad 没在运行, 或者还是不支持同步的旧版本 (状态文件不是最新的)")
 	}
 	byName := map[string]wsync.WSReport{}
 	for _, w := range rep.Workspaces {
 		byName[w.Name] = w
 	}
-	for _, name := range set.On {
+	for _, name := range names {
 		w, ok := byName[name]
 		line := name + ": "
+		if !set.IsOn(name) {
+			line = name + " (hub 在用, 自动同步): "
+		}
 		switch {
 		case !ok:
 			line += "等待 hxoad 接手"
@@ -180,6 +199,22 @@ func syncStatus(data string, set wsync.Settings, out io.Writer) int {
 			}
 		}
 		fmt.Fprintln(out, line)
+	}
+	if !stale && rep.OfferError != "" {
+		fmt.Fprintln(out, "上报工作区清单失败: "+rep.OfferError)
+	}
+	if !stale && len(rep.Placeholders) > 0 {
+		fmt.Fprintf(out, "占位 %d 个 (客户端有, 这里没有; 在面板新建, 用到时才同步):\n", len(rep.Placeholders))
+		for _, p := range rep.Placeholders {
+			line := "  " + p.Name + " 来自 " + p.From
+			if p.Branch != "" {
+				line += ", 分支 " + p.Branch
+			}
+			if p.Remote != "" {
+				line += ", 远端 " + p.Remote
+			}
+			fmt.Fprintln(out, line+", 上报于 "+p.Seen.Format("01-02 15:04:05"))
+		}
 	}
 	return 0
 }

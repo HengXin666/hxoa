@@ -41,6 +41,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	s.observeRoute(mux)
 	s.pushRoutes(mux)
 	s.syncRoutes(mux)
+	s.mirrorRoutes(mux)
 	mux.HandleFunc("GET /api/tunnel", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "tunnel": s.Tunnel.Status()})
 	})
@@ -151,7 +152,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			}
 			out = append(out, v)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "reach": s.reachBrief(), "workspaces": out, "server": ServerVersion, "home_sync": homeSyncStatus(), "recycle": s.Store.Recycle()})
+		s.wsync.mu.Lock()
+		phs := s.wsync.placeholdersLocked(s.Store)
+		s.wsync.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "reach": s.reachBrief(), "workspaces": out, "placeholders": phs, "server": ServerVersion, "home_sync": homeSyncStatus(), "recycle": s.Store.Recycle()})
 	})
 
 	s.recycleRoutes(mux)
@@ -197,9 +201,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			HomeLib  *bool   `json:"home_lib"`  // register / unregister as a home library
 			Pstack   *string `json:"pstack"`    // "" is automatic
 			Path     *string `json:"path"`      // move the workspace to this existing directory
+			Map      *bool   `json:"map"`       // offered to the hub as a placeholder, on unless set false
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Attach: in.Attach, CopyHint: in.CopyHint, Home: in.Home, HomeLib: in.HomeLib, Path: in.Path}
+		p := WorkspacePatch{Name: in.Name, Workers: in.Workers, Exec: in.Exec, Attach: in.Attach, CopyHint: in.CopyHint, Home: in.Home, HomeLib: in.HomeLib, Path: in.Path, Map: in.Map}
 		if in.Pstack != nil {
 			l, err := parsePstack(*in.Pstack)
 			if err != nil {
@@ -220,6 +225,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("DELETE /api/workspaces/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if ws := s.Store.Workspace(r.PathValue("id")); ws != nil && ws.Mirror != nil {
+			s.wsync.turnOff(ws.Name)
+		}
 		s.Store.DeleteWorkspace(r.PathValue("id"))
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})

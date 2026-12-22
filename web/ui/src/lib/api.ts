@@ -88,6 +88,31 @@ export interface WorkspaceView {
   branch?: string;
   online: number;
   tokens: TokenView[];
+  no_map?: boolean; // the owner keeps it off the hub: never a placeholder there
+  mirror?: Mirror; // made on this hub from a client's placeholder
+}
+
+/** A workspace offered by a client; on a mirror, where its lazy fetch is. */
+export interface Offer {
+  name: string;
+  remote?: string;
+  branch?: string;
+  head?: string;
+  git?: boolean;
+}
+
+export interface Mirror extends Offer {
+  from: string;
+  state: "placeholder" | "fetching" | "ready" | "error";
+  error?: string;
+  at: string;
+  used?: string;
+}
+
+/** A workspace a sync client has that this hub has not created yet. */
+export interface Placeholder extends Offer {
+  from: string;
+  seen: string;
 }
 
 export interface TunnelSettings {
@@ -199,6 +224,7 @@ export interface State {
   tunnel: Tunnel;
   reach: ReachBrief;
   workspaces: WorkspaceView[];
+  placeholders?: Placeholder[];
   server: string;
   home_sync?: HomeSync[];
 }
