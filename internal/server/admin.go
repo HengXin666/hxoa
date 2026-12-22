@@ -94,6 +94,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Online      bool          `json:"online"`
 			Worker      *WorkerStatus `json:"worker,omitempty"`
 			PstackLevel PstackLevel   `json:"pstack_level"` // resolved
+			// Kind is "temp" for an agent's temporary connection, else "user";
+			// RecycleAt is when a temp one is reclaimed if it stays idle
+			Kind      string     `json:"kind"`
+			RecycleAt *time.Time `json:"recycle_at,omitempty"`
 		}
 		type wsView struct {
 			Workspace
@@ -102,10 +106,15 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Branch        string      `json:"branch,omitempty"`
 			Online        int         `json:"online"`
 			Tokens        []tokView   `json:"tokens"`
+			Kind          string      `json:"kind"`        // user | temp (the workspace itself)
+			TempTokens    int         `json:"temp_tokens"` // how many of Tokens are temp
 		}
 		out := []wsView{}
 		for _, w := range ws {
-			v := wsView{Workspace: w, PstackDefault: s.pstackDefault(&w), Git: isGitRepo(w.Path), Tokens: []tokView{}}
+			v := wsView{Workspace: w, PstackDefault: s.pstackDefault(&w), Git: isGitRepo(w.Path), Tokens: []tokView{}, Kind: "user"}
+			if w.Temp {
+				v.Kind = "temp"
+			}
 			if v.Git {
 				v.Branch = w.Branch()
 			}
@@ -113,7 +122,11 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 				if t.Workspace != w.ID {
 					continue
 				}
-				tv := tokView{Token: t, Online: s.Store.Online(&t), PstackLevel: s.pstackLevel(&w, &t)}
+				tv := tokView{Token: t, Online: s.Store.Online(&t), PstackLevel: s.pstackLevel(&w, &t), Kind: "user", RecycleAt: s.Store.recycleAt(&t)}
+				if t.IsTemp() {
+					tv.Kind = "temp"
+					v.TempTokens++
+				}
 				if !remote {
 					tv.Secret = t.Secret
 				}
@@ -128,8 +141,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			}
 			out = append(out, v)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "reach": s.reachBrief(), "workspaces": out, "server": ServerVersion, "home_sync": homeSyncStatus()})
+		writeJSON(w, 200, map[string]any{"ok": true, "public_url": s.PublicURL(), "tunnel": s.Tunnel.Status(), "reach": s.reachBrief(), "workspaces": out, "server": ServerVersion, "home_sync": homeSyncStatus(), "recycle": s.Store.Recycle()})
 	})
+
+	s.recycleRoutes(mux)
 
 	mux.HandleFunc("GET /api/ops", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "ops": s.ops.list()})
@@ -142,6 +157,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Workers bool   `json:"workers"`
 			Exec    *bool  `json:"exec"`
 			HomeLib bool   `json:"home_lib"` // register as a home library
+			Temp    bool   `json:"temp"`     // an agent's own, recyclable (recycle.go)
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		ex := true
@@ -149,6 +165,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			ex = *in.Exec
 		}
 		ws, err := s.Store.AddWorkspaceKind(in.Name, expandHome(in.Path), in.Workers, ex, in.HomeLib)
+		if err == nil && in.Temp {
+			err = s.Store.SetWorkspaceTemp(ws.ID, true)
+			ws.Temp = true
+		}
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -200,6 +220,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Pstack string   `json:"pstack"` // "" inherits the workspace
 			Paths  []string `json:"paths"`  // workspace-relative prefixes; empty is everything
 			RO     bool     `json:"ro"`
+			Temp   bool     `json:"temp"` // an agent's temporary connection (recycle.go)
+			Keep   bool     `json:"keep"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		lvl, err := parsePstack(in.Pstack)
@@ -220,6 +242,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		if err == nil && (len(paths) > 0 || in.RO) {
 			err = s.Store.SetTokenScope(t.ID, &paths, &in.RO)
 			t.Paths, t.RO = paths, in.RO
+		}
+		if err == nil && (in.Temp || in.Keep) {
+			err = s.Store.SetTokenKind(t.ID, &in.Temp, &in.Keep)
+			t.Temp, t.Keep = in.Temp, in.Keep
 		}
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -245,6 +271,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Pstack *string   `json:"pstack"` // "" inherits the workspace
 			Paths  *[]string `json:"paths"`  // [] opens the whole workspace again
 			RO     *bool     `json:"ro"`
+			Temp   *bool     `json:"temp"`
+			Keep   *bool     `json:"keep"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		id := r.PathValue("id")
@@ -269,6 +297,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		if err == nil && in.Pstack != nil {
 			err = s.Store.SetTokenPstack(id, lvl)
 		}
+		if err == nil && (in.Temp != nil || in.Keep != nil) {
+			err = s.Store.SetTokenKind(id, in.Temp, in.Keep)
+		}
 		if err != nil {
 			fail(w, err)
 			return
@@ -278,20 +309,11 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("DELETE /api/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
-		t, ws := s.Store.TokenByID(r.PathValue("id"))
-		s.Store.DeleteToken(r.PathValue("id"))
-		if t != nil {
-			s.tokenEvent("deleted", t, ws)
-			killJobs(t.ID)
-			s.collab.forget(t.ID)
-		}
 		// Deleting a token cleans up its worker: the worktree goes when it has
 		// nothing uncommitted, the branch when it is fully merged. Unmerged
 		// work is kept for the user to deal with.
-		if t != nil && ws != nil && ws.Workers {
-			if st := workerStatus(ws, t); st.Exists && len(st.Dirty) == 0 {
-				removeWorker(ws, t)
-			}
+		if t, ws := s.Store.TokenByID(r.PathValue("id")); t != nil {
+			s.dropToken(t, ws)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})

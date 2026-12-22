@@ -43,6 +43,10 @@ type Workspace struct {
 	// connect and plan (see remotes.go); RemotesAt is when they were read.
 	Remotes   []Remote  `json:"remotes,omitempty"`
 	RemotesAt time.Time `json:"remotes_at,omitempty"`
+	// Temp marks a workspace an agent or a program registered for itself
+	// (recycle.go). Only these are ever unregistered by recycling; a
+	// workspace the user added in the panel never is. Files are never touched.
+	Temp bool `json:"temp,omitempty"`
 }
 
 // Token is one connection identity. Deleting it cuts that agent off at once and
@@ -65,6 +69,12 @@ type Token struct {
 	// (empty is the whole workspace); exec is off while it is set.
 	Paths []string `json:"paths,omitempty"`
 	RO    bool     `json:"ro,omitempty"` // read only: no writes, exec or merge
+	// Temp marks a connection an agent dispatch minted (AIOA mappings and
+	// the like), as opposed to one the user made in the panel: it folds away
+	// in lists and is recycled after the handoff period (recycle.go). Paired
+	// Auto tokens count as temp too. Keep exempts a temp one from recycling.
+	Temp bool `json:"temp,omitempty"`
+	Keep bool `json:"keep,omitempty"`
 }
 
 // UpdateConfig is how the panel updates hxoad. SourceDir, when set, is the
@@ -90,6 +100,8 @@ type stateFile struct {
 	// Masks is the per-workspace shape older versions wrote; read once and
 	// folded into Mask, never written
 	Masks map[string][]MaskRule `json:"masks,omitempty"`
+	// Recycle tunes how temp connections are reclaimed (recycle.go)
+	Recycle *RecycleConfig `json:"recycle,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -109,6 +121,7 @@ type Store struct {
 	mask      []MaskRule      // global, ordered
 	maskSet   *maskSet
 	maskErr   error
+	recycle   RecycleConfig
 	dirty     bool
 	OnlineFor time.Duration
 }
@@ -153,6 +166,9 @@ func OpenStore(dir string) (*Store, error) {
 		}
 		if f.Monitor != nil {
 			s.monitor = *f.Monitor
+		}
+		if f.Recycle != nil {
+			s.recycle = *f.Recycle
 		}
 		s.tasks = f.PstackTasks
 		migrated := s.loadMasksLocked(f.Mask, f.Masks)

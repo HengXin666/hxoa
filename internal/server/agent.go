@@ -33,6 +33,7 @@ type Server struct {
 	remotes   remoteScan
 	copies    copyHosts // export replicas for container copies
 	copyWatch copyWatch
+	recycle   recycler // reclaims agents' temp connections and worktrees (recycle.go)
 	// Alert receives a container copy that went quiet with unpushed edits; nil sends nothing
 	Alert Alerter
 }
@@ -143,6 +144,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.startPush()
 	s.startSync()
 	s.startCopyWatch()
+	s.startRecycle()
 	s.refreshAllRemotes()
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
