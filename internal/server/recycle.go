@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,12 +19,20 @@ import (
 //   - kind: a token is temp when it was minted with temp (AIOA mappings) or
 //     is a paired Auto token; a workspace is temp only when registered with
 //     temp. Everything else is the user's.
-//   - handoff: a temp connection is recycled only after it has been idle
-//     (no request) for the handoff period, 7 days by default, so whoever
-//     takes over still finds the worktree and branch.
-//   - never someone's work: a worktree with uncommitted changes, a
-//     connection that is online, has running jobs or is marked keep is held,
-//     not removed; branches go only when fully merged (git branch -d).
+//   - idle: since the last time anyone used it, read as recycle_work.go says
+//     (the connection's last request, the last reflog entry, the newest
+//     uncommitted file), never a directory's mtime.
+//   - two stages: after files_hours (default: the handoff period) a temp
+//     connection's worktree files go and the connection and branch stay, so
+//     reconnecting rebuilds the worktree from its branch; after the handoff
+//     period, 7 days by default, the connection goes too. Orphan worktrees
+//     (no connection) go after files_hours.
+//   - never someone's work: uncommitted changes are archived first
+//     (refs/hxoa/archive/ plus a tar.gz of ignored files that cannot be
+//     regenerated) and the tree goes only when the archive checks out; a
+//     connection that is online, has running jobs or is marked keep, a tree
+//     a process works in or with a worktree nested in it is held; branches go
+//     only when fully merged (git branch -d).
 //   - not often: one sweep 10 minutes after start, then every 6 hours.
 
 const (
@@ -36,8 +43,17 @@ const (
 
 // RecycleConfig is the owner's setting; zero values mean the defaults.
 type RecycleConfig struct {
-	IdleHours int  `json:"idle_hours,omitempty"` // handoff period; 0 is 7 days
-	Off       bool `json:"off,omitempty"`        // no automatic sweeps
+	IdleHours  int  `json:"idle_hours,omitempty"`  // handoff period; 0 is 7 days
+	FilesHours int  `json:"files_hours,omitempty"` // worktree files go earlier; 0 is the handoff period
+	Off        bool `json:"off,omitempty"`         // no automatic sweeps
+}
+
+// filesIdle is when a temp worktree's files go; never later than idle.
+func (c RecycleConfig) filesIdle() time.Duration {
+	if c.FilesHours > 0 && time.Duration(c.FilesHours)*time.Hour < c.idle() {
+		return time.Duration(c.FilesHours) * time.Hour
+	}
+	return c.idle()
 }
 
 func (c RecycleConfig) idle() time.Duration {
@@ -78,6 +94,9 @@ func (s *Store) SetRecycle(c RecycleConfig) {
 	defer s.mu.Unlock()
 	if c.IdleHours < 0 {
 		c.IdleHours = 0
+	}
+	if c.FilesHours < 0 {
+		c.FilesHours = 0
 	}
 	s.recycle = c
 	s.dirty = true
@@ -122,14 +141,16 @@ var (
 
 // RecycleItem is one thing a sweep looked at and what it did (or would do).
 type RecycleItem struct {
-	Kind   string    `json:"kind"` // token | worker | workspace
-	ID     string    `json:"id"`
-	Label  string    `json:"label"`
-	WS     string    `json:"ws"`
-	Idle   string    `json:"idle"`             // since the last activity
-	Action string    `json:"action"`           // recycle | hold
-	Reason string    `json:"reason,omitempty"` // why held
-	Since  time.Time `json:"since"`
+	Kind   string `json:"kind"` // token | files (worktree files only) | worker | workspace
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	WS     string `json:"ws"`
+	Idle   string `json:"idle"`             // since the last activity
+	Action string `json:"action"`           // recycle | hold
+	Reason string `json:"reason,omitempty"` // why held
+	// Archive is the ref the uncommitted work went (or, dry, would go) to
+	Archive string    `json:"archive,omitempty"`
+	Since   time.Time `json:"since"`
 }
 
 type RecycleReport struct {
@@ -178,17 +199,45 @@ func idleText(d time.Duration) string {
 }
 
 // dropToken deletes a token and cleans its worker the way the panel's delete
-// does: the worktree goes when clean, the branch only when fully merged.
-func (s *Server) dropToken(t *Token, ws *Workspace) {
+// does: the worktree goes when clean (or, from a sweep, already archived),
+// the branch only when fully merged.
+func (s *Server) dropToken(t *Token, ws *Workspace, archived bool) {
 	s.Store.DeleteToken(t.ID)
 	s.tokenEvent("deleted", t, ws)
 	killJobs(t.ID)
 	s.collab.forget(t.ID)
 	if ws != nil && ws.Workers {
-		if st := workerStatus(ws, t); st.Exists && len(st.Dirty) == 0 {
+		if st := workerStatus(ws, t); st.Exists && (archived || len(st.Dirty) == 0) {
 			removeWorker(ws, t)
 		}
 	}
+}
+
+// removeWorkerFiles removes a worker's worktree and keeps its branch; the
+// next request rebuilds the worktree from it (ensureWorker).
+func removeWorkerFiles(ws *Workspace, t *Token) {
+	worktreeMu.Lock()
+	defer worktreeMu.Unlock()
+	dir := workerDir(ws, t)
+	ready.Delete(dir)
+	git(ws.Path, "worktree", "remove", "--force", dir)
+}
+
+// guardWork holds a worktree someone is in, and otherwise archives its
+// uncommitted work (dry: checks it could); it returns the archive ref and
+// why to hold, "" when it may go.
+func guardWork(repo, dir, key string, now time.Time, dry bool) (ref, hold string) {
+	switch {
+	case busyDir(dir):
+		return "", "目录里有进程在跑"
+	case nestedWorktree(repo, dir):
+		return "", "里面还套着工作树"
+	}
+	ref, err := archiveWork(repo, dir, key, now, dry)
+	if err != nil {
+		return "", "归档不了: " + err.Error()
+	}
+	return ref, ""
 }
 
 // RecycleSweep looks at every temp thing and, unless dry, reclaims what is
@@ -197,6 +246,7 @@ func (s *Server) RecycleSweep(dry bool, now time.Time) *RecycleReport {
 	s.recycle.mu.Lock()
 	defer s.recycle.mu.Unlock()
 	idle := s.Store.Recycle().idle()
+	filesIdle := s.Store.Recycle().filesIdle()
 	rep := &RecycleReport{At: now, DryRun: dry, Idle: idleText(idle), Items: []RecycleItem{}}
 	wss, ts := s.Store.Snapshot()
 	byID := map[string]*Workspace{}
@@ -218,12 +268,26 @@ func (s *Server) RecycleSweep(dry bool, now time.Time) *RecycleReport {
 		if t.Auto {
 			continue // goes with the token it pairs (dropOrphansLocked)
 		}
+		ws := byID[t.Workspace]
 		since := t.lastActive()
-		if now.Sub(since) < idle {
+		dir, hasDir := "", false
+		if ws != nil && ws.Workers {
+			dir = workerDir(ws, t)
+			if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+				hasDir = true
+				if st, err := readWork(dir); err == nil && st.LastUsed.After(since) {
+					since = st.LastUsed
+				}
+			}
+		}
+		full := now.Sub(since) >= idle
+		if now.Sub(since) < filesIdle || !full && !hasDir {
 			continue
 		}
-		ws := byID[t.Workspace]
 		it := RecycleItem{Kind: "token", ID: t.ID, Label: t.Label, Idle: idleText(now.Sub(since)), Since: since, Action: "recycle"}
+		if !full {
+			it.Kind = "files"
+		}
 		if ws != nil {
 			it.WS = ws.Name
 		}
@@ -234,14 +298,20 @@ func (s *Server) RecycleSweep(dry bool, now time.Time) *RecycleReport {
 			it.Action, it.Reason = "hold", "在线"
 		case hasJobs(t.ID):
 			it.Action, it.Reason = "hold", "还有后台命令在跑"
-		case ws != nil && ws.Workers:
-			if st := workerStatus(ws, t); st.Exists && len(st.Dirty) > 0 {
-				it.Action, it.Reason = "hold", "工作树有未提交改动"
+		case hasDir:
+			if ref, hold := guardWork(ws.Path, dir, workerKey(t), now, dry); hold != "" {
+				it.Action, it.Reason = "hold", hold
+			} else {
+				it.Archive = ref
 			}
 		}
 		if it.Action == "recycle" && !dry {
-			s.dropToken(t, ws)
-			delete(keys, workerKey(t))
+			if full {
+				s.dropToken(t, ws, true)
+				delete(keys, workerKey(t))
+			} else {
+				removeWorkerFiles(ws, t)
+			}
 		}
 		rep.Items = append(rep.Items, it)
 	}
@@ -263,18 +333,21 @@ func (s *Server) RecycleSweep(dry bool, now time.Time) *RecycleReport {
 			if err != nil {
 				continue
 			}
-			since := fi.ModTime()
-			if gi, err := os.Stat(filepath.Join(p, ".git")); err == nil && gi.ModTime().After(since) {
-				since = gi.ModTime()
+			st, err := readWork(p)
+			since := st.LastUsed
+			if err != nil {
+				since = fi.ModTime()
 			}
-			if now.Sub(since) < idle {
+			if now.Sub(since) < filesIdle {
 				continue
 			}
 			it := RecycleItem{Kind: "worker", ID: e.Name(), Label: e.Name(), WS: w.Name, Idle: idleText(now.Sub(since)), Since: since, Action: "recycle"}
-			if out, err := git(p, "status", "--porcelain"); err != nil {
+			if err != nil {
 				it.Action, it.Reason = "hold", "读不到 git 状态"
-			} else if strings.TrimSpace(out) != "" {
-				it.Action, it.Reason = "hold", "工作树有未提交改动"
+			} else if ref, hold := guardWork(w.Path, p, e.Name(), now, dry); hold != "" {
+				it.Action, it.Reason = "hold", hold
+			} else {
+				it.Archive = ref
 			}
 			if it.Action == "recycle" && !dry {
 				worktreeMu.Lock()
@@ -310,7 +383,11 @@ func (s *Server) RecycleSweep(dry bool, now time.Time) *RecycleReport {
 	if !dry {
 		for _, it := range rep.Items {
 			if it.Action == "recycle" {
-				s.ops.add(opEntry{At: now, Who: "回收", WS: it.WS, Op: "recycle-" + it.Kind, Target: it.Label, OK: true, Note: "闲置 " + it.Idle})
+				note := "闲置 " + it.Idle
+				if it.Archive != "" {
+					note += ", 改动归档在 " + it.Archive
+				}
+				s.ops.add(opEntry{At: now, Who: "回收", WS: it.WS, Op: "recycle-" + it.Kind, Target: it.Label, OK: true, Note: note})
 			}
 		}
 		s.recycle.last = rep
@@ -338,17 +415,21 @@ func (s *Server) recycleRoutes(mux *http.ServeMux) {
 		last := s.recycle.last
 		s.recycle.mu.Unlock()
 		c := s.Store.Recycle()
-		writeJSON(w, 200, map[string]any{"ok": true, "config": c, "idle_hours": int(c.idle() / time.Hour), "every_hours": int(recycleEvery / time.Hour), "last": last, "plan": s.RecycleSweep(true, time.Now())})
+		writeJSON(w, 200, map[string]any{"ok": true, "config": c, "idle_hours": int(c.idle() / time.Hour), "files_hours": int(c.filesIdle() / time.Hour), "every_hours": int(recycleEvery / time.Hour), "last": last, "plan": s.RecycleSweep(true, time.Now())})
 	})
 	mux.HandleFunc("PATCH /api/recycle", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			IdleHours *int  `json:"idle_hours"`
-			Off       *bool `json:"off"`
+			IdleHours  *int  `json:"idle_hours"`
+			FilesHours *int  `json:"files_hours"`
+			Off        *bool `json:"off"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
 		c := s.Store.Recycle()
 		if in.IdleHours != nil {
 			c.IdleHours = *in.IdleHours
+		}
+		if in.FilesHours != nil {
+			c.FilesHours = *in.FilesHours
 		}
 		if in.Off != nil {
 			c.Off = *in.Off
