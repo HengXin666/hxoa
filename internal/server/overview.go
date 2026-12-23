@@ -209,6 +209,7 @@ func (s *Server) overviewRows(now time.Time) []OverviewRow {
 		}
 	}
 	out := make([]OverviewRow, 0, len(keys))
+	out = append(out, s.ovExt.rows(now)...)
 	for _, k := range keys {
 		r := byKey[k]
 		segs := s.activity.work.segs(k)
@@ -261,7 +262,7 @@ type ovHub struct {
 	mu      sync.Mutex
 	seq     int64
 	subs    map[chan ovFrame]OverviewClaims
-	streams map[string]int       // jti -> open streams
+	streams map[string]int         // jti -> open streams
 	reads   map[string][]time.Time // jti -> recent snapshot reads
 	running bool
 }
@@ -361,6 +362,7 @@ func (s *Server) overviewRoutes(mux *http.ServeMux) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, Overview{Now: now, Host: s.ovHostName(), Seq: seq, Rows: filterRows(s.overviewRows(now), c)})
 	})
+	mux.HandleFunc("/v1/overview/events", s.overviewEvents)
 	mux.HandleFunc("/v1/overview/stream", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodOptions {
 			w.WriteHeader(405)
