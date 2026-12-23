@@ -135,6 +135,10 @@ type PushActivity1 struct {
 	Last  time.Time `json:"last"`
 	Step  string    `json:"step,omitempty"` // "2/5" when it has a plan
 	Ckpt  string    `json:"ckpt,omitempty"` // last checkpoint: phase: decision
+
+	// StepTitle names the step in progress, so AIOA can show it without
+	// reading /activity (HX-AIOA #879).
+	StepTitle string `json:"step_title,omitempty"`
 }
 
 // PushStatus is what the panel shows about pushing.
@@ -330,6 +334,9 @@ func (s *Server) heartbeat(now time.Time, wss []Workspace, ts []Token) PushMsg {
 		l := PushActivity1{Tok: g.Tok, Label: g.Label, Agent: g.Agent, WS: g.WS, State: string(g.State), Last: g.Last}
 		if g.Plan != nil && len(g.Plan.Steps) > 0 {
 			l.Step = itoa(g.Plan.Done) + "/" + itoa(len(g.Plan.Steps))
+			if g.Plan.Done < len(g.Plan.Steps) {
+				l.StepTitle = g.Plan.Steps[g.Plan.Done]
+			}
 		}
 		if g.Ckpt != nil {
 			l.Ckpt = g.Ckpt.Phase + ": " + g.Ckpt.Decision
