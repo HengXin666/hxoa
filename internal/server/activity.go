@@ -204,6 +204,7 @@ type activity struct {
 	replayed sync.Once
 	gh       *ghLinks
 	fateIn   func() fateIn // the owner's dismissals and logged out tokens; nil places every lane as active
+	work     workLog       // busy stretches per agent for the bot overview (#1115)
 }
 
 // entry finds or creates the entry; the caller holds a.mu.
@@ -229,6 +230,7 @@ func (a *activity) count(e *actEntry, at time.Time, it ActItem) int {
 	a.seq++
 	it.ID = a.seq
 	e.ops++
+	a.work.point(workKey{e.who.Tok, e.who.Agent}, at)
 	if at.After(e.last) {
 		e.last = at
 	}
@@ -320,6 +322,7 @@ func (a *activity) execEnd(k actKey, id int, at time.Time, dur time.Duration, re
 	}
 	for i, x := range e.running {
 		if x.seq == id {
+			a.work.span(workKey{e.who.Tok, e.who.Agent}, x.since, at)
 			e.running = append(e.running[:i:i], e.running[i+1:]...)
 			if res == execFailed {
 				e.fault(ActAttn{Kind: attnExecFailed, At: at, Text: x.target})
