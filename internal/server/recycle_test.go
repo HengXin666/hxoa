@@ -81,8 +81,25 @@ func TestRecycle(t *testing.T) {
 	if act["agent-1"] != "recycle:" {
 		t.Fatal("idle temp not recycled", act)
 	}
-	if act["agent-2"] != "hold:工作树有未提交改动" || act["agent-3"] != "hold:标了保留" {
+	if act["agent-2"] != "recycle:" || act["agent-3"] != "hold:标了保留" {
 		t.Fatal("holds", act)
+	}
+	// the dirty one went only after its work was archived, and comes back from the archive
+	var ref string
+	for _, it := range rep.Items {
+		if it.Label == "agent-2" {
+			ref = it.Archive
+		}
+	}
+	if ref == "" {
+		t.Fatal("dirty worktree removed without an archive")
+	}
+	back := filepath.Join(root, "back")
+	if _, err := git(repo, "worktree", "add", "--detach", back, ref); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(back, "wip.txt")); string(b) != "x" {
+		t.Fatal("archive lost wip.txt", string(b))
 	}
 	if _, in := act["me"]; in {
 		t.Fatal("user token was considered")
@@ -93,16 +110,13 @@ func TestRecycle(t *testing.T) {
 	if tk, _ := s.Store.TokenByID(old.ID); tk != nil {
 		t.Fatal("old still there")
 	}
-	for _, id := range []string{user.ID, dirty.ID, kept.ID, fresh.ID} {
+	for _, id := range []string{user.ID, kept.ID, fresh.ID} {
 		if tk, _ := s.Store.TokenByID(id); tk == nil {
 			t.Fatal("removed", id)
 		}
 	}
 	if _, err := os.Stat(workerDir(ws, old)); !os.IsNotExist(err) {
 		t.Fatal("worktree of recycled token left", err)
-	}
-	if _, err := os.Stat(filepath.Join(workerDir(ws, dirty), "wip.txt")); err != nil {
-		t.Fatal("dirty worktree lost")
 	}
 	if _, err := os.Stat(workerDir(ws, user)); err != nil {
 		t.Fatal("user worktree touched")

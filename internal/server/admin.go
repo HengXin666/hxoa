@@ -331,7 +331,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		// nothing uncommitted, the branch when it is fully merged. Unmerged
 		// work is kept for the user to deal with.
 		if t, ws := s.Store.TokenByID(r.PathValue("id")); t != nil {
-			s.dropToken(t, ws)
+			s.dropToken(t, ws, false)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
