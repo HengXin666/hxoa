@@ -119,6 +119,8 @@ Environment=HXOA_ADMIN_ADDR=$ADMIN_ADDR
 ${PASSWORD:+Environment=HXOA_ADMIN_PASSWORD=$PASSWORD}
 Restart=always
 RestartSec=3
+# exec 的命令放进 hxoad 自己管的子 cgroup 限额, 构建树吃爆内存只杀它, 见 README「构建防护」
+Delegate=yes
 "
 # System service: keep commands the AI runs from climbing to root (sudo,
 # setuid, the docker socket) or seeing other users' processes.
@@ -129,7 +131,6 @@ PrivateTmp=yes
 ProtectSystem=full
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
-ProtectControlGroups=yes
 LockPersonality=yes
 InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/run/containerd/containerd.sock
 "

@@ -141,13 +141,20 @@ func startJob(root, owner string, req *proto.ExecReq, onDone func(*job)) (*job, 
 	if t > maxTimeout {
 		t = maxTimeout
 	}
-	cmd := exec.Command(shell(), "-lc", req.Cmd)
-	cmd.Dir = dir
-	cmd.Env = append(scrubEnv(os.Environ()), "HXOA=1", "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat", "TERM=dumb")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if req.Stdin != "" {
-		cmd.Stdin = strings.NewReader(req.Stdin)
+	newCmd := func() *exec.Cmd {
+		cmd := exec.Command(shell(), "-lc", req.Cmd)
+		cmd.Dir = dir
+		cmd.Env = append(scrubEnv(os.Environ()), "HXOA=1", "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat", "TERM=dumb")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if req.Stdin != "" {
+			cmd.Stdin = strings.NewReader(req.Stdin)
+		}
+		return cmd
 	}
+	id := randHex(4)
+	cg := newJobCgroup(id)
+	cmd := newCmd()
+	cg.apply(cmd)
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -160,18 +167,28 @@ func startJob(root, owner string, req *proto.ExecReq, onDone func(*job)) (*job, 
 	}
 	cmd.Stdout, cmd.Stderr = outW, errW
 	err = cmd.Start()
+	if err != nil && cg.direct() {
+		cmd = newCmd() // kernel before 5.7 cannot start a process inside a cgroup
+		cmd.Stdout, cmd.Stderr = outW, errW
+		if err = cmd.Start(); err == nil {
+			cg.adopt(cmd.Process.Pid)
+		}
+	}
+	cg.started()
 	outW.Close()
 	errW.Close()
 	if err != nil {
+		cg.release()
 		outR.Close()
 		errR.Close()
 		return nil, errf(proto.CodeBadRequest, err.Error())
 	}
-	j := &job{id: randHex(4), owner: owner, pid: cmd.Process.Pid, stdout: &capBuf{}, stderr: &capBuf{},
+	j := &job{id: id, owner: owner, pid: cmd.Process.Pid, stdout: &capBuf{}, stderr: &capBuf{},
 		pipes: [2]*os.File{outR, errR}, started: time.Now(), deadline: time.Now().Add(time.Duration(t) * time.Second), done: make(chan struct{})}
 	jobs.Store(j.id, j)
 	j.run(onDone, func() (int, error) {
 		err := cmd.Wait()
+		cg.release()
 		if ee, ok := err.(*exec.ExitError); ok {
 			return ee.ExitCode(), nil
 		}

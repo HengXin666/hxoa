@@ -149,6 +149,18 @@ hxoa gh attach shot.png --repo owner/name --browser auto              # 老办�
 - Chrome 系在 Linux 要能经 secret-tool (GNOME 钥匙环) 或 kwallet-query (KDE) 读到密钥; 读不到时用 Firefox 最省事
 - Docker 部署: 容器里的 `HOME` 不是你的家目录, 所以按 `HXOA_BROWSER_HOME` 找浏览器配置; compose 默认把它设成挂进来的 `HXOA_HOST_ROOT` (`setup.sh` 默认就是宿主家目录)。挂的不是家目录时, 把家目录 (或浏览器配置目录) 也挂进来并改 `HXOA_BROWSER_HOME`, 或用 `--profile`。容器里没有桌面钥匙环, Chrome 系通常解不开, 用 Firefox
 
+## 构建防护 (exec 限额)
+
+AI 经 `hxoa exec` 跑的命令都是 hxoad 的子进程。一棵 Gradle 截图测试就能把 8G 的机器顶到负载 131 (HX-AIOA#1120), 所以 hxoad 自己兜底:
+
+- 每个 exec 放进单独的 cgroup `exec/job-<id>`, 所有 exec 共用 `exec` 的限额; 超了内存, 内核整棵杀掉那个 job (`memory.oom.group`), hxoad 本身在旁边的 `hxoad` 叶子里不受影响
+- 需要 cgroup v2 和委派: systemd 单元加 `Delegate=yes`, 并且不能开 `ProtectControlGroups` (install.sh 已这样生成)
+- 重型构建 (gradlew, tsc, vite, pnpm build/test/typecheck, cargo/go build/test, docker build 等, 按命令位置识别, 不看引号里的字) 按 `HXOA_BUILD_GUARD` 处理:
+  - `limit` (默认): 能加限额就照跑, 加不上 (没委派, Docker 里, 非 Linux) 就拒绝
+  - `block`: 一律拒绝, 提示到自己的容器 `hxoa pull` + `hxoa run`, 跑不了的交给 CI
+  - `off`: 不拦也不限
+- 限额: `HXOA_EXEC_MEMORY_MAX` (默认内存的 1/4), `HXOA_EXEC_SWAP_MAX` (256M), `HXOA_EXEC_CPUS` (核数一半), `HXOA_EXEC_PIDS` (1024); 启动日志打一行 `exec 限额已开: ...` 或没开的原因
+
 ## 防止编辑冲突
 
 - 每次读取都返回文件的 `version` (内容哈希); 按行读取还会返回这几行的 `range_version`。
