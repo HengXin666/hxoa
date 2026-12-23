@@ -405,6 +405,9 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		c.obs = &obsCtx{cmd: req.Cmd, stdin: req.Stdin, dir: req.Dir}
 		cmd := req.Cmd
+		if err := buildGuard(&req); err != nil {
+			return cmd, err
+		}
 		if err := s.branchGuard(c, &req); err != nil {
 			return cmd, err
 		}
