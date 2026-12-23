@@ -22,8 +22,9 @@ import (
 // hxoad upgrade [vX.Y.Z]: download a release, check it against the
 // release's SHA256SUMS, then a detached copy of this command swaps the
 // installed binary, restarts hxoad (through HX-webx when it owns the
-// service, which keeps its launch wrapper) and rolls back when the agent
-// or panel port does not come up.
+// service, which keeps its launch wrapper; by stopping it and letting
+// systemd start the new binary when a system unit that restarts it runs
+// it) and rolls back when the agent or panel port does not come up.
 
 const upgradeLog = "/tmp/hxoad-upgrade.log"
 
@@ -218,6 +219,7 @@ func installBin(dst, src string) error {
 // restarter stops and starts the running hxoad around a binary install.
 type restarter struct {
 	webx, token string
+	unit        string   // systemd system unit that runs hxoad and restarts it
 	args, env   []string // the running hxoad's command line and environment, for a direct start
 }
 
@@ -233,6 +235,11 @@ func newRestarter() *restarter {
 		return r
 	}
 	for _, pid := range hxoadPids() {
+		cg, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+		if u := systemUnit(string(cg)); u != "" && restartsOnStop(unitRestart(u)) {
+			r.unit = u
+			return r
+		}
 		raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 		r.args = strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
 		raw, _ = os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
@@ -253,10 +260,34 @@ func (r *restarter) name() string {
 	if r.webx != "" {
 		return "HX-webx " + r.webx
 	}
+	if r.unit != "" {
+		return "systemd 单元 " + r.unit + " 拉起"
+	}
 	return "直接重启 " + strings.Join(r.args, " ")
 }
 
 func (r *restarter) swap(src, bin string) error {
+	if r.unit != "" {
+		// The unit starts hxoad again by itself. Starting one here as
+		// well would hold the ports outside the unit, and the unit would
+		// then fail to bind and restart in a loop.
+		if err := installBin(bin, src); err != nil {
+			return err
+		}
+		old := map[int]bool{}
+		for _, pid := range listHxoad() {
+			old[pid] = true
+		}
+		stopHxoad()
+		for end := time.Now().Add(unitWait); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			for _, pid := range listHxoad() {
+				if !old[pid] {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("systemd 单元 %s %s 内没有拉起 hxoad", r.unit, unitWait)
+	}
 	if r.webx != "" {
 		r.api("stop")
 		time.Sleep(2 * time.Second)
@@ -292,6 +323,48 @@ func (r *restarter) api(action string) error {
 		return fmt.Errorf("HX-webx %s: HTTP %d", action, resp.StatusCode)
 	}
 	return nil
+}
+
+// systemUnit names the system service a process runs in, from its
+// /proc/<pid>/cgroup ("0::/system.slice/hxoad.service"), or "" for a
+// process outside one (a user session, a user manager's unit, a shell).
+func systemUnit(cgroup string) string {
+	for _, l := range strings.Split(cgroup, "\n") {
+		path, ok := strings.CutPrefix(strings.TrimSpace(l), "0::")
+		if !ok || !strings.HasPrefix(path, "/system.slice/") {
+			continue
+		}
+		u := strings.TrimPrefix(path, "/system.slice/")
+		if i := strings.IndexByte(u, '/'); i >= 0 {
+			u = u[:i]
+		}
+		if strings.HasSuffix(u, ".service") {
+			return u
+		}
+	}
+	return ""
+}
+
+// unitRestart reads a unit's Restart= setting; tests replace it.
+var unitRestart = func(unit string) string {
+	out, err := exec.Command("systemctl", "show", "-p", "Restart", "--value", unit).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// The systemd swap's process hooks; tests replace them so they never touch a real hxoad.
+var (
+	listHxoad = hxoadPids
+	stopHxoad = killHxoad
+	unitWait  = 30 * time.Second
+)
+
+// restartsOnStop reports whether systemd starts the service again after
+// its process exits on SIGTERM, which systemd counts as a clean exit.
+func restartsOnStop(restart string) bool {
+	return restart == "always" || restart == "on-success"
 }
 
 // hxoadPids lists running hxoad servers, not this process or the sync and upgrade commands.
