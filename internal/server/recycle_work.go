@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ import (
 //     be regenerated (.env and the like) a tar.gz in <repo>/.hxoa/archive/. The
 //     commit is checked by staging the tree again on top of it: the tree must
 //     not change. Anything unreadable, or ignored files over the limit, holds.
+//     Ignored files a generator rewrites (node_modules, dist, and files that
+//     carry a generated header) are not someone's work and are not archived.
 //
 // Every git read here runs with --no-optional-locks so looking never refreshes
 // the index, and so never makes a tree look used.
@@ -50,6 +53,46 @@ func isRegenerable(rel string) bool {
 		}
 	}
 	return strings.HasSuffix(rel, ".log") || strings.HasSuffix(rel, ".tsbuildinfo") || strings.HasSuffix(rel, ".pyc")
+}
+
+// generatedMark finds the header a generator writes into what it makes
+// ("// Code generated ... DO NOT EDIT.", "@generated", "由 x 生成, 不要手改").
+var generatedMark = regexp.MustCompile(`(?i)@generated|do not edit|code generated|auto-?generated|自动生成|不要手改|请勿手改|请勿修改`)
+
+// generated reports whether an ignored path is a generator's output, so the
+// generator (a postinstall, a codegen step) brings it back: a file whose
+// first 512 bytes carry a generated mark, or a directory whose every file
+// does. A symlink or a file without the mark is someone's and is kept.
+func generated(p string) bool {
+	marked := func(f string) bool {
+		h, err := os.Open(f)
+		if err != nil {
+			return false
+		}
+		defer h.Close()
+		b := make([]byte, 512)
+		n, _ := io.ReadFull(h, b)
+		return generatedMark.Match(b[:n])
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return false
+	}
+	if fi.Mode().IsRegular() {
+		return marked(p)
+	}
+	if !fi.IsDir() {
+		return false
+	}
+	ok := true
+	filepath.WalkDir(p, func(f string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() && !(d.Type().IsRegular() && marked(f)) {
+			ok = false
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return ok
 }
 
 // gitRead runs git for its stdout alone, never taking optional locks.
@@ -175,7 +218,7 @@ func keptIgnored(dir string) ([]string, int64, error) {
 	var keep []string
 	var size int64
 	for _, p := range strings.Split(out, "\x00") {
-		if p == "" || isRegenerable(p) {
+		if p == "" || isRegenerable(p) || generated(filepath.Join(dir, p)) {
 			continue
 		}
 		keep = append(keep, strings.TrimSuffix(p, "/"))
