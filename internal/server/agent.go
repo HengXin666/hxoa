@@ -28,6 +28,7 @@ type Server struct {
 	tasks  pstackTasks
 	// activity is what each token and sub-agent is doing, for the panel
 	activity  activity
+	ovHub     ovHub
 	push      pusher  // heartbeat and token events to an outside receiver
 	wsync     syncMgr // workspace sync with a peer hxoad
 	remotes   remoteScan
@@ -472,6 +473,7 @@ func (s *Server) AgentHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/gzip")
 		return q.Get("path"), s.maskedTar(c, q.Get("path"), w, q.Get("all") != "1")
 	})
+	s.overviewRoutes(mux) // read-only bot overview, its own token (#1115)
 	h("/v1/gh/attach", "gh-attach", s.ghAttach)
 	h("/v1/ws/pull", "ws-pull", s.wsPull)
 	h("/v1/ws/push", "ws-push", s.wsPush)

@@ -39,6 +39,13 @@ type PushConfig struct {
 	URL    string `json:"url,omitempty"`
 	Secret string `json:"secret,omitempty"`
 	Every  int    `json:"every,omitempty"`
+	// Overview: the receiver's Ed25519 public key (base64) that signs read-only
+	// overview tokens, the browser origins allowed to read /v1/overview, and
+	// revoked token ids (HX-AIOA #1115). Empty fields keep the saved ones for
+	// the same URL.
+	OverviewKey     string   `json:"overview_key,omitempty"`
+	OverviewOrigins []string `json:"overview_origins,omitempty"`
+	OverviewRevoked []string `json:"overview_revoked,omitempty"`
 }
 
 func (c PushConfig) every() time.Duration {
@@ -72,6 +79,22 @@ func (s *Store) SetPush(c PushConfig) (PushConfig, error) {
 	}
 	if c.Secret == "" && s.push.URL == c.URL {
 		c.Secret = s.push.Secret
+	}
+	if s.push.URL == c.URL {
+		if c.OverviewKey == "" {
+			c.OverviewKey = s.push.OverviewKey
+		}
+		if c.OverviewOrigins == nil {
+			c.OverviewOrigins = s.push.OverviewOrigins
+		}
+		if c.OverviewRevoked == nil {
+			c.OverviewRevoked = s.push.OverviewRevoked
+		}
+	}
+	if c.OverviewKey != "" {
+		if _, err := parseOverviewKey(c.OverviewKey); err != nil {
+			return s.push, err
+		}
 	}
 	if len(c.Secret) < 16 {
 		return s.push, errors.New("签名密钥至少 16 个字符")
@@ -146,6 +169,8 @@ type PushStatus struct {
 	URL       string    `json:"url"`
 	Every     int       `json:"every"`
 	HasSecret bool      `json:"has_secret"`
+	// HasOverviewKey: a key to verify overview tokens is set (#1115)
+	HasOverviewKey bool `json:"has_overview_key"`
 	LastAt    time.Time `json:"last_at,omitempty"`
 	LastOK    bool      `json:"last_ok"`
 	LastErr   string    `json:"last_error,omitempty"`
@@ -410,7 +435,7 @@ func (s *Server) pushStatus() PushStatus {
 	if every == 0 && cfg.URL != "" {
 		every = pushEveryDef
 	}
-	return PushStatus{URL: cfg.URL, Every: every, HasSecret: cfg.Secret != "", LastAt: s.push.lastAt, LastOK: s.push.lastOK,
+	return PushStatus{URL: cfg.URL, Every: every, HasSecret: cfg.Secret != "", HasOverviewKey: cfg.OverviewKey != "", LastAt: s.push.lastAt, LastOK: s.push.lastOK,
 		LastErr: s.push.lastErr, Sent: s.push.sent, Dropped: s.push.dropped}
 }
 
