@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.30.17"
+const ServerVersion = "hxoad/2.31.0"
 
 type Server struct {
 	Store  *Store
@@ -37,6 +37,7 @@ type Server struct {
 	copies    copyHosts // export replicas for container copies
 	copyWatch copyWatch
 	recycle   recycler // reclaims agents' temp connections and worktrees (recycle.go)
+	ghd       ghDirect // GitHub data pulled with the local gh for the browser (ghdirect.go)
 	// Alert receives a container copy that went quiet with unpushed edits; nil sends nothing
 	Alert Alerter
 }
@@ -150,6 +151,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.startSync()
 	s.startCopyWatch()
 	s.startRecycle()
+	s.startGhDirect()
 	s.refreshAllRemotes()
 	mux := http.NewServeMux()
 	h := func(path, op string, fn func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error)) {
@@ -476,6 +478,7 @@ func (s *Server) AgentHandler() http.Handler {
 		return q.Get("path"), s.maskedTar(c, q.Get("path"), w, q.Get("all") != "1")
 	})
 	s.overviewRoutes(mux) // read-only bot overview, its own token (#1115)
+	s.ghDirectRoutes(mux) // read-only GitHub data, overview token (#109)
 	h("/v1/gh/attach", "gh-attach", s.ghAttach)
 	h("/v1/ws/pull", "ws-pull", s.wsPull)
 	h("/v1/ws/push", "ws-push", s.wsPush)
