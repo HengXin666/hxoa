@@ -233,7 +233,13 @@ func (s *Server) pushEvent(e Event) {
 
 // tokenEvent queues one token event; it never blocks.
 func (s *Server) tokenEvent(event string, t *Token, ws *Workspace) {
-	if t == nil || s.push.q == nil || s.Store.Push().URL == "" {
+	url := s.Store.Push().URL
+	if t == nil || url == "" {
+		return
+	}
+	now := time.Now()
+	s.audit.add(s.Store.DataDir(), pushConn(url), event, t, ws, now)
+	if s.push.q == nil {
 		return
 	}
 	switch event {
@@ -243,7 +249,7 @@ func (s *Server) tokenEvent(event string, t *Token, ws *Workspace) {
 		s.push.mu.Unlock()
 	}
 	m := s.pushBase("token")
-	m.Event, m.Token = event, tokenPublic(t)
+	m.At, m.Event, m.Token = now, event, tokenPublic(t)
 	if ws != nil {
 		m.Workspace = &PushWSRef{ID: ws.ID, Name: ws.Name}
 	}

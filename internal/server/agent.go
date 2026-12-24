@@ -29,9 +29,10 @@ type Server struct {
 	// activity is what each token and sub-agent is doing, for the panel
 	activity  activity
 	ovHub     ovHub
-	ovExt     ovExt   // rows Hub forwards for agents hxoad cannot see (#1115 P3)
-	push      pusher  // heartbeat and token events to an outside receiver
-	wsync     syncMgr // workspace sync with a peer hxoad
+	ovExt     ovExt      // rows Hub forwards for agents hxoad cannot see (#1115 P3)
+	push      pusher     // heartbeat and token events to an outside receiver
+	audit     tokenAudit // token events kept here for /v1/overview/audit (#108)
+	wsync     syncMgr    // workspace sync with a peer hxoad
 	remotes   remoteScan
 	copies    copyHosts // export replicas for container copies
 	copyWatch copyWatch
