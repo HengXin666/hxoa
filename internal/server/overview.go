@@ -48,6 +48,9 @@ type OverviewClaims struct {
 	Grps []string `json:"grps,omitempty"`
 	// Hosts are the hosts (as in the Host header) the token is good for.
 	Hosts []string `json:"hosts"`
+	// Audit are the push connection ids whose token events the holder may
+	// read (/v1/overview/audit); only the owner's own token carries it.
+	Audit []string `json:"audit,omitempty"`
 	Iat   int64    `json:"iat"`
 	Exp   int64    `json:"exp"`
 	Jti   string   `json:"jti"`
@@ -363,6 +366,7 @@ func (s *Server) overviewRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, Overview{Now: now, Host: s.ovHostName(), Seq: seq, Rows: filterRows(s.overviewRows(now), c)})
 	})
 	mux.HandleFunc("/v1/overview/events", s.overviewEvents)
+	mux.HandleFunc("/v1/overview/audit", s.overviewAudit)
 	mux.HandleFunc("/v1/overview/stream", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodOptions {
 			w.WriteHeader(405)
