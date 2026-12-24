@@ -248,3 +248,13 @@ hxoad sync status                                     # 最后同步时间, 待�
 把面板和 agent API 放在同一个域名下 (例如 VPS 上用雷池/nginx 反代): `/v1/` 转给 7070, 其余转给 7071, 并设 `HXOA_PUBLIC_URL=https://你的域名`, 连接提示就会带这个地址。用 `none` 模式交给雷池认证时, 记得让 `/v1/` 不走雷池的身份认证, 否则 hxoa 客户端连不上 (它用令牌认证)。
 
 改前端: `cd web/ui && npm install && npm run dev` (把 `/api` 代理到本机 7071), 改完 `npm run build` 并提交 `web/static`。
+
+## GitHub 直连 (/v1/github/*)
+
+HX-AIOA 的 GitHub 页先直接读 hxoad, 不等 Hub 的低频快照。hxoad 每 30 分钟用本机 `gh` 的登录 (`gh api` 子进程, hxoad 不读也不存 GitHub 令牌) 拉一次: 走势 (一次 GraphQL, 补历史时多翻最多 10 页), 动态 (`/users/<login>/events`), 关注仓库的开着的 PR / Issue 与最近 CI。失败按 5, 10, 20, 30 分钟退避, 一个仓库失败不影响其它; 同一时间只跑一轮。
+
+- 数据存在数据目录的 `github-direct.json` (0600), 重启后照样能读
+- 关注清单: 环境变量 `HXOA_GITHUB_TRACKED=owner/a,owner/b` 优先; 没设就用推送密钥签名问一次 Hub 的 `GET /api/v1/github/tracked`, 拿到后缓存, 不再问
+- 五个只读端点: `repos`, `repos/{owner}/{name}`, `daily?days=&tz=` (东区分钟数), `trend?tz=&repo=` (IANA 时区), `activity?since=&until=`, 回应与 Hub 的 `/api/v1/github/*` 同形; 用总览令牌, 来源限制同总览, `ctx:` 账号的令牌回 403
+- 还没拉到数据时回 503 `github_not_ready` (浏览器改读 Hub); 不直连的路径 (如 history) 回 400 `github_not_direct`; 从不为 "没数据" 回 404
+- 错误写进状态文件和日志前都隐去 `ghp_...` / `github_pat_...` / `Bearer ...`
