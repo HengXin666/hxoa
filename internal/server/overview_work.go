@@ -81,7 +81,7 @@ func (l *workLog) segs(k workKey) []workSeg {
 type workDay struct {
 	Day  string      `json:"day"` // 2006-01-02, UTC+8
 	MS   int64       `json:"ms"`
-	Segs [][2]string `json:"segs,omitempty"` // RFC3339 start, end; today only
+	Segs [][2]string `json:"segs,omitempty"` // RFC3339 start, end; today and yesterday only
 }
 
 // dayStart is the UTC+8 midnight at or before t.
@@ -90,9 +90,13 @@ func dayStart(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, overviewTZ)
 }
 
+// segDays is how many days, newest first, carry stretches for the time bar.
+const segDays = 2
+
 // workDays splits stretches by UTC+8 day, newest first, up to days days; a
-// stretch still open (running) is extended to now by the caller. Today keeps
-// its stretches for the time bar.
+// stretch still open (running) is extended to now by the caller. Today and
+// yesterday keep their stretches (segDays) for the time bar, whose "last 3h /
+// 6h" view crosses UTC+8 midnight.
 func workDays(segs []workSeg, now time.Time, days int) []workDay {
 	today := dayStart(now)
 	out := make([]workDay, days)
@@ -113,8 +117,8 @@ func workDays(segs []workSeg, now time.Time, days int) []workDay {
 			idx := int(today.Sub(d0).Round(time.Hour) / (24 * time.Hour))
 			if idx >= 0 && idx < days {
 				out[idx].MS += e.Sub(s).Milliseconds()
-				if idx == 0 {
-					out[0].Segs = append(out[0].Segs, [2]string{s.UTC().Format(time.RFC3339), e.UTC().Format(time.RFC3339)})
+				if idx < segDays {
+					out[idx].Segs = append(out[idx].Segs, [2]string{s.UTC().Format(time.RFC3339), e.UTC().Format(time.RFC3339)})
 				}
 			}
 			s = e

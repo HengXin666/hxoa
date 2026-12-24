@@ -63,6 +63,13 @@ func TestWorkLogAcrossMidnightBeijing(t *testing.T) {
 	if d[1].Day != "2026-12-23" || time.Duration(d[1].MS)*time.Millisecond != 30*time.Minute {
 		t.Fatalf("yesterday %+v", d[1])
 	}
+	// the time bar's last 3h / 6h view crosses midnight: yesterday keeps its stretch too
+	if len(d[0].Segs) != 1 || len(d[1].Segs) != 1 || d[1].Segs[0][0] != bj("2026-12-23 23:30").UTC().Format(time.RFC3339) {
+		t.Fatalf("segs today %v yesterday %v", d[0].Segs, d[1].Segs)
+	}
+	if d := workDays(l.segs(k), bj("2026-12-26 08:00"), 3); len(d[2].Segs) != 0 {
+		t.Fatalf("older than yesterday keeps no stretches: %v", d[2].Segs)
+	}
 }
 
 func TestWorkLogKeepsThirtyDays(t *testing.T) {
