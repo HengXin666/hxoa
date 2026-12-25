@@ -40,6 +40,9 @@ const (
 	watchSecretMin  = 16
 	watchBodyMax    = 8 << 20
 	watchHookRespMx = 64 << 10
+	// watchCarryMax caps the messages a callback carries (HX-AIOA #1427):
+	// a bigger page is left out and the receiver fetches it itself.
+	watchCarryMax = 1 << 20
 )
 
 type WatchHook struct {
@@ -283,7 +286,7 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 	w.mu.Lock()
 	sp := e.Spec
 	w.mu.Unlock()
-	fp, perr := w.poll(sp)
+	fp, msgs, perr := w.poll(sp)
 
 	w.mu.Lock()
 	if w.m[sp.ID] != e { // deleted or replaced meanwhile
@@ -324,7 +327,10 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 		return
 	}
 
-	stop, cerr := w.callback(sp, lost)
+	if lost {
+		msgs = nil
+	}
+	stop, cerr := w.callback(sp, lost, msgs)
 	if lost {
 		return
 	}
@@ -343,11 +349,12 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 	w.saveLocked()
 }
 
-// poll GETs the messages and returns their fingerprint.
-func (w *turnWatch) poll(sp WatchSpec) (string, error) {
+// poll GETs the messages and returns their fingerprint and the messages
+// array as polled, which the callback carries (HX-AIOA #1427).
+func (w *turnWatch) poll(sp WatchSpec) (string, json.RawMessage, error) {
 	req, err := http.NewRequest("GET", sp.URL, nil)
 	if err != nil {
-		return "", errors.New("bad url")
+		return "", nil, errors.New("bad url")
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", ServerVersion)
@@ -356,15 +363,15 @@ func (w *turnWatch) poll(sp WatchSpec) (string, error) {
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return "", errors.New("poll failed") // the error text carries the URL
+		return "", nil, errors.New("poll failed") // the error text carries the URL
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return "", errors.New("poll status " + strconv.Itoa(resp.StatusCode))
+		return "", nil, errors.New("poll status " + strconv.Itoa(resp.StatusCode))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, watchBodyMax))
 	if err != nil {
-		return "", errors.New("poll read failed")
+		return "", nil, errors.New("poll read failed")
 	}
 	return watchFingerprint(raw)
 }
@@ -373,16 +380,17 @@ func (w *turnWatch) poll(sp WatchSpec) (string, error) {
 // role, jobStatus, whether error is set, each tool call's name and status,
 // and the media + artifacts count. Text is left out so streaming does not
 // count as a change.
-func watchFingerprint(raw []byte) (string, error) {
+func watchFingerprint(raw []byte) (string, json.RawMessage, error) {
+	arr := json.RawMessage(raw)
 	var msgs []map[string]any
 	if err := json.Unmarshal(raw, &msgs); err != nil {
 		var obj struct {
-			Messages *[]map[string]any `json:"messages"`
+			Messages json.RawMessage `json:"messages"`
 		}
-		if err := json.Unmarshal(raw, &obj); err != nil || obj.Messages == nil {
-			return "", errors.New("no messages array")
+		if err := json.Unmarshal(raw, &obj); err != nil || json.Unmarshal(obj.Messages, &msgs) != nil || msgs == nil {
+			return "", nil, errors.New("no messages array")
 		}
-		msgs = *obj.Messages
+		arr = obj.Messages
 	}
 	h := sha256.New()
 	for _, m := range msgs {
@@ -402,7 +410,7 @@ func watchFingerprint(raw []byte) (string, error) {
 		}
 		fmt.Fprintf(h, "\x1f%d\x1e", n)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), arr, nil
 }
 
 func scalar(v any) string {
@@ -450,7 +458,10 @@ func randUUID() string {
 }
 
 // callback POSTs the signed body; stop is the receiver's "watching": false.
-func (w *turnWatch) callback(sp WatchSpec, lost bool) (stop bool, err error) {
+// msgs is the messages array this poll got; it rides along as "messages"
+// so the receiver need not fetch the conversation again (HX-AIOA #1427),
+// unless it is over watchCarryMax.
+func (w *turnWatch) callback(sp WatchSpec, lost bool, msgs json.RawMessage) (stop bool, err error) {
 	body := map[string]any{}
 	json.Unmarshal(sp.Body, &body)
 	now := time.Now().Unix()
@@ -459,6 +470,8 @@ func (w *turnWatch) callback(sp WatchSpec, lost bool) (stop bool, err error) {
 	body["via"] = "hxoad"
 	if lost {
 		body["watch"] = "lost"
+	} else if len(msgs) > 0 && len(msgs) <= watchCarryMax {
+		body["messages"] = msgs
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {

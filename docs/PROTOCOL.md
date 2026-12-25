@@ -332,9 +332,10 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 第一次取到只记指纹; 之后指纹变了立刻回调; 距上次变化 (或第一次取到) 满 `quiet_s` 且这段安静没补过, 回调一次。
 连续 5 次取不到 (连不上, 非 2xx, 不是带消息数组的 JSON) 回调一次, 请求体多 `"watch":"lost"`, 然后删掉。`until` 到了删掉。
 
-回调与 BotArk 网关回调同一签名: `POST hook.url`, 请求体 raw = `body` 合并 `{"id":"<随机>","createdAt":<unix 秒>,"via":"hxoad"}`, 头
+回调与 BotArk 网关回调同一签名: `POST hook.url`, 请求体 raw = `body` 合并 `{"id":"<随机>","createdAt":<unix 秒>,"via":"hxoad","messages":[...]}`, 头
 `X-Webhook-Id: <hook.id>`, `X-Webhook-Timestamp: <unix 秒>`, `X-Webhook-Delivery: <随机 uuid>`,
 `X-Webhook-Signature: sha256=<hex(HMAC-SHA256(hook.secret, ts + "." + raw))>`。
+`messages` 是触发这次回调的那次轮询取到的消息数组原文 (`url` 回的数组, 或它的 `messages` 字段), 接收方直接用, 不必再取一次会话 (HX-AIOA #1427); 超过 1MiB 或 `"watch":"lost"` 时不带, 接收方自己取。签名照旧覆盖整个 raw。
 回复 2xx 且 JSON 里 `"watching": false` 就删掉这条; 非 2xx 或连不上, 下一次轮询再发。
 状态 (含 token 与 secret) 存数据目录的 `watches.json` (0600, 有变化才写), 启动时读回续盯; 日志里没有 token, secret 与 url。
 

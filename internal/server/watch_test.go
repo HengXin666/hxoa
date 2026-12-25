@@ -190,6 +190,11 @@ func TestWatchCallbacks(t *testing.T) {
 	if got["type"] != "message.completed" || got["replyTo"] != "mid" || got["via"] != "hxoad" || got["id"] == "" || got["createdAt"] == nil || got["watch"] != nil {
 		t.Fatalf("body %v", got)
 	}
+	// the callback carries the messages this poll got (HX-AIOA #1427), so CF does not fetch them again
+	carried, _ := got["messages"].([]any)
+	if len(carried) != 2 || carried[1].(map[string]any)["id"] != "m2" || carried[1].(map[string]any)["text"] != "streaming..." {
+		t.Fatalf("messages %v", got["messages"])
+	}
 	s.turns.tick(at(20))
 	s.turns.tick(at(30))
 	if h.count() != 1 {
@@ -232,7 +237,7 @@ func TestWatchLostAfterFails(t *testing.T) {
 		t.Fatal("before lost", h.count(), s.turns.list())
 	}
 	s.turns.tick(t0.Add(25 * time.Second))
-	if h.count() != 1 || h.last()["watch"] != "lost" || h.last()["replyTo"] != "mid" {
+	if h.count() != 1 || h.last()["watch"] != "lost" || h.last()["replyTo"] != "mid" || h.last()["messages"] != nil {
 		t.Fatal("lost callback", h.count())
 	}
 	if len(s.turns.list()) != 0 {
@@ -349,14 +354,37 @@ func TestWatchLoop(t *testing.T) {
 	}
 }
 
+func TestWatchCarryCap(t *testing.T) {
+	s, admin := watchServer(t)
+	b, h := newFakeBotArk(t), newFakeHook(t)
+	adminDo(s, "PUT", "/v1/admin/watch", admin, watchBody(b, h, `"quiet_s":0,`))
+	t0 := time.Now()
+	s.turns.tick(t0)
+	b.edit(func(m []map[string]any) {
+		m[1]["jobStatus"] = "done"
+		m[1]["text"] = strings.Repeat("x", watchCarryMax)
+	})
+	s.turns.tick(t0.Add(5 * time.Second))
+	if h.count() != 1 || h.last()["messages"] != nil || h.last()["replyTo"] != "mid" {
+		t.Fatal("over the cap: callback without messages", h.count())
+	}
+}
+
 func TestWatchFingerprint(t *testing.T) {
-	a, err := watchFingerprint([]byte(`[{"id":"1","role":"assistant","text":"a","media":[1]}]`))
-	b, _ := watchFingerprint([]byte(`{"messages":[{"id":"1","role":"assistant","content":"bbb","artifacts":[2]}]}`))
-	c, _ := watchFingerprint([]byte(`{"messages":[{"id":"1","role":"assistant","artifacts":[2,3]}]}`))
+	a, am, err := watchFingerprint([]byte(`[{"id":"1","role":"assistant","text":"a","media":[1]}]`))
+	b, bm, _ := watchFingerprint([]byte(`{"messages":[{"id":"1","role":"assistant","content":"bbb","artifacts":[2]}]}`))
+	c, _, _ := watchFingerprint([]byte(`{"messages":[{"id":"1","role":"assistant","artifacts":[2,3]}]}`))
 	if err != nil || a != b || a == c {
 		t.Fatal("fingerprint", err, a, b, c)
 	}
-	if _, err := watchFingerprint([]byte(`{"x":1}`)); err == nil {
+	// the messages array as polled, whichever shape the page has (HX-AIOA #1427)
+	if string(am) != `[{"id":"1","role":"assistant","text":"a","media":[1]}]` || string(bm) != `[{"id":"1","role":"assistant","content":"bbb","artifacts":[2]}]` {
+		t.Fatalf("messages %s %s", am, bm)
+	}
+	if _, _, err := watchFingerprint([]byte(`{"messages":null}`)); err == nil {
+		t.Fatal("null messages accepted")
+	}
+	if _, _, err := watchFingerprint([]byte(`{"x":1}`)); err == nil {
 		t.Fatal("no messages accepted")
 	}
 }
