@@ -223,7 +223,7 @@ func call(c *config, method, path string, q url.Values, body any, out any) error
 			timeout = time.Duration(m.Timeout+30) * time.Second
 		}
 	}
-	resp, raw, err := sendRetry(&http.Client{Timeout: timeout}, newReq, retryable(method, path))
+	resp, raw, retried, err := sendRetry(&http.Client{Timeout: timeout}, newReq, retryFor(method, path, body))
 	if err != nil {
 		return err
 	}
@@ -239,6 +239,9 @@ func call(c *config, method, path string, q url.Values, body any, out any) error
 		msg := pe.Code + ": " + pe.Error
 		if pe.Current != "" {
 			msg += " (当前 v=" + pe.Current + ")"
+		}
+		if retried {
+			msg += "; 之前一次的回复在边缘丢了, 那次可能已生效"
 		}
 		switch pe.Code {
 		case proto.CodeConflict:
