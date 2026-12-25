@@ -406,7 +406,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if c.strict && c.mask != nil {
 			out, err = c.mask.strictGrep(c.root, c.scope, &req)
 		} else {
-			out, err = scopedGrep(c.root, c.scope, &req)
+			out, err = scopedGrep(c.root, c.scope, &req, c.mask.grepView())
 		}
 		if err != nil {
 			return req.Pattern, err
@@ -450,6 +450,7 @@ func (s *Server) AgentHandler() http.Handler {
 			return req.Cmd, err
 		}
 		out.Gated = gated
+		c.mask.maskRunEnd(out)
 		writeJSON(w, 200, out)
 		return req.Cmd, nil
 	})
@@ -488,6 +489,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return q.Get("id"), err
 		}
+		c.mask.maskRunEnd(out)
 		writeJSON(w, 200, out)
 		return q.Get("id"), nil
 	})

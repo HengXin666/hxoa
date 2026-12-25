@@ -15,12 +15,8 @@ import (
 // search, and the secret itself (or a piece of it) finds nothing. The search
 // is local and read-only, and the reply is masked like any other
 func (m *maskSet) strictGrep(root string, scope []string, req *proto.GrepReq) (*proto.TextReply, error) {
-	max := req.Max
-	if max <= 0 {
-		max = 200
-	}
 	sub := *req
-	sub.Fixed, sub.Max = false, 1<<20
+	sub.Fixed = false
 	if req.Fixed {
 		sub.Pattern = regexp.QuoteMeta(req.Pattern)
 	}
@@ -28,31 +24,18 @@ func (m *maskSet) strictGrep(root string, scope []string, req *proto.GrepReq) (*
 	for _, r := range m.rules {
 		also = append(also, grepLiteral(r.Secret, r.ICase))
 	}
-	out, err := scopedGrep(root, scope, &sub, also...)
-	if err != nil || out.Text == "" {
-		return out, err
-	}
 	match := grepMatch(req)
-	var keep []string
-	for _, l := range strings.Split(strings.TrimSuffix(out.Text, "\n"), "\n") {
-		if v := m.OutS(l); v != l {
-			if loc := grepHead.FindStringIndex(v); loc != nil {
-				v = v[loc[1]:]
-			}
-			if !match(v) {
-				continue
-			}
+	return scopedGrep(root, scope, &sub, func(l string) (string, bool) {
+		v := m.OutS(l)
+		if v == l {
+			return v, true
 		}
-		keep = append(keep, l)
-	}
-	out.Text = ""
-	if len(keep) > max {
-		keep, out.Truncated = keep[:max], true
-	}
-	if len(keep) > 0 {
-		out.Text = strings.Join(keep, "\n") + "\n"
-	}
-	return out, nil
+		text := v
+		if loc := grepHead.FindStringIndex(v); loc != nil {
+			text = v[loc[1]:]
+		}
+		return v, match(text)
+	}, also...)
 }
 
 // grepHead is the "path:line:" grep puts before each matching line
