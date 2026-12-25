@@ -312,7 +312,6 @@ func (u *relayUp) session() (bool, error) {
 	defer c.Close()
 	done := make(chan struct{})
 	defer close(done)
-	go u.pinger(c, done)
 	up := false
 	for {
 		c.SetReadDeadline(time.Now().Add(2 * hb))
@@ -328,10 +327,14 @@ func (u *relayUp) session() (bool, error) {
 			continue
 		}
 		if hello := u.onFrame(data); hello {
-			up = true
 			u.mu.Lock()
 			hb = u.heartbeat
 			u.mu.Unlock()
+			if !up {
+				// hello 带来 Hub 的 heartbeatS 后才起心跳, 否则首轮按默认 30 秒等
+				go u.pinger(c, done)
+			}
+			up = true
 		}
 	}
 }
