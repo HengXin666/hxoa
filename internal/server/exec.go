@@ -15,7 +15,8 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-func doGrep(root string, req *proto.GrepReq) (*proto.TextReply, error) {
+// doGrep searches for req.Pattern and every pattern in also (any one matches)
+func doGrep(root string, req *proto.GrepReq, also ...string) (*proto.TextReply, error) {
 	if req.Pattern == "" {
 		return nil, errf(proto.CodeBadRequest, "pattern 为空")
 	}
@@ -44,7 +45,7 @@ func doGrep(root string, req *proto.GrepReq) (*proto.TextReply, error) {
 		if req.Glob != "" {
 			args = append(args, "-g", req.Glob)
 		}
-		args = append(args, "-e", req.Pattern, dir)
+		args = append(grepPats(args, req.Pattern, also), dir)
 	} else {
 		bin = "grep"
 		args = []string{"-rnI", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=.hxoa"}
@@ -59,7 +60,7 @@ func doGrep(root string, req *proto.GrepReq) (*proto.TextReply, error) {
 		if req.Glob != "" {
 			args = append(args, "--include="+req.Glob)
 		}
-		args = append(args, "-e", req.Pattern, dir)
+		args = append(grepPats(args, req.Pattern, also), dir)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -80,6 +81,14 @@ func doGrep(root string, req *proto.GrepReq) (*proto.TextReply, error) {
 	}
 	r.Text = strings.Join(lines, "\n") + "\n"
 	return r, nil
+}
+
+func grepPats(args []string, pat string, also []string) []string {
+	args = append(args, "-e", pat)
+	for _, p := range also {
+		args = append(args, "-e", p)
+	}
+	return args
 }
 
 // writeTar streams a gzip tarball of a subtree, skipping heavy dirs. keep,

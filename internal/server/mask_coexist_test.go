@@ -66,16 +66,14 @@ func TestMaskCoexistRuleSaves(t *testing.T) {
 	}
 }
 
-// A drawn alias needs only to differ from the other rules: with every 3-byte
-// candidate already in the workspace it is still drawn, fast
+// A drawn alias needs only to differ from the other rules: with every
+// candidate shaped like the secret already in the workspace it is still drawn, fast
 func TestMaskAutoAliasCrowdedWorkspace(t *testing.T) {
 	root := t.TempDir()
 	var b strings.Builder
-	for _, x := range aliasChars {
-		for _, y := range aliasChars {
-			for _, z := range aliasChars {
-				b.WriteString(string([]rune{x, y, z}) + " ")
-			}
+	for _, x := range aliasChars[26:52] {
+		for _, y := range aliasDigits {
+			b.WriteString(string([]rune{x, y, '!'}) + " ")
 		}
 	}
 	os.WriteFile(filepath.Join(root, "all.txt"), []byte(b.String()), 0o644)

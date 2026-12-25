@@ -401,7 +401,13 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		out, err := scopedGrep(c.root, c.scope, &req)
+		var out *proto.TextReply
+		var err error
+		if c.strict && c.mask != nil {
+			out, err = c.mask.strictGrep(c.root, c.scope, &req)
+		} else {
+			out, err = scopedGrep(c.root, c.scope, &req)
+		}
 		if err != nil {
 			return req.Pattern, err
 		}

@@ -530,8 +530,17 @@ func strictGhOK(args []string) error {
 			}
 		}
 	}
+	ep := -1
+	if sub == "api" {
+		ep = ghAPIEndpoint(args)
+	}
 	for i, a := range args[1:] {
+		if i+1 == ep && strictAPIPath(a) {
+			continue // an API path (/user), not a file
+		}
 		switch {
+		case sub == "api" && strictOptIs(a, "--hostname"):
+			return errStrictCmd // the token would go to another host
 		case strictOptIs(a, "--input"), strictOptIs(a, "--body-file"), strictOptIs(a, "--notes-file"),
 			strictOptIs(a, "--template"), strictOptIs(a, "--recover"):
 			return errStrictCmd
@@ -552,4 +561,37 @@ func strictGhOK(args []string) error {
 		}
 	}
 	return nil
+}
+
+// ghAPIValue are the gh api options whose value is the next word
+var ghAPIValue = map[string]bool{"-X": true, "--method": true, "-F": true, "--field": true, "-f": true,
+	"--raw-field": true, "-H": true, "--header": true, "--hostname": true, "--input": true, "-q": true,
+	"--jq": true, "-t": true, "--template": true, "--cache": true, "-p": true, "--preview": true}
+
+// ghAPIEndpoint is the index in args (args[0] is "api") of the endpoint, the
+// first word that is neither an option nor an option's value; -1 when none
+func ghAPIEndpoint(args []string) int {
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			if i+1 < len(args) {
+				return i + 1
+			}
+			return -1
+		case strings.HasPrefix(a, "-"):
+			if ghAPIValue[a] {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return -1
+}
+
+// strictAPIPath is a gh api endpoint written as a path from the API root
+// (/user, /repos/o/r/issues?state=all); gh never opens it as a file
+func strictAPIPath(a string) bool {
+	return strings.HasPrefix(a, "/") && !strings.HasPrefix(a, "//") && !strings.Contains(a+"/", "/../")
 }
