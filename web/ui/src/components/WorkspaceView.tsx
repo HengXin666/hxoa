@@ -30,6 +30,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectAction } from "@/components/ui/select";
 import OpsTable from "@/components/OpsCard";
 import HomeLibConnections from "@/components/HomeLibConnections";
+import { splitTemp, TempFold } from "@/components/TempFold";
 import { PstackBadge, PstackSelect } from "@/components/PstackLevel";
 import { SettingRow, WorkspacePathRow } from "@/components/SettingRow";
 import { MappingRows, MirrorBadge } from "@/components/Placeholders";
@@ -184,21 +185,26 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
         </HomeLibConnections>
       </div>
     );
+  const { shown, folded } = splitTemp(ws.tokens);
+  const row = (t: TokenView) => (
+    <TokenRow
+      key={t.id}
+      t={t}
+      wsDefault={ws.pstack_default}
+      run={run}
+      onPrompt={onPrompt}
+      home={homeWs && t.home ? `${homeWs.name} 里的 ${homeLabel(t) ?? "?"}` : undefined}
+    />
+  );
   return (
     <div className="grid gap-4">
       {intro}
       <div className="bg-card divide-y rounded-xl border">
         {ws.tokens.length === 0 && <p className="text-muted-foreground px-4 py-6 text-center text-sm">还没有连接。在下面给 AI 起个名字, 新建一个。</p>}
-        {ws.tokens.map((t) => (
-          <TokenRow
-            key={t.id}
-            t={t}
-            wsDefault={ws.pstack_default}
-            run={run}
-            onPrompt={onPrompt}
-            home={homeWs && t.home ? `${homeWs.name} 里的 ${homeLabel(t) ?? "?"}` : undefined}
-          />
-        ))}
+        {shown.map(row)}
+        <TempFold count={folded.length}>
+          <div className="divide-y border-t">{folded.map(row)}</div>
+        </TempFold>
         {form}
       </div>
     </div>

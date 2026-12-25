@@ -8,6 +8,7 @@ Agent 调度会给工作区建大量连接 (AIOA 映射每个 Agent 一把令牌
 | --- | --- | --- |
 | 用户的 (`kind: "user"`) | 面板里建的工作区与连接; 没带 `temp` 的一律算这类, 老数据也是 | 永不 |
 | 临时的 (`kind: "temp"`) | 建连接时带 `"temp": true` (AIOA 映射颁发的), 或配对生成的 home 库令牌 (`auto`); 建工作区时带 `"temp": true` | 过了交接期才回收 |
+| 旧的 Agent 连接 (`kind: "temp"`, 无 `recycle_at`) | 标签 `agent-<n>` 但没带 `temp` (#87 之前 AIOA 颁发的); 它配对的 home 库令牌也显示为临时; 只在列表里折叠 (#124) | 本身不回收 |
 
 `GET /api/state` 每个工作区多 `kind` 与 `temp_tokens` (临时连接数, 给列表折叠用), 每个连接多 `kind` 与 `recycle_at` (临时连接一直闲着的话哪天回收)。`PATCH /api/tokens/{id}` 可改 `temp` 与 `keep` (保留, 不回收)。
 

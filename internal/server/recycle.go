@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -65,6 +66,13 @@ func (c RecycleConfig) idle() time.Duration {
 
 // IsTemp reports whether the token is an agent's temporary connection.
 func (t *Token) IsTemp() bool { return t.Temp || t.Auto }
+
+// legacyAgentLabel is how AIOA labelled the tokens it minted before temp existed
+var legacyAgentLabel = regexp.MustCompile(`^agent-\d+$`)
+
+// looksTemp reports whether the panel folds the token away as an agent's:
+// temp, or an AIOA agent-N token minted before temp; recycling still uses IsTemp
+func (t *Token) looksTemp() bool { return t.Temp || legacyAgentLabel.MatchString(t.Label) }
 
 // lastActive is the token's last request, or its creation when it never made one.
 func (t *Token) lastActive() time.Time {
