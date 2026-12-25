@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +16,11 @@ import (
 //
 //	GET /v1/aioa/ctx/listen?cursor&wait&format   触发环里 cursor 之后第一条, 没有就挂起
 //	GET /v1/aioa/ctx/stream?cursor&wait          消息环里 cursor 之后的批 (不带过滤)
-//	GET /v1/aioa/ctx/{board,topics,bridges,messages}  第一次去 Hub 取 (miss) 存起, 之后命中
+//	GET /v1/aioa/ctx/stream?room&topic&from&kind&mention  带过滤的流: hello 说 ctx.stream.match 只有 core 时照协议 ctxStreamMatches 过滤 (#21337)
+//	GET /v1/aioa/ctx/{board,topics,topics/<n>,bridges,messages,search}  第一次去 Hub 取 (miss) 存起, 之后命中; 搜索先按令牌每分钟 10 次限速
 //
-// 答不了就 409 (游标早于副本起点, max_chars, 过滤参数) / 503 (上游没连上) / 401 (上游说令牌失效), CLI 当次回落 CF。
+// 答不了就 409 (游标早于副本起点, max_chars, 切点不只 core 时的过滤参数) / 503 (上游没连上) / 401 (上游说令牌失效), CLI 当次回落 CF。
+// 去 Hub 取数时带 X-Aioa-Relay-Fallback: miss_<new|dirty|expired|scoped> 与 User-Agent hxoad-relay/<版本>, CF 计量里按原因看得到。
 
 const (
 	relayPrefix     = "/v1/aioa/ctx"
@@ -29,6 +32,11 @@ const (
 	relayCodeDown   = "relay_down"
 	relayCodeAuth   = "relay_unauthorized"
 	relayCodeNoPath = "relay_not_found"
+	relayCodeCut    = "relay_cut"
+	relayCodeFilter = "relay_filter"
+	relayFallback   = "X-Aioa-Relay-Fallback"
+	relayTopicRoom  = "X-Ctx-Room"
+	relayStreamKeep = 50 // HX-AIOA CTX_STREAM_FILTER_MAX
 )
 
 var relayHTTP = &http.Client{Timeout: 10 * time.Second}
@@ -36,7 +44,15 @@ var relayHTTP = &http.Client{Timeout: 10 * time.Second}
 // 只读接口里副本从 Hub 取数后缓存的那几个
 var relayCachedReads = map[string]bool{"/ctx/board": true, "/ctx/topics": true, "/ctx/bridges": true, "/ctx/messages": true}
 
-var relayStreamFilters = []string{"room", "topic", "from", "kind", "mention", "agent", "limit"}
+// 流的过滤参数 (HX-AIOA protocol parseCtxStreamFilter); agent 只收窄操作状态, 不挡消息; limit 是一批多少条
+var relayStreamKinds = map[string]bool{"text": true, "image": true, "file": true, "card": true, "feed": true, "mail": true, "bundle": true, "op_state": true, "ask_reply": true}
+
+var (
+	relayTopicPath = regexp.MustCompile(`^/ctx/topics/([0-9]+)$`)
+	relayDigits    = regexp.MustCompile(`^[0-9]+$`)
+)
+
+var relayUA = "hxoad-relay/" + strings.TrimPrefix(ServerVersion, "hxoad/")
 
 func (s *Server) aioaRelayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(relayPrefix+"/", s.aioaRelayHTTP)
@@ -73,7 +89,7 @@ func (s *Server) aioaRelayHTTP(w http.ResponseWriter, r *http.Request) {
 		s.relayListen(w, r, tok)
 	case sub == "/ctx/stream":
 		s.relayStream(w, r, tok)
-	case relayCachedReads[sub]:
+	case relayCachedReads[sub] || sub == relaySearchPath || relayTopicPath.MatchString(sub):
 		s.relayRead(w, r, tok, sub)
 	default:
 		relayFail(w, 404, relayCodeNoPath, "这个接口没有读副本, 请读 Hub")
@@ -211,13 +227,94 @@ func (s *Server) relayListen(w http.ResponseWriter, r *http.Request, tok string)
 	io.WriteString(w, hit.text)
 }
 
+// relayFilter 是流的过滤条件 (同 protocol CtxStreamFilter); 解析不了 (参数不合法) 返回 false, 交给 Hub 报错。
+type relayFilter struct {
+	rooms, from, kinds []string
+	topics             []int64
+	mention, any       bool
+	limit              int
+}
+
+func relayCSV(v string) []string {
+	var out []string
+	for _, x := range strings.Split(v, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func parseRelayFilter(q url.Values) (relayFilter, bool) {
+	f := relayFilter{rooms: relayCSV(q.Get("room")), from: relayCSV(q.Get("from")), kinds: relayCSV(q.Get("kind")), limit: relayBatch}
+	topics := relayCSV(q.Get("topic"))
+	if len(f.rooms) > relayStreamKeep || len(f.from) > relayStreamKeep || len(f.kinds) > relayStreamKeep || len(topics) > relayStreamKeep || len(relayCSV(q.Get("agent"))) > relayStreamKeep {
+		return f, false
+	}
+	for _, t := range topics {
+		n, err := strconv.ParseInt(t, 10, 64)
+		if !relayDigits.MatchString(t) || err != nil {
+			return f, false
+		}
+		f.topics = append(f.topics, n)
+	}
+	for _, k := range f.kinds {
+		if !relayStreamKinds[k] {
+			return f, false
+		}
+	}
+	m := q.Get("mention")
+	f.mention = m == "1" || m == "true"
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			n = 0
+		}
+		if n > 0 && n < relayBatch {
+			f.limit = n
+		}
+	}
+	f.any = len(f.rooms)+len(f.from)+len(f.kinds)+len(f.topics) > 0 || f.mention
+	return f, true
+}
+
+// match 同 protocol ctxStreamMatches: 每种条件之内任一命中, 条件之间都要满足; from 认账号 id 或显示名。
+func (f relayFilter) match(e relayEventHead) bool {
+	has := func(l []string, v string) bool {
+		for _, x := range l {
+			if x == v {
+				return true
+			}
+		}
+		return false
+	}
+	if len(f.rooms) > 0 && !has(f.rooms, e.Room) {
+		return false
+	}
+	if len(f.topics) > 0 {
+		hit := false
+		for _, t := range f.topics {
+			hit = hit || (e.TopicID != nil && *e.TopicID == t)
+		}
+		if !hit {
+			return false
+		}
+	}
+	if len(f.from) > 0 && !has(f.from, e.From) && !has(f.from, e.FromName) {
+		return false
+	}
+	if len(f.kinds) > 0 && !has(f.kinds, e.Kind) {
+		return false
+	}
+	return !f.mention || e.MentionsMe
+}
+
 func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, tok string) {
 	q := r.URL.Query()
-	for _, k := range relayStreamFilters {
-		if q.Has(k) {
-			relayFail(w, 409, relayCodeStale, "读副本只答不带过滤的流, 请读 Hub")
-			return
-		}
+	filter, ok := parseRelayFilter(q)
+	if !ok {
+		relayFail(w, 409, relayCodeFilter, "过滤参数副本判不了, 请读 Hub")
+		return
 	}
 	cur, ok := relayCursor(q)
 	if !ok {
@@ -231,6 +328,10 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, tok string)
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if filter.any && !u.matchCore {
+		relayFail(w, 409, relayCodeCut, "ctx.stream.match 有切面, 带过滤的流请读 Hub")
+		return
+	}
 	c := u.evHead
 	if cur != nil {
 		if *cur < u.since || *cur < u.evFloor {
@@ -244,15 +345,18 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, tok string)
 	next := c
 	_, err = u.park(r, relayWait(q), func() bool {
 		for _, e := range u.events {
-			if e.cursor <= c {
+			if e.Cursor <= c {
 				continue
 			}
-			if len(evs) == relayBatch {
+			if len(evs) == filter.limit {
 				more = true
 				break
 			}
-			evs = append(evs, e.raw)
-			next = e.cursor
+			// 过滤掉的也算扫过, 游标跟上它 (同 Hub 的批游标)
+			next = e.Cursor
+			if filter.match(e.relayEventHead) {
+				evs = append(evs, e.raw)
+			}
 		}
 		return len(evs) > 0
 	})
@@ -280,12 +384,24 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		relayErr(w, err)
 		return
 	}
+	now := time.Now()
 	key := sub + "?" + r.URL.RawQuery
 	u.mu.Lock()
+	// 搜索限速 (同 CF): 经副本的每一次都计, 命中也算
+	if sub == relaySearchPath && !u.allowSearchLocked(now) {
+		u.mu.Unlock()
+		w.Header().Set(relayHeader, "hit")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "超过每分钟限速", "code": "rate_limited"})
+		return
+	}
 	c, ok := u.cache[key]
-	if ok && time.Since(c.at) > relayCacheAge {
+	why := u.gone[key]
+	if ok && (now.Sub(c.at) > relayCacheAge || (c.search != nil && !c.search.fresh(now))) {
 		delete(u.cache, key)
-		ok = false
+		ok, why = false, relayGoneExpired
+	}
+	if why == "" {
+		why = relayGoneNew
 	}
 	gen := u.gen
 	u.mu.Unlock()
@@ -304,6 +420,8 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("User-Agent", relayUA)
+	req.Header.Set(relayFallback, "miss_"+why)
 	if a := r.Header.Get("Accept"); a != "" {
 		req.Header.Set("Accept", a)
 	}
@@ -318,22 +436,51 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		relayErr(w, errRelayDown)
 		return
 	}
-	got := relayCached{status: resp.StatusCode, body: body, ctype: resp.Header.Get("Content-Type"), at: time.Now()}
+	got := relayCached{status: resp.StatusCode, body: body, ctype: resp.Header.Get("Content-Type"), hdr: relayKeepHeaders(resp.Header), at: now, room: r.URL.Query().Get("room")}
+	keep := resp.StatusCode == http.StatusOK
+	if m := relayTopicPath.FindStringSubmatch(sub); m != nil {
+		// 单个议题按它所在的群与它自己的消息作废; 回应没给群 (有任务群, 或旧服务端) 不存
+		got.topic, _ = strconv.ParseInt(m[1], 10, 64)
+		got.room = resp.Header.Get(relayTopicRoom)
+		keep = keep && got.room != "" && got.topic > 0
+	} else if sub == relaySearchPath {
+		got.search = parseRelaySearch(resp.Header.Get(relaySearchHeader), r.URL.Query().Get("q"))
+		keep = keep && got.search != nil
+	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		s.aioa.drop(u, true)
 	} else if resp.StatusCode == http.StatusOK {
 		u.mu.Lock()
-		if u.gen == gen && u.state != linkDead {
+		if !keep {
+			u.goneLocked(key, relayGoneScoped)
+		} else if u.gen == gen && u.state != linkDead {
 			u.cache[key] = got
+			delete(u.gone, key)
 		}
 		u.mu.Unlock()
 	}
 	relayWriteBody(w, got)
 }
 
+// Hub 回应里随正文走的头 (文本格式的游标 "结果太长, #n 及更早的已省略", 议题所在的群, 搜索扫描记录), 命中时原样给回 (#21337)
+var relayPassHeaders = []string{"X-Ctx-Cursor", "X-Ctx-Gap", relayTopicRoom, relaySearchHeader}
+
+func relayKeepHeaders(h http.Header) http.Header {
+	out := http.Header{}
+	for _, k := range relayPassHeaders {
+		if v := h.Get(k); v != "" {
+			out.Set(k, v)
+		}
+	}
+	return out
+}
+
 func relayWriteBody(w http.ResponseWriter, c relayCached) {
 	if c.ctype != "" {
 		w.Header().Set("Content-Type", c.ctype)
+	}
+	for k, v := range c.hdr {
+		w.Header()[k] = v
 	}
 	w.WriteHeader(c.status)
 	w.Write(c.body)
