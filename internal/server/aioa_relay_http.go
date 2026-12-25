@@ -36,6 +36,8 @@ const (
 	relayCodeFilter = "relay_filter"
 	relayFallback   = "X-Aioa-Relay-Fallback"
 	relayTopicRoom  = "X-Ctx-Room"
+	relayReadUntil  = "X-Ctx-Read-Until"
+	relayReadNotes  = "X-Ctx-Read-Notes"
 	relayStreamKeep = 50 // HX-AIOA CTX_STREAM_FILTER_MAX
 )
 
@@ -396,7 +398,7 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	c, ok := u.cache[key]
 	why := u.gone[key]
-	if ok && (now.Sub(c.at) > relayCacheAge || (c.search != nil && !c.search.fresh(now))) {
+	if ok && (now.Sub(c.at) > relayCacheAge || (c.search != nil && !c.search.fresh(now)) || (c.until > 0 && now.UnixMilli() >= c.until)) {
 		delete(u.cache, key)
 		ok, why = false, relayGoneExpired
 	}
@@ -405,8 +407,10 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	gen := u.gen
 	u.mu.Unlock()
-	// 有任务群的搜索命中要让 CF 记跨群读; 发不出去当 miss 去 Hub 取 (CF 照常记)
-	if ok && c.search != nil && len(c.search.notes) > 0 && !u.sendRead(c.search.q, c.search.notes) {
+	// 有任务群时命中要让 CF 记跨群读 (搜索, 单个议题, 议题列表, 群尾巴); 发不出去当 miss 去 Hub 取 (CF 照常记)
+	if ok && c.search != nil && len(c.search.notes) > 0 && !u.sendRead("search", c.search.q, c.search.notes) {
+		ok, why = false, relayGoneDown
+	} else if ok && len(c.notes) > 0 && !u.sendRead(c.what, "", c.notes) {
 		ok, why = false, relayGoneDown
 	}
 	if ok {
@@ -442,11 +446,19 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	got := relayCached{status: resp.StatusCode, body: body, ctype: resp.Header.Get("Content-Type"), hdr: relayKeepHeaders(resp.Header), at: now, room: r.URL.Query().Get("room")}
 	keep := resp.StatusCode == http.StatusOK
+	// 有任务群 (HX-AIOA #1557): 到期时刻与要记跨群读的群
+	got.until, _ = strconv.ParseInt(resp.Header.Get(relayReadUntil), 10, 64)
+	if n, err := url.PathUnescape(resp.Header.Get(relayReadNotes)); err == nil && n != "" {
+		got.notes, got.what = []string{n}, "messages"
+	}
 	if m := relayTopicPath.FindStringSubmatch(sub); m != nil {
-		// 单个议题按它所在的群与它自己的消息作废; 回应没给群 (有任务群, 或旧服务端) 不存
+		// 单个议题按它所在的群与它自己的消息作废; 回应没给群 (旧服务端) 不存
 		got.topic, _ = strconv.ParseInt(m[1], 10, 64)
 		got.room = resp.Header.Get(relayTopicRoom)
+		got.what = "topic"
 		keep = keep && got.room != "" && got.topic > 0
+	} else if sub == "/ctx/topics" {
+		got.what = "topic"
 	} else if sub == relaySearchPath {
 		got.search = parseRelaySearch(resp.Header.Get(relaySearchHeader), resp.Header.Get(relaySearchLanes), resp.Header.Get(relaySearchNotes), r.URL.Query())
 		keep = keep && got.search != nil
@@ -467,7 +479,7 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 }
 
 // Hub 回应里随正文走的头 (文本格式的游标 "结果太长, #n 及更早的已省略", 议题所在的群, 搜索扫描记录), 命中时原样给回 (#21337)
-var relayPassHeaders = []string{"X-Ctx-Cursor", "X-Ctx-Gap", relayTopicRoom, relaySearchHeader, relaySearchLanes, relaySearchNotes}
+var relayPassHeaders = []string{"X-Ctx-Cursor", "X-Ctx-Gap", relayTopicRoom, relaySearchHeader, relaySearchLanes, relaySearchNotes, relayReadUntil, relayReadNotes}
 
 func relayKeepHeaders(h http.Header) http.Header {
 	out := http.Header{}

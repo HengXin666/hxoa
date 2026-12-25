@@ -285,3 +285,46 @@ func TestRelaySearchWithTasks(t *testing.T) {
 	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "scope", "ts": 3})
 	waitFor(t, "scope 全部作废", func() bool { u := k.up(); u.mu.Lock(); defer u.mu.Unlock(); return len(u.cache) == 0 })
 }
+
+// 有任务群的单个议题 (HX-AIOA #1557, 计量里的 topics/:n miss_scoped): 照存; 命中上行 ctx_relay_read what=topic; tasks 帧与 until 到期作废
+func TestRelayTopicWithTasks(t *testing.T) {
+	k := newRelayKit(t)
+	k.hub.topicRoom = "1001"
+	k.hub.readUntil = strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
+	k.hub.readNotes = "1001"
+	ch := k.goGet("/v1/aioa/ctx/stream?cursor=5&wait=0")
+	ws := k.hub.nextConn(t)
+	recv(t, ch)
+	p := "/v1/aioa/ctx/topics/12?format=text"
+	if w := k.get(p); w.Header().Get(relayHeader) != "miss" {
+		t.Fatal("第一次应 miss")
+	}
+	if w := k.get(p); w.Header().Get(relayHeader) != "hit" {
+		t.Fatal("有任务群的议题第二次应命中")
+	}
+	waitFor(t, "上行 topic", func() bool {
+		k.hub.mu.Lock()
+		defer k.hub.mu.Unlock()
+		return len(k.hub.ups) == 1 && strings.Contains(k.hub.ups[0], `"what":"topic"`) && strings.Contains(k.hub.ups[0], `"rooms":["1001"]`)
+	})
+	// 群尾巴一样
+	k.get("/v1/aioa/ctx/messages?room=1001")
+	if w := k.get("/v1/aioa/ctx/messages?room=1001"); w.Header().Get(relayHeader) != "hit" {
+		t.Fatal("群尾巴第二次应命中")
+	}
+	waitFor(t, "上行 messages", func() bool {
+		k.hub.mu.Lock()
+		defer k.hub.mu.Unlock()
+		return len(k.hub.ups) == 2 && strings.Contains(k.hub.ups[1], `"what":"messages"`)
+	})
+	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "tasks", "ts": 1})
+	waitFor(t, "tasks 作废议题与群尾巴", func() bool { u := k.up(); u.mu.Lock(); defer u.mu.Unlock(); return len(u.cache) == 0 })
+	k.hub.mu.Lock()
+	k.hub.readUntil = strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
+	k.hub.mu.Unlock()
+	k.get(p)
+	k.get(p)
+	if why := k.hub.whyOf("/api/v1/ctx/topics/12?format=text"); why != "miss_expired" {
+		t.Fatalf("任务群到期应 miss_expired, 实际 %q", why)
+	}
+}

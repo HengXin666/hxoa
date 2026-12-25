@@ -260,7 +260,7 @@ func (u *relayUp) allowSearchLocked(now time.Time) bool {
 }
 
 // sendRead: 命中有任务群的搜索, 经 relay WS 让 CF 记跨群读 (同直接搜索的执行记录); 没连着返回 false, 调用方改去 Hub 取。
-func (u *relayUp) sendRead(q string, rooms []string) bool {
+func (u *relayUp) sendRead(what, q string, rooms []string) bool {
 	u.mu.Lock()
 	c := u.conn
 	ok := c != nil && u.state == linkUp
@@ -268,6 +268,6 @@ func (u *relayUp) sendRead(q string, rooms []string) bool {
 	if !ok {
 		return false
 	}
-	b, _ := json.Marshal(map[string]any{"t": "ctx_relay_read", "what": "search", "q": q, "rooms": rooms})
+	b, _ := json.Marshal(map[string]any{"t": "ctx_relay_read", "what": what, "q": q, "rooms": rooms})
 	return c.WriteText(string(b)) == nil
 }

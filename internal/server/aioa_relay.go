@@ -71,6 +71,14 @@ type relayCached struct {
 	room   string       // 单个议题: 回应头里议题所在的群 (按群作废)
 	topic  int64        // 单个议题: 路径里的议题 id
 	search *relaySearch // 搜索: CF 这次扫了什么
+	until  int64        // 有任务群时最早一个任务群到期的毫秒 (HX-AIOA #1557), 到了作废
+	notes  []string     // 命中时要让 CF 记跨群读的群
+	what   string       // 跨群读记成什么: search | topic | messages
+}
+
+// relayGuarded: 结果随读防护 (任务群) 变的缓存, 任务群变了作废 (HX-AIOA #1557)。
+func relayGuarded(p string, c *relayCached) bool {
+	return c.search != nil || c.topic > 0 || p == "/ctx/messages" || p == "/ctx/topics" || c.until > 0
 }
 
 // aioaRelay 是 Server 上所有令牌的副本; 零值可用。
@@ -488,8 +496,8 @@ func (u *relayUp) onFrame(data []byte) bool {
 				return ((p == "/ctx/messages" || c.topic > 0) && in(c)) || c.search != nil
 			})
 		case "tasks":
-			// 任务群变了, 读防护跟着变 (HX-AIOA #1529): 搜索全部作废
-			u.dropLocked(func(_ string, c *relayCached) bool { return c.search != nil })
+			// 任务群变了, 读防护跟着变 (HX-AIOA #1529, #1557): 搜索, 单个议题, 议题列表, 群尾巴作废
+			u.dropLocked(relayGuarded)
 		case "scope":
 			u.dropLocked(func(string, *relayCached) bool { return true })
 		case "row":
