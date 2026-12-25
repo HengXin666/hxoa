@@ -141,7 +141,7 @@ func (s *Server) wsPush(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 		if c.mask != nil {
 			p := s.maskPush(c, o)
 			if p.err != nil {
-				out = append(out, wsync.Pushed{Path: o.Path, Status: wsync.Refused, Error: p.err.Error()})
+				out = append(out, wsync.Pushed{Path: o.Path, Status: wsync.Refused, Error: c.shown(p.err).Error()})
 				continue
 			}
 			sent, o = append(sent, p), p.op

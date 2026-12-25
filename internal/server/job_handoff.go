@@ -21,6 +21,7 @@ type jobSnap struct {
 	Code     int       `json:"code,omitempty"`
 	TimedOut bool      `json:"timed_out,omitempty"`
 	Ended    time.Time `json:"ended,omitzero"`
+	Strict   bool      `json:"strict,omitempty"` // a strict sandbox, still guarded after the upgrade
 }
 
 type capSnap struct {
@@ -58,7 +59,7 @@ func snapshotJobs() (out []jobSnap, fds []int) {
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		s := jobSnap{ID: j.id, Owner: j.owner, PID: j.pid, Started: j.started, Deadline: j.deadline, FDs: [2]int{-1, -1},
-			Out: j.stdout.snap(), Err: j.stderr.snap(), Detached: j.notify != nil}
+			Out: j.stdout.snap(), Err: j.stderr.snap(), Detached: j.notify != nil, Strict: j.strict}
 		if j.finished {
 			s.Done, s.Code, s.TimedOut, s.Ended = true, j.code, j.timedOut, j.ended
 		} else {
@@ -80,7 +81,7 @@ func snapshotJobs() (out []jobSnap, fds []int) {
 func adoptJobs(ss []jobSnap) {
 	for _, s := range ss {
 		j := &job{id: s.ID, owner: s.Owner, pid: s.PID, stdout: s.Out.buf(), stderr: s.Err.buf(),
-			started: s.Started, deadline: s.Deadline, done: make(chan struct{})}
+			started: s.Started, deadline: s.Deadline, done: make(chan struct{}), strict: s.Strict}
 		jobs.Store(j.id, j)
 		if s.Done {
 			j.code, j.timedOut, j.ended, j.finished = s.Code, s.TimedOut, s.Ended, true

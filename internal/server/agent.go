@@ -98,6 +98,8 @@ type reqCtx struct {
 	scope    []string    // paths of the token in use; empty is the whole workspace
 	mask     *maskSet    // the workspace's desensitization rules; nil maps nothing
 	mw       *maskWriter // set with mask: the reply on its way out
+	op       string      // the endpoint, as the op log names it
+	strict   bool        // strict mode of the login workspace (strict.go)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -195,15 +197,17 @@ func (s *Server) AgentHandler() http.Handler {
 				}
 				secret = ht.Secret
 			}
+			strict := s.Store.StrictOn(whoWS)
 			m, err := s.Store.MaskSet()
 			if err != nil {
-				writeErr(w, err)
+				writeErr(w, maskText(strict, op, err))
 				return
 			}
-			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl, agent: agentOf(r), sess: sessOf(r), client: r.Header.Get(proto.ClientHeader), mask: m}
+			c := &reqCtx{tok: tok, ws: ws, secret: secret, pstack: lvl, agent: agentOf(r), sess: sessOf(r), client: r.Header.Get(proto.ClientHeader), mask: m, op: op, strict: strict}
 			var out http.ResponseWriter = w
 			if m != nil {
 				c.mw = newMaskWriter(w, m)
+				c.mw.strict = strict
 				out = c.mw
 				defer c.mw.finish()
 			}
@@ -225,7 +229,7 @@ func (s *Server) AgentHandler() http.Handler {
 			if m != nil {
 				if err := maskRequest(c, r, op); err != nil {
 					s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Note: err.Error()})
-					writeErr(out, err)
+					writeErr(out, c.shown(err))
 					return
 				}
 			}
@@ -266,7 +270,7 @@ func (s *Server) AgentHandler() http.Handler {
 			e := opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: target, OK: err == nil}
 			if err != nil {
 				e.Note = err.Error()
-				writeErr(out, err)
+				writeErr(out, c.shown(err))
 			}
 			if !quietOps[op] || err != nil {
 				s.ops.add(e)
@@ -282,7 +286,7 @@ func (s *Server) AgentHandler() http.Handler {
 			mode = "worker"
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
-			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec, Attach: !c.ws.NoAttach, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack),
+			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec && !strictNoExec(c), Attach: !c.ws.NoAttach, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack),
 			RO: c.ro, Paths: c.scope, HomeSync: homeSyncLine(c.homeSync)})
 		return "", nil
 	})
@@ -412,6 +416,14 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
+		var box *execBox
+		if c.strict {
+			b, err := s.strictBox(c, &req)
+			if err != nil {
+				return req.Cmd, err
+			}
+			box = b
+		}
 		c.obs = &obsCtx{cmd: req.Cmd, stdin: req.Stdin, dir: req.Dir}
 		cmd := req.Cmd
 		if err := buildGuard(&req); err != nil {
@@ -426,7 +438,7 @@ func (s *Server) AgentHandler() http.Handler {
 		done, failed := s.actExec(c, cmd, req.Dir, req.Bg, done)
 		tokID := c.tok.ID
 		detached := func(j *job) { s.jobEnded(tokID, j) }
-		out, err := doExec(c.root, tokID, &req, done, detached)
+		out, err := doExecIn(c.root, tokID, &req, box, done, detached)
 		if err != nil {
 			failed()
 			return req.Cmd, err

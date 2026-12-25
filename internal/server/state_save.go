@@ -42,6 +42,10 @@ func (s *Store) saveLocked() error {
 	if len(s.mask) > 0 {
 		f.Mask = s.mask
 	}
+	if time.Now().Before(s.strictTo) {
+		u := s.strictTo
+		f.StrictUntil = &u
+	}
 	if s.recycle != (RecycleConfig{}) {
 		rc := s.recycle
 		f.Recycle = &rc

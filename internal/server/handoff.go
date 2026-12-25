@@ -103,7 +103,9 @@ type Served struct {
 
 // Serve runs until a handoff shuts the server down; other errors are fatal.
 func (s *Served) Serve() {
-	if err := s.Srv.Serve(s.L); !errors.Is(err, http.ErrServerClosed) {
+	// guarded so strict exec children cannot connect (strict_guard.go); L
+	// itself stays as it is for the handoff
+	if err := s.Srv.Serve(guardListener(s.L)); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 	select {} // the handoff execs this process away

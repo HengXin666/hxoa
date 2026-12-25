@@ -19,6 +19,7 @@ type apiErr struct {
 	code    string
 	msg     string
 	current string
+	mask    bool // produced by masking; a strict connection gets strictErr instead (strict.go)
 }
 
 func (e *apiErr) Error() string { return e.msg }
