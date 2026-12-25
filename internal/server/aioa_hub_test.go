@@ -56,10 +56,15 @@ type fakeHub struct {
 	pings       int
 	unmasked    int
 	conns       chan *fakeHubWS
+	matchCore   bool              // hello 的 matchCore
+	searchScan  string            // /ctx/search 回应的 X-Ctx-Search-Scan
+	topicRoom   string            // /ctx/topics/<n> 回应的 X-Ctx-Room
+	why         map[string]string // 每个路径最后一次的 X-Aioa-Relay-Fallback
+	ua          string
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
-	h := &fakeHub{gets: map[string]int{}, conns: make(chan *fakeHubWS, 8), helloCursor: 5, heartbeatS: 30}
+	h := &fakeHub{gets: map[string]int{}, why: map[string]string{}, conns: make(chan *fakeHubWS, 8), helloCursor: 5, heartbeatS: 30}
 	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
 	return h
@@ -80,17 +85,27 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.gets[key]++
 	n := h.gets[key]
 	rej := h.reject
+	h.why[key] = r.Header.Get("X-Aioa-Relay-Fallback")
+	h.ua = r.Header.Get("User-Agent")
+	scan, room := h.searchScan, h.topicRoom
 	h.mu.Unlock()
 	if rej != 0 || r.Header.Get("Authorization") != "Bearer "+relayTestTok {
 		w.WriteHeader(401)
 		return
+	}
+	if r.URL.Path == "/api/v1/ctx/search" && scan != "" {
+		w.Header().Set("X-Ctx-Search-Scan", scan)
+		w.Header().Set("X-Ctx-Cursor", "42")
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/ctx/topics/") && room != "" {
+		w.Header().Set("X-Ctx-Room", room)
 	}
 	writeJSON(w, 200, map[string]any{"path": key, "n": n})
 }
 
 func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	rej, cur, hb := h.reject, h.helloCursor, h.heartbeatS
+	rej, cur, hb, mc := h.reject, h.helloCursor, h.heartbeatS, h.matchCore
 	h.mu.Unlock()
 	if rej != 0 {
 		w.WriteHeader(rej)
@@ -107,7 +122,7 @@ func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	f := &fakeHubWS{c: c, br: brw.Reader, query: r.URL.RawQuery, auth: r.Header.Get("Authorization")}
 	go h.readLoop(f)
 	f.mu.Lock()
-	b, _ := json.Marshal(map[string]any{"t": "ctx_stream_hello", "cursor": cur, "head": cur, "filter": map[string]any{}, "heartbeatS": hb, "relay": true})
+	b, _ := json.Marshal(map[string]any{"t": "ctx_stream_hello", "cursor": cur, "head": cur, "filter": map[string]any{}, "heartbeatS": hb, "relay": true, "matchCore": mc})
 	c.Write(wsEncodeFrame(true, wsOpText, b, false))
 	f.mu.Unlock()
 	h.conns <- f
@@ -142,6 +157,12 @@ func (h *fakeHub) readLoop(f *fakeHubWS) {
 			return
 		}
 	}
+}
+
+func (h *fakeHub) whyOf(key string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.why[key]
 }
 
 func (h *fakeHub) getCount() int {

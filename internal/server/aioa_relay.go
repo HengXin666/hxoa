@@ -16,13 +16,14 @@ import (
 
 // AIOA 监听与巡检读副本 (HX-AIOA #1409, 契约 HX-AIOA docs/api/ctx-relay.md):
 // 每把在用的 hxc 令牌对已登记的 Hub 开一条 relay 流 WS, 收触发, 群消息与作废帧存在内存,
-// CLI 的 listen / stream / board / topics / bridges / messages 从这里答, 不再每次打 CF。
+// CLI 的 listen / stream / board / topics / topics/<n> / bridges / messages / search 从这里答, 不再每次打 CF (搜索与单个议题 HX-AIOA #21337)。
 // 只存 Hub 按这把令牌范围过滤后推来的东西, hxoad 自己不做权限判断。
 
 const (
 	relayTrigCap    = 200
 	relayEventCap   = 2000
 	relayCacheAge   = 10 * time.Minute
+	relayGoneCap    = 1000
 	relayPingText   = "ping" // HX-AIOA protocol PING_TEXT
 	relayHeartbeat  = 30 * time.Second
 	relayBackoffMin = time.Second
@@ -57,16 +58,19 @@ type relayTrig struct {
 }
 
 type relayEvent struct {
-	raw    json.RawMessage
-	cursor int64
-	room   string
+	raw json.RawMessage
+	relayEventHead
 }
 
 type relayCached struct {
 	status int
 	body   []byte
 	ctype  string
+	hdr    http.Header // 随正文走的头, 见 relayPassHeaders
 	at     time.Time
+	room   string       // 单个议题: 回应头里议题所在的群 (按群作废)
+	topic  int64        // 单个议题: 路径里的议题 id
+	search *relaySearch // 搜索: CF 这次扫了什么
 }
 
 // aioaRelay 是 Server 上所有令牌的副本; 零值可用。
@@ -93,7 +97,11 @@ type relayUp struct {
 	trigs     []relayTrig
 	events    []relayEvent
 	cache     map[string]relayCached
-	gen       uint64 // 每次作废加一; 取数期间作废过就不存
+	gone      map[string]string // 缓存为什么不在: dirty / scoped, 去 Hub 取数时带给 CF 计量
+	gen       uint64            // 每次作废加一; 取数期间作废过就不存
+	matchCore bool              // hello 说 ctx.stream.match 只有 core: 带过滤的流可以照协议在这里答
+	searchMin int64             // 搜索限速 (同 CF ctx.allow): 当前分钟与已用次数
+	searchN   int
 	heartbeat time.Duration
 	lastUse   time.Time
 	wake      chan struct{}
@@ -134,7 +142,7 @@ func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (
 		u = nil
 	}
 	if u == nil {
-		u = &relayUp{key: key, token: token, hub: hub, hxoa: pushConn(s.Store.Push().URL), onDown: s.pushForce, cache: map[string]relayCached{}, heartbeat: relayHeartbeat,
+		u = &relayUp{key: key, token: token, hub: hub, hxoa: pushConn(s.Store.Push().URL), onDown: s.pushForce, cache: map[string]relayCached{}, gone: map[string]string{}, heartbeat: relayHeartbeat,
 			wake: make(chan struct{}), stop: make(chan struct{}), lastUse: time.Now()}
 		if cursor != nil {
 			u.sinceSet, u.since, u.trigHead, u.evHead = true, *cursor, *cursor, *cursor
@@ -164,7 +172,7 @@ func (u *relayUp) kill(auth bool) {
 		return
 	}
 	u.state, u.authFail = linkDead, auth
-	u.trigs, u.events, u.cache = nil, nil, map[string]relayCached{}
+	u.trigs, u.events, u.cache, u.gone = nil, nil, map[string]relayCached{}, map[string]string{}
 	close(u.stop)
 	if u.conn != nil {
 		u.conn.Close()
@@ -375,6 +383,7 @@ type relayFrame struct {
 	Text       string            `json:"text"`
 	What       string            `json:"what"`
 	Room       string            `json:"room"`
+	MatchCore  bool              `json:"matchCore"`
 }
 
 type relayPacketHead struct {
@@ -385,9 +394,17 @@ type relayPacketHead struct {
 	} `json:"trigger"`
 }
 
+// 流事件里副本要用的字段 (HX-AIOA protocol CtxStreamEvent): 按群作废, 过滤 (ctxStreamMatches), 搜索判会不会改结果
 type relayEventHead struct {
-	Cursor int64  `json:"cursor"`
-	Room   string `json:"room"`
+	Cursor     int64  `json:"cursor"`
+	Seq        int64  `json:"seq"`
+	Room       string `json:"room"`
+	TopicID    *int64 `json:"topicId"`
+	From       string `json:"from"`
+	FromName   string `json:"fromName"`
+	Kind       string `json:"kind"`
+	Text       string `json:"text"`
+	MentionsMe bool   `json:"mentionsMe"`
 }
 
 // onFrame 处理一帧 JSON; 返回是不是 hello。
@@ -410,31 +427,37 @@ func (u *relayUp) onFrame(data []byte) bool {
 		if f.HeartbeatS > 0 {
 			u.heartbeat = time.Duration(f.HeartbeatS) * time.Second
 		}
+		u.matchCore = f.MatchCore
 		// 断线期间漏掉的 dirty 帧不会补发, 重连时整个缓存作废
-		u.dropLocked(func(string, string) bool { return true })
+		u.dropLocked(func(string, *relayCached) bool { return true })
 		u.state = linkUp
 		u.notifyLocked()
 		return true
 	case "ctx_stream":
-		rooms := map[string]bool{}
+		var fresh []relayEvent
 		for _, raw := range f.Events {
 			var h relayEventHead
 			if json.Unmarshal(raw, &h) != nil || h.Cursor <= u.evHead {
 				continue
 			}
-			u.events = append(u.events, relayEvent{raw: raw, cursor: h.Cursor, room: h.Room})
-			rooms[h.Room] = true
+			fresh = append(fresh, relayEvent{raw: raw, relayEventHead: h})
 		}
+		u.events = append(u.events, fresh...)
 		if n := len(u.events); n > relayEventCap {
-			u.evFloor = u.events[n-relayEventCap-1].cursor
+			u.evFloor = u.events[n-relayEventCap-1].Cursor
 			u.events = append([]relayEvent(nil), u.events[n-relayEventCap:]...)
 		}
 		if f.Cursor > u.evHead {
 			u.evHead = f.Cursor
 		}
-		for r := range rooms {
-			u.dropLocked(func(p, room string) bool {
-				return (p == "/ctx/topics" || p == "/ctx/messages") && (room == "" || room == r)
+		if len(fresh) > 0 {
+			u.dropLocked(func(p string, c *relayCached) bool {
+				for _, e := range fresh {
+					if relayEventDrops(p, c, e) {
+						return true
+					}
+				}
+				return false
 			})
 		}
 		u.notifyLocked()
@@ -451,28 +474,53 @@ func (u *relayUp) onFrame(data []byte) bool {
 		u.trigHead = h.Cursor
 		u.notifyLocked()
 	case "ctx_op":
-		u.dropLocked(func(p, _ string) bool { return p == "/ctx/bridges" })
+		u.dropLocked(func(p string, _ *relayCached) bool { return p == "/ctx/bridges" })
 	case "ctx_relay_dirty":
+		in := func(c *relayCached) bool { return f.Room == "" || c.room == f.Room }
 		switch f.What {
 		case "pdata":
-			u.dropLocked(func(p, _ string) bool { return strings.HasPrefix(p, "/ctx/board") })
+			u.dropLocked(func(p string, _ *relayCached) bool { return strings.HasPrefix(p, "/ctx/board") })
 		case "topics":
-			u.dropLocked(func(p, room string) bool { return p == "/ctx/topics" && (f.Room == "" || room == f.Room) })
+			u.dropLocked(func(p string, c *relayCached) bool { return (p == "/ctx/topics" || c.topic > 0) && in(c) })
 		case "room":
-			u.dropLocked(func(p, room string) bool { return p == "/ctx/messages" && (f.Room == "" || room == f.Room) })
+			// 改, 表情, 投票, 钉: 群尾巴, 议题页, 搜索命中的正文都可能变
+			u.dropLocked(func(p string, c *relayCached) bool {
+				return ((p == "/ctx/messages" || c.topic > 0) && in(c)) || c.search != nil
+			})
 		}
 	}
 	return false
 }
 
-// dropLocked 作废命中的缓存条目; match 拿到路径与查询里的 room。
-func (u *relayUp) dropLocked(match func(path, room string) bool) {
+// relayEventDrops: 一条新消息会不会改这条缓存。群尾巴与议题列表按群; 单个议题只看它自己的消息; 搜索见 relaySearch.keep。
+func relayEventDrops(p string, c *relayCached, e relayEvent) bool {
+	switch {
+	case c.search != nil:
+		return !c.search.keep(e)
+	case c.topic > 0:
+		return e.TopicID != nil && *e.TopicID == c.topic
+	case p == "/ctx/topics" || p == "/ctx/messages":
+		return c.room == "" || c.room == e.Room
+	}
+	return false
+}
+
+// dropLocked 作废命中的缓存条目并记下原因; match 拿到路径与条目 (条目的 room: 单个议题取回应头, 其余取查询里的 room)。
+func (u *relayUp) dropLocked(match func(path string, c *relayCached) bool) {
 	u.gen++
-	for k := range u.cache {
-		p, q, _ := strings.Cut(k, "?")
-		vals, _ := url.ParseQuery(q)
-		if match(p, vals.Get("room")) {
+	for k, c := range u.cache {
+		p, _, _ := strings.Cut(k, "?")
+		if match(p, &c) {
 			delete(u.cache, k)
+			u.goneLocked(k, relayGoneDirty)
 		}
 	}
+}
+
+// goneLocked 记一条缓存为什么不在 (条数有上限, 满了清空, 只影响计量里的原因)。
+func (u *relayUp) goneLocked(k, why string) {
+	if len(u.gone) >= relayGoneCap {
+		u.gone = map[string]string{}
+	}
+	u.gone[k] = why
 }

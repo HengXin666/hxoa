@@ -172,7 +172,8 @@ func TestRelayFallbackCodes(t *testing.T) {
 		"/v1/aioa/ctx/listen?cursor=9&max_chars=500":      409,
 		"/v1/aioa/ctx/stream?cursor=3":                    409,
 		"/v1/aioa/ctx/stream?cursor=9&room=1001":          409,
-		"/v1/aioa/ctx/search?q=x":                         404,
+		"/v1/aioa/ctx/file?seq=1":                         404,
+		"/v1/aioa/ctx/stream?cursor=9&topic=abc":          409,
 		"/v1/aioa/ctx/listen?cursor=5&max_chars=0&wait=0": 204,
 	}
 	for p, want := range cases {
