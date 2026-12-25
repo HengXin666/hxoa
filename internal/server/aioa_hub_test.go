@@ -62,6 +62,8 @@ type fakeHub struct {
 	searchNotes string            // X-Ctx-Search-Notes
 	ups         []string          // hxoad 发上来的业务帧 (ctx_relay_read)
 	topicRoom   string            // /ctx/topics/<n> 回应的 X-Ctx-Room
+	readUntil   string            // 议题与群尾巴回应的 X-Ctx-Read-Until
+	readNotes   string            // X-Ctx-Read-Notes
 	why         map[string]string // 每个路径最后一次的 X-Aioa-Relay-Fallback
 	ua          string
 }
@@ -90,7 +92,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	rej := h.reject
 	h.why[key] = r.Header.Get("X-Aioa-Relay-Fallback")
 	h.ua = r.Header.Get("User-Agent")
-	scan, room, lanes, notes := h.searchScan, h.topicRoom, h.searchLanes, h.searchNotes
+	scan, room, lanes, notes, until, rnotes := h.searchScan, h.topicRoom, h.searchLanes, h.searchNotes, h.readUntil, h.readNotes
 	h.mu.Unlock()
 	if rej != 0 || r.Header.Get("Authorization") != "Bearer "+relayTestTok {
 		w.WriteHeader(401)
@@ -108,6 +110,12 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/ctx/topics/") && room != "" {
 		w.Header().Set("X-Ctx-Room", room)
+	}
+	if r.URL.Path != "/api/v1/ctx/search" && until != "" {
+		w.Header().Set("X-Ctx-Read-Until", until)
+		if rnotes != "" {
+			w.Header().Set("X-Ctx-Read-Notes", rnotes)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"path": key, "n": n})
 }
