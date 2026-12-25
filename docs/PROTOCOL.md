@@ -278,7 +278,7 @@ type Attn = {
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
   `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`, `GET/PUT watch`, `DELETE watch/{id}`,
+  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`, `GET/PUT watch`, `DELETE watch/{id}`, `GET/PUT/DELETE pstore/{ns}`,
   `GET sync`, `POST sync/{名}/push`, `GET sync/{名}/pull`, `POST sync/offers`, `POST placeholders/{名}`, `POST workspaces/{id}/mirror` (见下面「工作区同步」)。
 - `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
@@ -339,6 +339,19 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 回复 2xx 且 JSON 里 `"watching": false` 就删掉这条; 非 2xx 或连不上, 下一次轮询再发。
 状态 (含 token 与 secret) 存数据目录的 `watches.json` (0600, 有变化才写), 启动时读回续盯; 日志里没有 token, secret 与 url。
 
+
+## 插件状态 (`pstore`)
+
+接收方 (如 HX-AIOA 的云 Agent 插件) 把派生状态 (发送, 送达等行) 存在 hxoad, 不放自己的数据库 (HX-AIOA #1439)。面板 `/api/pstore/{ns}` 或远程管理 `/v1/admin/pstore/{ns}`, 认证同 `watch`。
+
+- `{ns}` 要匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`, 否则 400; HX-AIOA 用 `cloud-agent.runs`。记录 `{key, at, value}`: `key` 1 到 512 字节, `at` unix 毫秒 > 0, `value` 任意 JSON, 原文不超过 64KiB。
+- `PUT pstore/{ns}` `{records: [记录, ...], ttl_s}`: 1 到 500 条, 请求体不超过 4MiB; 同 `key` 覆盖; `ttl_s` 3600 到 7776000, 按命名空间存, 缺省沿用当前值 (新命名空间 604800)。→ `{ok, n}`; 参数不对 400 `{error}`。
+- `GET pstore/{ns}?key=K` → `{record}`; 没有或已过期 404 `{"error":"not found"}`。
+- `GET pstore/{ns}?since=<ms>&prefix=<p>&limit=<n>` (都可省): `at >= since` 且 `key` 以 `prefix` 开头, 按 `at` 新到旧 (同 `at` 按 `key` 升序), 最多 `limit` 条 (缺省 200, 超过 1000 按 1000)。→ `{records}`, 没有就是 `[]` (未知命名空间也是)。
+- `DELETE pstore/{ns}?prefix=<p>` 或 `?key=K`: 两者至少一个非空, 否则 400; 都给时按 `key`。→ `{ok, n}` 删掉的条数。
+
+存在数据目录 `pstore/<ns>.json` (0600, 临时文件加改名), 有变化后最多每 2 秒写一次, 退出与热升级前落盘; 第一次用到才读。`at < 现在 - ttl` 的记录在读入, 读取, 保存时丢掉。每个命名空间最多 20000 条, value 合计 32MiB, 超了先丢 `at` 最旧的。
+远程写入频繁, 不记进操作记录; 日志里没有 key 与 value。
 
 ## 容器副本 (`ws`)
 
