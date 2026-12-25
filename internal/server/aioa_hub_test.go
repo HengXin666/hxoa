@@ -58,6 +58,9 @@ type fakeHub struct {
 	conns       chan *fakeHubWS
 	matchCore   bool              // hello 的 matchCore
 	searchScan  string            // /ctx/search 回应的 X-Ctx-Search-Scan
+	searchLanes string            // X-Ctx-Search-Lanes
+	searchNotes string            // X-Ctx-Search-Notes
+	ups         []string          // hxoad 发上来的业务帧 (ctx_relay_read)
 	topicRoom   string            // /ctx/topics/<n> 回应的 X-Ctx-Room
 	why         map[string]string // 每个路径最后一次的 X-Aioa-Relay-Fallback
 	ua          string
@@ -87,7 +90,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	rej := h.reject
 	h.why[key] = r.Header.Get("X-Aioa-Relay-Fallback")
 	h.ua = r.Header.Get("User-Agent")
-	scan, room := h.searchScan, h.topicRoom
+	scan, room, lanes, notes := h.searchScan, h.topicRoom, h.searchLanes, h.searchNotes
 	h.mu.Unlock()
 	if rej != 0 || r.Header.Get("Authorization") != "Bearer "+relayTestTok {
 		w.WriteHeader(401)
@@ -95,6 +98,12 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/v1/ctx/search" && scan != "" {
 		w.Header().Set("X-Ctx-Search-Scan", scan)
+		if lanes != "" {
+			w.Header().Set("X-Ctx-Search-Lanes", lanes)
+		}
+		if notes != "" {
+			w.Header().Set("X-Ctx-Search-Notes", notes)
+		}
 		w.Header().Set("X-Ctx-Cursor", "42")
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/ctx/topics/") && room != "" {
@@ -146,6 +155,8 @@ func (h *fakeHub) readLoop(f *fakeHubWS) {
 		}
 		if op == wsOpText && string(p) == relayPingText {
 			h.pings++
+		} else if op == wsOpText {
+			h.ups = append(h.ups, string(p))
 		}
 		h.mu.Unlock()
 		if op == wsOpText && string(p) == relayPingText {

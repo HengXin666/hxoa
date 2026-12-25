@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func relayEv(cursor int64, room, text string) map[string]any {
@@ -21,7 +24,8 @@ func streamFrame(cursor int64, evs ...map[string]any) map[string]any {
 // 搜索 (HX-AIOA #21337): 第一次去 Hub 取并带原因; 进来不含搜索词的纯文本消息仍命中, 含搜索词的作废; 文本游标头原样给回。
 func TestRelaySearchKeepsUntilMatch(t *testing.T) {
 	k := newRelayKit(t)
-	k.hub.searchScan = "end=limit; read=300; oldest=0; scoped=0"
+	k.hub.searchScan = "end=limit; read=300; oldest=0; scoped=0; until=0"
+	k.hub.searchLanes = "1001:5:150:l,2002:0:150:-"
 	ch := k.goGet("/v1/aioa/ctx/stream?cursor=5&wait=10")
 	ws := k.hub.nextConn(t)
 	ws.send(t, streamFrame(6, relayEv(6, "1001", "hi")))
@@ -66,19 +70,22 @@ func TestRelaySearchKeepsUntilMatch(t *testing.T) {
 }
 
 func TestRelaySearchNotKept(t *testing.T) {
+	lanes := "1:3:10:-"
 	cases := []struct {
-		name, scan, q string
-		ev            map[string]any
+		name, scan, lanes, q string
+		ev                   map[string]any
 	}{
-		{"读满预算", "end=budget; read=2000; oldest=0; scoped=0", "x", relayEv(7, "1", "y")},
-		{"接近预算", "end=floor; read=1500; oldest=0; scoped=0", "x", relayEv(7, "1", "y")},
-		{"没有正向词", "end=floor; read=10; oldest=0; scoped=0", "-x", relayEv(7, "1", "y")},
-		{"非文本", "end=floor; read=10; oldest=0; scoped=0", "x", map[string]any{"cursor": 7, "seq": 7, "room": "1", "kind": "image", "text": "y"}},
-		{"原地落定", "end=floor; read=10; oldest=0; scoped=0", "x", map[string]any{"cursor": 9, "seq": 7, "room": "1", "kind": "text", "text": "y"}},
-		{"分大小写的非 ASCII", "end=floor; read=10; oldest=0; scoped=0", "x", relayEv(7, "1", "Ärger")},
+		{"读满预算", "end=budget; read=2000; oldest=0; scoped=0; until=0", lanes, "x", relayEv(7, "1", "y")},
+		{"没给每群明细", "end=floor; read=10; oldest=0; scoped=0; until=0", "", "x", relayEv(7, "1", "y")},
+		{"没有正向词", "end=floor; read=10; oldest=0; scoped=0; until=0", lanes, "-x", relayEv(7, "1", "y")},
+		{"命中", "end=floor; read=10; oldest=0; scoped=0; until=0", lanes, "x", relayEv(7, "1", "a x b")},
+		{"非文本", "end=floor; read=10; oldest=0; scoped=0; until=0", lanes, "x", map[string]any{"cursor": 7, "seq": 7, "room": "1", "kind": "image", "text": "y"}},
+		{"原地落定", "end=floor; read=10; oldest=0; scoped=0; until=0", lanes, "x", map[string]any{"cursor": 9, "seq": 7, "room": "1", "kind": "text", "text": "y"}},
+		{"分大小写的非 ASCII", "end=floor; read=10; oldest=0; scoped=0; until=0", lanes, "x", relayEv(7, "1", "Ärger")},
+		{"多读一页顶到预算", "end=floor; read=1995; oldest=0; scoped=0; until=0", "1:10:10:-,2:0:1985:x", "x", relayEv(7, "1", "y")},
 	}
 	for _, c := range cases {
-		s := parseRelaySearch(c.scan, c.q)
+		s := parseRelaySearch(c.scan, c.lanes, "", url.Values{"q": {c.q}})
 		b, _ := json.Marshal(c.ev)
 		var h relayEventHead
 		json.Unmarshal(b, &h)
@@ -86,7 +93,7 @@ func TestRelaySearchNotKept(t *testing.T) {
 			t.Fatalf("%s: 不该保留", c.name)
 		}
 	}
-	if parseRelaySearch("end=limit; read=1; oldest=0; scoped=1", "x") != nil || parseRelaySearch("", "x") != nil {
+	if parseRelaySearch("end=limit; read=1; oldest=0; scoped=1; until=0", lanes, "", url.Values{"q": {"x"}}) != nil || parseRelaySearch("", lanes, "", url.Values{"q": {"x"}}) != nil {
 		t.Fatal("scoped 或没有扫描头不该存")
 	}
 	if got := searchTerms("Foo  -bar\t中文 -"); strings.Join(got, "|") != "foo|中文|-" {
@@ -94,10 +101,42 @@ func TestRelaySearchNotKept(t *testing.T) {
 	}
 }
 
+// 每群分页的读行算法 (同 search.ts newest): 页 10, 20, 40, 80, 160, 200...; 页里还有空位时新消息不多读一行。
+func TestRelaySearchPages(t *testing.T) {
+	for _, c := range []struct {
+		p      int
+		strict bool
+		want   int
+	}{{0, true, 10}, {1, false, 10}, {10, false, 10}, {10, true, 30}, {11, false, 30}, {150, false, 150}, {151, false, 310}, {311, false, 510}} {
+		if got := relayPages(c.p, c.strict); got != c.want {
+			t.Fatalf("relayPages(%d, %v) = %d, 应 %d", c.p, c.strict, got, c.want)
+		}
+	}
+	// 读了 1,619 行 (Heng_Xin 实测), 群 a 取出 25 条 (读 30 行, 还空 5 行), 群 b 读完: 进 5 条不多读, 第 6 条多读一页 40 行仍在预算内
+	s := parseRelaySearch("end=floor; read=1619; oldest=0; scoped=0; until=0", "a:25:30:f,b:0:1589:x", "", url.Values{"q": {"部署"}})
+	for i := 0; i < 5; i++ {
+		if !s.keep(relayEvent{relayEventHead: relayEventHead{Cursor: int64(100 + i), Seq: int64(100 + i), Room: "a", Kind: "text", Text: "别的"}}) || s.readAfter() != 1619 {
+			t.Fatalf("第 %d 条: 页里有空位不该多读, 实际 %d", i+1, s.readAfter())
+		}
+	}
+	if !s.keep(relayEvent{relayEventHead: relayEventHead{Cursor: 200, Seq: 200, Room: "a", Kind: "text", Text: "别的"}}) || s.readAfter() != 1619+40 {
+		t.Fatalf("第 6 条应多读 40 行, 实际 %d", s.readAfter())
+	}
+	// 看不到的消息 (row 帧) 在读完的群 b: 多读 1 行
+	if !s.row("b") || s.readAfter() != 1619+40+1 {
+		t.Fatalf("row 应多 1 行, 实际 %d", s.readAfter())
+	}
+	// 不在扫描范围的群不算
+	if !s.row("c") || s.readAfter() != 1660 {
+		t.Fatal("范围外的群不该算")
+	}
+}
+
 // 搜索限速同 CF: 每分钟第 11 次起 429, 命中也计。
 func TestRelaySearchRateLimit(t *testing.T) {
 	k := newRelayKit(t)
-	k.hub.searchScan = "end=limit; read=1; oldest=0; scoped=0"
+	k.hub.searchScan = "end=limit; read=1; oldest=0; scoped=0; until=0"
+	k.hub.searchLanes = "1001:1:10:l"
 	ch := k.goGet("/v1/aioa/ctx/stream?cursor=5&wait=0")
 	k.hub.nextConn(t)
 	recv(t, ch)
@@ -196,4 +235,53 @@ func TestRelayStreamFilter(t *testing.T) {
 	if w := k.get("/v1/aioa/ctx/stream?cursor=5&wait=0&room=1001"); w.Code != 409 || !strings.Contains(w.Body.String(), relayCodeCut) {
 		t.Fatalf("有切面时应 409 relay_cut: %d %s", w.Code, w.Body.String())
 	}
+}
+
+// 有任务群 (HX-AIOA #1529, Heng_Xin 实测的 miss_scoped): 照存; 命中经 relay WS 发 ctx_relay_read 让 CF 记跨群读; tasks 帧作废, until 到期作废; 看不到的消息 row 帧按群计
+func TestRelaySearchWithTasks(t *testing.T) {
+	k := newRelayKit(t)
+	until := time.Now().Add(time.Hour).UnixMilli()
+	k.hub.searchScan = "end=floor; read=1619; oldest=0; scoped=0; until=" + strconv.FormatInt(until, 10)
+	k.hub.searchLanes = "1001:25:30:f,2002:0:1589:x"
+	k.hub.searchNotes = "2002"
+	ch := k.goGet("/v1/aioa/ctx/stream?cursor=5&wait=0")
+	ws := k.hub.nextConn(t)
+	recv(t, ch)
+	p := "/v1/aioa/ctx/search?q=Heng_Xin&format=text"
+	if w := k.get(p); w.Header().Get(relayHeader) != "miss" {
+		t.Fatal("第一次应 miss")
+	}
+	if w := k.get(p); w.Header().Get(relayHeader) != "hit" || w.Header().Get("X-Ctx-Search-Notes") != "2002" {
+		t.Fatalf("第二次应命中: %v", w.Header())
+	}
+	waitFor(t, "上行 ctx_relay_read", func() bool {
+		k.hub.mu.Lock()
+		defer k.hub.mu.Unlock()
+		return len(k.hub.ups) == 1 && strings.Contains(k.hub.ups[0], `"t":"ctx_relay_read"`) && strings.Contains(k.hub.ups[0], `"rooms":["2002"]`) && strings.Contains(k.hub.ups[0], `"q":"Heng_Xin"`)
+	})
+	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "row", "room": "2002", "ts": 1})
+	ws.send(t, streamFrame(6, relayEv(6, "1001", "别的")))
+	waitFor(t, "收到 6", func() bool { u := k.up(); u.mu.Lock(); defer u.mu.Unlock(); return u.evHead >= 6 })
+	if w := k.get(p); w.Header().Get(relayHeader) != "hit" {
+		t.Fatal("不命中的新消息与看不到的一行不该作废")
+	}
+	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "tasks", "ts": 2})
+	waitFor(t, "tasks 作废", func() bool {
+		u := k.up()
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		return len(u.cache) == 0 || u.gone["/ctx/search?q=Heng_Xin&format=text"] == relayGoneDirty
+	})
+	if w := k.get(p); w.Header().Get(relayHeader) != "miss" {
+		t.Fatal("任务群变了应重取")
+	}
+	k.hub.mu.Lock()
+	k.hub.searchScan = "end=floor; read=1; oldest=0; scoped=0; until=" + strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
+	k.hub.mu.Unlock()
+	k.get("/v1/aioa/ctx/search?q=y")
+	if w := k.get("/v1/aioa/ctx/search?q=y"); w.Header().Get(relayHeader) != "miss" || k.hub.whyOf("/api/v1/ctx/search?q=y") != "miss_expired" {
+		t.Fatal("任务群到期应过期重取")
+	}
+	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "scope", "ts": 3})
+	waitFor(t, "scope 全部作废", func() bool { u := k.up(); u.mu.Lock(); defer u.mu.Unlock(); return len(u.cache) == 0 })
 }

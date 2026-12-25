@@ -405,6 +405,10 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	gen := u.gen
 	u.mu.Unlock()
+	// 有任务群的搜索命中要让 CF 记跨群读; 发不出去当 miss 去 Hub 取 (CF 照常记)
+	if ok && c.search != nil && len(c.search.notes) > 0 && !u.sendRead(c.search.q, c.search.notes) {
+		ok, why = false, relayGoneDown
+	}
 	if ok {
 		w.Header().Set(relayHeader, "hit")
 		relayWriteBody(w, c)
@@ -444,7 +448,7 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		got.room = resp.Header.Get(relayTopicRoom)
 		keep = keep && got.room != "" && got.topic > 0
 	} else if sub == relaySearchPath {
-		got.search = parseRelaySearch(resp.Header.Get(relaySearchHeader), r.URL.Query().Get("q"))
+		got.search = parseRelaySearch(resp.Header.Get(relaySearchHeader), resp.Header.Get(relaySearchLanes), resp.Header.Get(relaySearchNotes), r.URL.Query())
 		keep = keep && got.search != nil
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -463,7 +467,7 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 }
 
 // Hub 回应里随正文走的头 (文本格式的游标 "结果太长, #n 及更早的已省略", 议题所在的群, 搜索扫描记录), 命中时原样给回 (#21337)
-var relayPassHeaders = []string{"X-Ctx-Cursor", "X-Ctx-Gap", relayTopicRoom, relaySearchHeader}
+var relayPassHeaders = []string{"X-Ctx-Cursor", "X-Ctx-Gap", relayTopicRoom, relaySearchHeader, relaySearchLanes, relaySearchNotes}
 
 func relayKeepHeaders(h http.Header) http.Header {
 	out := http.Header{}
