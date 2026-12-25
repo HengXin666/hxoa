@@ -345,7 +345,7 @@ func (s *Store) loadMasksLocked(global []MaskRule, legacy map[string][]MaskRule)
 	s.mask, s.maskSet, s.maskErr = rules, nil, nil
 	m, err := compileMask(rules)
 	if err != nil {
-		s.maskErr = errf(proto.CodeDenied, "脱敏规则无效 ("+err.Error()+"), 已拒绝所有请求; 让机主在面板修正")
+		s.maskErr = maskErrf(proto.CodeDenied, "脱敏规则无效 ("+err.Error()+"), 已拒绝所有请求; 让机主在面板修正")
 	} else {
 		s.maskSet = m
 		if m != nil {

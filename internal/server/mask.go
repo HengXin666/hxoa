@@ -393,7 +393,7 @@ func maskDenied(rule int, why string) error {
 	if rule >= 0 {
 		who = fmt.Sprintf("脱敏规则 #%d", rule+1)
 	}
-	return errf(proto.CodeDenied, who+": "+why+"; 已拒绝, 本机文件未改动")
+	return maskErrf(proto.CodeDenied, who+": "+why+"; 已拒绝, 本机文件未改动")
 }
 
 // maskedView shows a secret in the panel without its text: the first and last

@@ -28,6 +28,10 @@ type Workspace struct {
 	// connection prompt, for repos whose code must stay on this machine. The
 	// section is shown by default; only the owner turns it off.
 	NoCopyHint bool `json:"no_copy_hint,omitempty"`
+	// Strict is strict mode for connections logged in here (strict.go):
+	// masking leaves no trace in replies and exec is cut down to git / gh in
+	// a sandbox. Only the owner sets it, in the panel.
+	Strict bool `json:"strict,omitempty"`
 	// Home is the id of another workspace paired as this one's home repo:
 	// shared context (architecture, contracts, ADRs) every session of this
 	// workspace also reads and writes. Each token here then gets a token of
@@ -106,6 +110,8 @@ type stateFile struct {
 	// Masks is the per-workspace shape older versions wrote; read once and
 	// folded into Mask, never written
 	Masks map[string][]MaskRule `json:"masks,omitempty"`
+	// StrictUntil is when the panel's temporary global strict switch ends
+	StrictUntil *time.Time `json:"strict_until,omitempty"`
 	// Recycle tunes how temp connections are reclaimed (recycle.go)
 	Recycle *RecycleConfig `json:"recycle,omitempty"`
 }
@@ -127,6 +133,7 @@ type Store struct {
 	mask      []MaskRule      // global, ordered
 	maskSet   *maskSet
 	maskErr   error
+	strictTo  time.Time // end of the temporary global strict switch; zero when off
 	recycle   RecycleConfig
 	dirty     bool
 	OnlineFor time.Duration
@@ -177,6 +184,9 @@ func OpenStore(dir string) (*Store, error) {
 			s.recycle = *f.Recycle
 		}
 		s.tasks = f.PstackTasks
+		if f.StrictUntil != nil {
+			s.strictTo = *f.StrictUntil
+		}
 		migrated := s.loadMasksLocked(f.Mask, f.Masks)
 		if s.migrateHomeLibsLocked() || migrated {
 			if err := s.saveLocked(); err != nil {
@@ -286,6 +296,7 @@ type WorkspacePatch struct {
 	Pstack   *PstackLevel
 	Path     *string // new root, an existing directory
 	Map      *bool   // offered to the hub; false sets NoMap
+	Strict   *bool   // strict mode (strict.go); the panel only
 }
 
 func (s *Store) UpdateWorkspace(id string, name *string, workers, exec *bool, home *string) (*Workspace, error) {
@@ -364,6 +375,9 @@ func (s *Store) PatchWorkspace(id string, p WorkspacePatch) (*Workspace, error) 
 	}
 	if p.Map != nil {
 		w.NoMap = !*p.Map
+	}
+	if p.Strict != nil {
+		w.Strict = *p.Strict
 	}
 	w.HomeLib = lib
 	if p.Pstack != nil {

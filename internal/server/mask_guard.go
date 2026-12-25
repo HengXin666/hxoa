@@ -95,7 +95,7 @@ func (m *maskSet) guardSecrets(old []byte, exists bool, data []byte, remove bool
 		return nil
 	}
 	if err := backup(); err != nil {
-		return errf(proto.CodeDenied, "含明文的文件改动前备份失败, 已拒绝: "+err.Error())
+		return maskErrf(proto.CodeDenied, "含明文的文件改动前备份失败, 已拒绝: "+err.Error())
 	}
 	return nil
 }
