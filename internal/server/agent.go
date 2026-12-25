@@ -31,6 +31,7 @@ type Server struct {
 	ovHub     ovHub
 	ovExt     ovExt      // rows Hub forwards for agents hxoad cannot see (#1115 P3)
 	push      pusher     // heartbeat and token events to an outside receiver
+	turns     turnWatch  // polls BotArk for a receiver and calls its webhook on change (watch.go)
 	audit     tokenAudit // token events kept here for /v1/overview/audit (#108)
 	wsync     syncMgr    // workspace sync with a peer hxoad
 	remotes   remoteScan
@@ -148,6 +149,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.tasks.mu.Unlock()
 	s.startActivity()
 	s.startPush()
+	s.startWatch()
 	s.startSync()
 	s.startCopyWatch()
 	s.startRecycle()

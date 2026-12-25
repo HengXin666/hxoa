@@ -278,7 +278,7 @@ type Attn = {
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
   `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`,
+  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`, `GET/PUT watch`, `DELETE watch/{id}`,
   `GET sync`, `POST sync/{名}/push`, `GET sync/{名}/pull`, `POST sync/offers`, `POST placeholders/{名}`, `POST workspaces/{id}/mirror` (见下面「工作区同步」)。
 - `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
@@ -315,6 +315,28 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
           "paths":["docs"],"ro":true},
  "workspace":{"id":"a1b2c3d4","name":"proj"}}
 ```
+
+
+## 盯梢 (`watch`)
+
+接收方 (如 HX-AIOA) 把一段 BotArk 会话交给 hxoad 盯, 自己不再轮询; hxoad 只在有变化时调接收方的签名回调。面板或远程管理:
+
+- `PUT watch` `{id, url, token, every_s, quiet_s, until, hook: {url, id, secret}, body}`: `id` 1 到 200 字符, 同 id 再 PUT 覆盖 (状态重来);
+  `url` 绝对 http(s), 带 `Authorization: Bearer <token>` GET; `every_s` 轮询秒数, 缺省 10, 夹在 5 到 60; `quiet_s` 缺省 120, 0 关;
+  `until` unix 毫秒, 要在将来, 超过 6 小时按 6 小时算; `hook.url` 绝对 http(s), `hook.secret` 至少 16 个字符; `body` JSON 对象, 缺省 `{}`。
+  → `{ok, watch: {id, until}}`; 参数不对 400; 没有这条路由的旧 hxoad 404。
+- `GET watch` → `{ok, watches: [{id, until, last_poll, fails}]}`, 不含 token, secret, url。
+- `DELETE watch/{id}` → `{ok}`, 没有也 200。
+
+轮询: 回复取 `.messages` (顶层是数组也认)。指纹是每条消息按序的 `id`, `role`, `jobStatus`, `error` 是否非空, `toolCalls[*]` 的 `name` 与 `status`, `len(media)+len(artifacts)` 的 sha256; 正文不算。
+第一次取到只记指纹; 之后指纹变了立刻回调; 距上次变化 (或第一次取到) 满 `quiet_s` 且这段安静没补过, 回调一次。
+连续 5 次取不到 (连不上, 非 2xx, 不是带消息数组的 JSON) 回调一次, 请求体多 `"watch":"lost"`, 然后删掉。`until` 到了删掉。
+
+回调与 BotArk 网关回调同一签名: `POST hook.url`, 请求体 raw = `body` 合并 `{"id":"<随机>","createdAt":<unix 秒>,"via":"hxoad"}`, 头
+`X-Webhook-Id: <hook.id>`, `X-Webhook-Timestamp: <unix 秒>`, `X-Webhook-Delivery: <随机 uuid>`,
+`X-Webhook-Signature: sha256=<hex(HMAC-SHA256(hook.secret, ts + "." + raw))>`。
+回复 2xx 且 JSON 里 `"watching": false` 就删掉这条; 非 2xx 或连不上, 下一次轮询再发。
+状态 (含 token 与 secret) 存数据目录的 `watches.json` (0600, 有变化才写), 启动时读回续盯; 日志里没有 token, secret 与 url。
 
 
 ## 容器副本 (`ws`)
