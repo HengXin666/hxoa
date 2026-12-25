@@ -1,0 +1,527 @@
+package server
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// Watch takes polling off the receiver (HX-AIOA #1407): it hands hxoad a
+// BotArk messages URL and a signed webhook, hxoad polls the URL and calls
+// the webhook only when the conversation changes (or once after a quiet
+// spell), signed the way BotArk's gateway signs its own callbacks. State,
+// tokens and secrets included, lives in watches.json (0600) next to the
+// store, so a restart resumes the watches. Nothing here logs a token, a
+// secret or a URL.
+
+const (
+	watchFile       = "watches.json"
+	watchTimeout    = 10 * time.Second
+	watchEveryDef   = 10
+	watchEveryMin   = 5
+	watchEveryMax   = 60
+	watchQuietDef   = 120
+	watchMaxSpan    = 6 * time.Hour
+	watchMaxFails   = 5
+	watchIDMax      = 200
+	watchSecretMin  = 16
+	watchBodyMax    = 8 << 20
+	watchHookRespMx = 64 << 10
+)
+
+type WatchHook struct {
+	URL    string `json:"url"`
+	ID     string `json:"id"`
+	Secret string `json:"secret"`
+}
+
+// WatchSpec is what PUT /v1/admin/watch carries. Quiet is a pointer so a
+// missing quiet_s (default 120) differs from 0 (off).
+type WatchSpec struct {
+	ID    string          `json:"id"`
+	URL   string          `json:"url"`
+	Token string          `json:"token"`
+	Every int             `json:"every_s"`
+	Quiet *int            `json:"quiet_s"`
+	Until int64           `json:"until"` // unix ms
+	Hook  WatchHook       `json:"hook"`
+	Body  json.RawMessage `json:"body,omitempty"`
+}
+
+// watchEntry is one watch with its polling state; the exported fields are
+// what watches.json keeps.
+type watchEntry struct {
+	Spec       WatchSpec `json:"spec"`
+	LastFP     string    `json:"last_fp,omitempty"`
+	LastChange int64     `json:"last_change,omitempty"` // unix ms of the last fingerprint change (or first poll)
+	QuietSent  bool      `json:"quiet_sent,omitempty"`
+	Pending    bool      `json:"pending,omitempty"`
+	Fails      int       `json:"fails,omitempty"`
+	LastPoll   int64     `json:"last_poll,omitempty"` // unix ms
+
+	busy     bool
+	nextPoll time.Time
+}
+
+type turnWatch struct {
+	once sync.Once
+	// tickEvery is the scheduler's tick and unit scales every_s / quiet_s;
+	// both are 1s in production and set small by tests before start.
+	tickEvery time.Duration
+	unit      time.Duration
+	client    *http.Client
+	path      string
+
+	mu sync.Mutex
+	m  map[string]*watchEntry
+}
+
+// startWatch loads watches.json and starts the scheduler once.
+func (s *Server) startWatch() {
+	s.turns.once.Do(func() {
+		w := &s.turns
+		if w.tickEvery <= 0 {
+			w.tickEvery = time.Second
+		}
+		if w.unit <= 0 {
+			w.unit = time.Second
+		}
+		if w.client == nil {
+			w.client = &http.Client{Timeout: watchTimeout}
+		}
+		w.path = filepath.Join(s.Store.DataDir(), watchFile)
+		w.m = map[string]*watchEntry{}
+		w.load()
+		go w.loop()
+	})
+}
+
+func (w *turnWatch) loop() {
+	t := time.NewTicker(w.tickEvery)
+	defer t.Stop()
+	for range t.C {
+		w.tick(time.Now())
+	}
+}
+
+func (w *turnWatch) load() {
+	raw, err := os.ReadFile(w.path)
+	if err != nil {
+		return
+	}
+	var f struct {
+		Watches []*watchEntry `json:"watches"`
+	}
+	if json.Unmarshal(raw, &f) != nil {
+		return
+	}
+	for _, e := range f.Watches {
+		if e != nil && e.Spec.ID != "" {
+			w.m[e.Spec.ID] = e
+		}
+	}
+}
+
+// saveLocked writes watches.json atomically with mode 0600.
+func (w *turnWatch) saveLocked() error {
+	f := struct {
+		Watches []*watchEntry `json:"watches"`
+	}{Watches: []*watchEntry{}}
+	for _, e := range w.m {
+		f.Watches = append(f.Watches, e)
+	}
+	sort.Slice(f.Watches, func(i, j int) bool { return f.Watches[i].Spec.ID < f.Watches[j].Spec.ID })
+	raw, _ := json.MarshalIndent(f, "", "  ")
+	tmp := w.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	os.Chmod(tmp, 0o600) // WriteFile keeps the mode of a file left over
+	return os.Rename(tmp, w.path)
+}
+
+func httpURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// normalize checks a spec and fills the defaults.
+func (sp *WatchSpec) normalize(now time.Time) error {
+	if n := len(sp.ID); n < 1 || n > watchIDMax {
+		return errors.New("id 要 1 到 200 个字符")
+	}
+	if !httpURL(sp.URL) {
+		return errors.New("url 要是绝对 http(s) 地址")
+	}
+	if !httpURL(sp.Hook.URL) {
+		return errors.New("hook.url 要是绝对 http(s) 地址")
+	}
+	if len(sp.Hook.Secret) < watchSecretMin {
+		return errors.New("hook.secret 至少 16 个字符")
+	}
+	nowMs := now.UnixMilli()
+	if sp.Until <= nowMs {
+		return errors.New("until 要是将来的 unix 毫秒")
+	}
+	if max := now.Add(watchMaxSpan).UnixMilli(); sp.Until > max {
+		sp.Until = max
+	}
+	switch {
+	case sp.Every == 0:
+		sp.Every = watchEveryDef
+	case sp.Every < watchEveryMin:
+		sp.Every = watchEveryMin
+	case sp.Every > watchEveryMax:
+		sp.Every = watchEveryMax
+	}
+	q := watchQuietDef
+	if sp.Quiet != nil {
+		q = *sp.Quiet
+	}
+	if q < 0 {
+		return errors.New("quiet_s 不能是负数")
+	}
+	sp.Quiet = &q
+	if len(bytes.TrimSpace(sp.Body)) == 0 {
+		sp.Body = json.RawMessage(`{}`)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(sp.Body, &obj); err != nil || obj == nil {
+		return errors.New("body 要是 JSON 对象")
+	}
+	return nil
+}
+
+func (w *turnWatch) put(sp WatchSpec, now time.Time) (WatchSpec, error) {
+	if err := sp.normalize(now); err != nil {
+		return sp, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.m[sp.ID] = &watchEntry{Spec: sp}
+	return sp, w.saveLocked()
+}
+
+func (w *turnWatch) del(id string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, ok := w.m[id]; !ok {
+		return nil
+	}
+	delete(w.m, id)
+	return w.saveLocked()
+}
+
+// WatchPublic is what GET shows: no token, secret or URL.
+type WatchPublic struct {
+	ID       string `json:"id"`
+	Until    int64  `json:"until"`
+	LastPoll int64  `json:"last_poll"`
+	Fails    int    `json:"fails"`
+}
+
+func (w *turnWatch) list() []WatchPublic {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := []WatchPublic{}
+	for _, e := range w.m {
+		out = append(out, WatchPublic{ID: e.Spec.ID, Until: e.Spec.Until, LastPoll: e.LastPoll, Fails: e.Fails})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// tick runs every due watch, each on its own goroutine, and returns when
+// they are all done.
+func (w *turnWatch) tick(now time.Time) {
+	w.mu.Lock()
+	var due []*watchEntry
+	changed := false
+	for id, e := range w.m {
+		if now.UnixMilli() >= e.Spec.Until {
+			delete(w.m, id)
+			changed = true
+			continue
+		}
+		if e.busy || now.Before(e.nextPoll) {
+			continue
+		}
+		e.busy = true
+		e.nextPoll = now.Add(time.Duration(e.Spec.Every) * w.unit)
+		due = append(due, e)
+	}
+	if changed {
+		w.saveLocked()
+	}
+	w.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, e := range due {
+		wg.Add(1)
+		go func(e *watchEntry) {
+			defer wg.Done()
+			w.step(e, now)
+		}(e)
+	}
+	wg.Wait()
+}
+
+// step polls one watch and sends a callback when one is due.
+func (w *turnWatch) step(e *watchEntry, now time.Time) {
+	w.mu.Lock()
+	sp := e.Spec
+	w.mu.Unlock()
+	fp, perr := w.poll(sp)
+
+	w.mu.Lock()
+	if w.m[sp.ID] != e { // deleted or replaced meanwhile
+		w.mu.Unlock()
+		return
+	}
+	e.busy = false
+	e.LastPoll = now.UnixMilli()
+	dirty := false
+	lost := false
+	if perr != nil {
+		e.Fails++
+		dirty = true
+		lost = e.Fails >= watchMaxFails
+	} else {
+		if e.Fails != 0 {
+			e.Fails, dirty = 0, true
+		}
+		switch {
+		case e.LastFP == "": // first look only records
+			e.LastFP, e.LastChange, e.QuietSent, dirty = fp, now.UnixMilli(), false, true
+		case fp != e.LastFP:
+			e.LastFP, e.LastChange, e.QuietSent, e.Pending, dirty = fp, now.UnixMilli(), false, true, true
+		case *sp.Quiet > 0 && !e.QuietSent && now.Sub(time.UnixMilli(e.LastChange)) >= time.Duration(*sp.Quiet)*w.unit:
+			e.QuietSent, e.Pending, dirty = true, true, true
+		}
+	}
+	send := e.Pending || lost
+	if lost {
+		delete(w.m, sp.ID) // one lost callback whatever it answers
+		dirty = true
+	}
+	if dirty {
+		w.saveLocked()
+	}
+	w.mu.Unlock()
+	if !send {
+		return
+	}
+
+	stop, cerr := w.callback(sp, lost)
+	if lost {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.m[sp.ID] != e {
+		return
+	}
+	if cerr != nil { // stays pending, the next poll tries again
+		return
+	}
+	e.Pending = false
+	if stop {
+		delete(w.m, sp.ID)
+	}
+	w.saveLocked()
+}
+
+// poll GETs the messages and returns their fingerprint.
+func (w *turnWatch) poll(sp WatchSpec) (string, error) {
+	req, err := http.NewRequest("GET", sp.URL, nil)
+	if err != nil {
+		return "", errors.New("bad url")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", ServerVersion)
+	if sp.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+sp.Token)
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return "", errors.New("poll failed") // the error text carries the URL
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return "", errors.New("poll status " + strconv.Itoa(resp.StatusCode))
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, watchBodyMax))
+	if err != nil {
+		return "", errors.New("poll read failed")
+	}
+	return watchFingerprint(raw)
+}
+
+// watchFingerprint hashes what marks a turn's progress in each message: id,
+// role, jobStatus, whether error is set, each tool call's name and status,
+// and the media + artifacts count. Text is left out so streaming does not
+// count as a change.
+func watchFingerprint(raw []byte) (string, error) {
+	var msgs []map[string]any
+	if err := json.Unmarshal(raw, &msgs); err != nil {
+		var obj struct {
+			Messages *[]map[string]any `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &obj); err != nil || obj.Messages == nil {
+			return "", errors.New("no messages array")
+		}
+		msgs = *obj.Messages
+	}
+	h := sha256.New()
+	for _, m := range msgs {
+		fmt.Fprintf(h, "%s\x1f%s\x1f%s\x1f%t\x1f", scalar(m["id"]), scalar(m["role"]), scalar(m["jobStatus"]), nonEmpty(m["error"]))
+		if tcs, ok := m["toolCalls"].([]any); ok {
+			for _, tc := range tcs {
+				t, _ := tc.(map[string]any)
+				fmt.Fprintf(h, "%s:%s,", scalar(t["name"]), scalar(t["status"]))
+			}
+		}
+		n := 0
+		if a, ok := m["media"].([]any); ok {
+			n += len(a)
+		}
+		if a, ok := m["artifacts"].([]any); ok {
+			n += len(a)
+		}
+		fmt.Fprintf(h, "\x1f%d\x1e", n)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func scalar(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	default:
+		b, _ := json.Marshal(x)
+		return string(b)
+	}
+}
+
+func nonEmpty(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case string:
+		return x != ""
+	case bool:
+		return x
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	default:
+		return true
+	}
+}
+
+// WatchSign is X-Webhook-Signature for a body sent at unix second ts: the
+// same scheme as BotArk's gateway callbacks.
+func WatchSign(secret, ts string, raw []byte) string {
+	h := hmac.New(sha256.New, []byte(secret))
+	h.Write([]byte(ts))
+	h.Write([]byte("."))
+	h.Write(raw)
+	return "sha256=" + hex.EncodeToString(h.Sum(nil))
+}
+
+func randUUID() string {
+	b := randHex(16)
+	return b[0:8] + "-" + b[8:12] + "-4" + b[13:16] + "-" + "8" + b[17:20] + "-" + b[20:32]
+}
+
+// callback POSTs the signed body; stop is the receiver's "watching": false.
+func (w *turnWatch) callback(sp WatchSpec, lost bool) (stop bool, err error) {
+	body := map[string]any{}
+	json.Unmarshal(sp.Body, &body)
+	now := time.Now().Unix()
+	body["id"] = randUUID()
+	body["createdAt"] = now
+	body["via"] = "hxoad"
+	if lost {
+		body["watch"] = "lost"
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return false, err
+	}
+	ts := strconv.FormatInt(now, 10)
+	req, err := http.NewRequest("POST", sp.Hook.URL, bytes.NewReader(raw))
+	if err != nil {
+		return false, errors.New("bad hook url")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", ServerVersion)
+	req.Header.Set("X-Webhook-Id", sp.Hook.ID)
+	req.Header.Set("X-Webhook-Timestamp", ts)
+	req.Header.Set("X-Webhook-Delivery", randUUID())
+	req.Header.Set("X-Webhook-Signature", WatchSign(sp.Hook.Secret, ts, raw))
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return false, errors.New("hook unreachable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return false, errors.New("hook status " + strconv.Itoa(resp.StatusCode))
+	}
+	var out struct {
+		Watching *bool `json:"watching"`
+	}
+	rb, _ := io.ReadAll(io.LimitReader(resp.Body, watchHookRespMx))
+	if json.Unmarshal(rb, &out) == nil && out.Watching != nil && !*out.Watching {
+		return true, nil
+	}
+	return false, nil
+}
+
+// watchRoutes: PUT / GET /api/watch and DELETE /api/watch/{id}, reachable
+// remotely as /v1/admin/watch with an admin token.
+func (s *Server) watchRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("PUT /api/watch", func(w http.ResponseWriter, r *http.Request) {
+		s.startWatch()
+		var in WatchSpec
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "body 要是 JSON"})
+			return
+		}
+		sp, err := s.turns.put(in, time.Now())
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "watch", Target: sp.ID, OK: true})
+		writeJSON(w, 200, map[string]any{"ok": true, "watch": map[string]any{"id": sp.ID, "until": sp.Until}})
+	})
+	mux.HandleFunc("GET /api/watch", func(w http.ResponseWriter, r *http.Request) {
+		s.startWatch()
+		writeJSON(w, 200, map[string]any{"ok": true, "watches": s.turns.list()})
+	})
+	mux.HandleFunc("DELETE /api/watch/{id...}", func(w http.ResponseWriter, r *http.Request) {
+		s.startWatch()
+		id := r.PathValue("id")
+		if err := s.turns.del(id); err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "保存失败"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+	})
+}
