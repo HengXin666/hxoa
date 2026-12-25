@@ -487,6 +487,14 @@ func (u *relayUp) onFrame(data []byte) bool {
 			u.dropLocked(func(p string, c *relayCached) bool {
 				return ((p == "/ctx/messages" || c.topic > 0) && in(c)) || c.search != nil
 			})
+		case "tasks":
+			// 任务群变了, 读防护跟着变 (HX-AIOA #1529): 搜索全部作废
+			u.dropLocked(func(_ string, c *relayCached) bool { return c.search != nil })
+		case "scope":
+			u.dropLocked(func(string, *relayCached) bool { return true })
+		case "row":
+			// 令牌看不到的群消息也占搜索读行
+			u.dropLocked(func(_ string, c *relayCached) bool { return c.search != nil && !c.search.row(f.Room) })
 		}
 	}
 	return false
