@@ -175,6 +175,7 @@ var remoteAllowed = []struct {
 	{"GET", regexp.MustCompile(`^pstore/[^/]+$`)},
 	{"PUT", regexp.MustCompile(`^pstore/[^/]+$`)},
 	{"DELETE", regexp.MustCompile(`^pstore/[^/]+$`)},
+	{"POST", regexp.MustCompile(`^pstore/[^/]+/get$`)},
 	{"GET", regexp.MustCompile(`^sync$`)},
 	{"GET", regexp.MustCompile(`^recycle$`)},
 	{"PATCH", regexp.MustCompile(`^recycle$`)},

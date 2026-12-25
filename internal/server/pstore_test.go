@@ -125,18 +125,19 @@ func TestPstoreBadRequests(t *testing.T) {
 	ok := pstorePutBody(pstoreRec("k", at))
 	big := `{"records":[{"key":"k","at":1,"value":"` + strings.Repeat("x", 64<<10) + `"}]}`
 	for name, c := range map[string]struct{ path, body string }{
-		"upper ns":    {"/v1/admin/pstore/Bad", ok},
-		"dot ns":      {"/v1/admin/pstore/.x", ok},
-		"long ns":     {"/v1/admin/pstore/" + strings.Repeat("a", 65), ok},
-		"not json":    {psBase, "nope"},
-		"no records":  {psBase, `{"records":[]}`},
-		"empty key":   {psBase, `{"records":[{"key":"","at":1,"value":1}]}`},
-		"long key":    {psBase, `{"records":[{"key":"` + strings.Repeat("k", 513) + `","at":1,"value":1}]}`},
-		"zero at":     {psBase, `{"records":[{"key":"k","at":0,"value":1}]}`},
-		"big value":   {psBase, big},
-		"low ttl":     {psBase, `{"records":[{"key":"k","at":1}],"ttl_s":60}`},
-		"high ttl":    {psBase, `{"records":[{"key":"k","at":1}],"ttl_s":7776001}`},
-		"501 records": {psBase, pstorePutBody(strings.Split(strings.Repeat(pstoreRec("k", at)+"\n", 501), "\n")[:501]...)},
+		"upper ns":     {"/v1/admin/pstore/Bad", ok},
+		"dot ns":       {"/v1/admin/pstore/.x", ok},
+		"long ns":      {"/v1/admin/pstore/" + strings.Repeat("a", 65), ok},
+		"not json":     {psBase, "nope"},
+		"no records":   {psBase, `{"records":[]}`},
+		"empty key":    {psBase, `{"records":[{"key":"","at":1,"value":1}]}`},
+		"long key":     {psBase, `{"records":[{"key":"` + strings.Repeat("k", 513) + `","at":1,"value":1}]}`},
+		"negative at":  {psBase, `{"records":[{"key":"k","at":-1,"value":1}]}`},
+		"negative rev": {psBase, `{"records":[{"key":"k","rev":-1,"value":1}]}`},
+		"big value":    {psBase, big},
+		"low ttl":      {psBase, `{"records":[{"key":"k","at":1}],"ttl_s":60}`},
+		"high ttl":     {psBase, `{"records":[{"key":"k","at":1}],"ttl_s":7776001}`},
+		"501 records":  {psBase, pstorePutBody(strings.Split(strings.Repeat(pstoreRec("k", at)+"\n", 501), "\n")[:501]...)},
 	} {
 		if w, out := adminDo(s, "PUT", c.path, adm, c.body); w.Code != 400 || out["error"] == nil {
 			t.Fatal(name, w.Code, w.Body.String())
