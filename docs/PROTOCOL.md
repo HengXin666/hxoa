@@ -278,7 +278,7 @@ type Attn = {
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
   `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`, `GET/PUT watch`, `DELETE watch/{id}`, `GET/PUT/DELETE pstore/{ns}`,
+  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`, `GET/PUT watch`, `DELETE watch/{id}`, `GET/PUT/DELETE pstore/{ns}`, `POST pstore/{ns}/get`,
   `GET sync`, `POST sync/{名}/push`, `GET sync/{名}/pull`, `POST sync/offers`, `POST placeholders/{名}`, `POST workspaces/{id}/mirror` (见下面「工作区同步」)。
 - `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
@@ -342,15 +342,24 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 
 ## 插件状态 (`pstore`)
 
-接收方 (如 HX-AIOA 的云 Agent 插件) 把派生状态 (发送, 送达等行) 存在 hxoad, 不放自己的数据库 (HX-AIOA #1439)。面板 `/api/pstore/{ns}` 或远程管理 `/v1/admin/pstore/{ns}`, 认证同 `watch`。
+接收方 (如 HX-AIOA 的云 Agent 插件) 把派生状态 (发送, 送达等行) 存在 hxoad, 不放自己的数据库 (HX-AIOA #1439)。面板 `/api/pstore/{ns}` 或远程管理 `/v1/admin/pstore/{ns}`, 两边接口相同, 认证同 `watch`。
 
-- `{ns}` 要匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`, 否则 400; HX-AIOA 用 `cloud-agent.runs`。记录 `{key, at, value}`: `key` 1 到 512 字节, `at` unix 毫秒 > 0, `value` 任意 JSON, 原文不超过 64KiB。
-- `PUT pstore/{ns}` `{records: [记录, ...], ttl_s}`: 1 到 500 条, 请求体不超过 4MiB; 同 `key` 覆盖; `ttl_s` 3600 到 7776000, 按命名空间存, 缺省沿用当前值 (新命名空间 604800)。→ `{ok, n}`; 参数不对 400 `{error}`。
+- `{ns}` 要匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`, 否则 400; HX-AIOA 用 `cloud-agent.runs`。记录 `{key, at, rev, value}`: `key` 1 到 512 字节, `at` unix 毫秒 (写时可不带或给 0, 取现在; 负数 400), `rev` 见下, `value` 任意 JSON, 原文不超过 64KiB。
+- 键可用 `\u001f` (␟) 分段, 如 `群␟账号␟条目`, 供 `seg` 模式用。
+- `PUT pstore/{ns}` `{records: [记录, ...], ttl_s}`: 1 到 500 条, 请求体不超过 4MiB; 同 `key` 覆盖; `ttl_s` 为 0 或 3600 到 7776000, 按命名空间存, 缺省沿用当前值 (新命名空间 604800)。→ `{ok, n, revs}`, `revs` 与 `records` 同序; 参数不对 400 `{error}`。
 - `GET pstore/{ns}?key=K` → `{record}`; 没有或已过期 404 `{"error":"not found"}`。
 - `GET pstore/{ns}?since=<ms>&prefix=<p>&limit=<n>` (都可省): `at >= since` 且 `key` 以 `prefix` 开头, 按 `at` 新到旧 (同 `at` 按 `key` 升序), 最多 `limit` 条 (缺省 200, 超过 1000 按 1000)。→ `{records}`, 没有就是 `[]` (未知命名空间也是)。
-- `DELETE pstore/{ns}?prefix=<p>` 或 `?key=K`: 两者至少一个非空, 否则 400; 都给时按 `key`。→ `{ok, n}` 删掉的条数。
+- `GET pstore/{ns}?order=rev&since=<rev>&seg=<模式>&prefix=<p>&limit=<n>`: 只回 `rev > since` 的 (`since` 缺省 0), 按 `rev` 升序 (同 `rev` 按 `key`), `limit` 同上。→ `{records: [{key, at, rev, value}], more}`, `more` 为真表示还有没回的, 下一页用本页最后一条的 `rev` 作 `since`。`order` 只认 `rev`, 其它值 400。
+- `POST pstore/{ns}/get` `{keys: [...]}` (1 到 500 个) → `{records}`, 按请求顺序, 没有或已过期的键不回, 重复的键只回一次。
+- `DELETE pstore/{ns}?key=K` 或 `?seg=<模式>` 或 `?prefix=<p>`: 至少一个非空, 否则 400; 都给时依次按 `key`, `seg`, `prefix`。→ `{ok, n}` 删掉的条数。
 
-存在数据目录 `pstore/<ns>.json` (0600, 临时文件加改名), 有变化后最多每 2 秒写一次, 退出与热升级前落盘; 第一次用到才读。`at < 现在 - ttl` 的记录在读入, 读取, 保存时丢掉。每个命名空间最多 20000 条, value 合计 32MiB, 超了先丢 `at` 最旧的。
+`seg` 模式: 模式与键都按 `\u001f` 分段逐段比; 模式某段为空表示通配; 模式段数少于键时只比前几段 (前缀), 多于键时不匹配。如 `群1` 匹配 `群1␟*␟*`, `␟账号1` 匹配任意群下 `账号1` 的键。`GET` 里不带 `seg` 或为空就是全部。
+
+永久命名空间 (#1441): `PUT` 带 `ttl_s: 0` 把命名空间记为永久 (持久化)。永久命名空间不按 `ttl` 过期, 也不因条数或字节上限丢任何一条; 写入后会超上限时这次 `PUT` 整批拒绝 507 `{error}`, 一条都不写 (也不发 `rev`)。之后不带 `ttl_s` 或带 `ttl_s: 0` 的 `PUT` 照常; 带非 0 `ttl_s` 回 409 `{error}`, 不写。永久不能取消。
+
+`rev` (#1441): 每个命名空间里只增的 int64。`PUT` 里不带 `rev` (或为 0) 的记录按批内顺序由 hxoad 发 `max(现在毫秒, 上一个 + 1)`; 带 `rev` 的 (迁移用) 原样落, 并把 "上一个" 推到 `max(上一个, rev)`; 负数 400。覆盖同 `key` 时换成新 `rev`。"上一个" 存进文件, 重启与删记录后不回退。#1441 之前存的记录在读入时按 `at` 升序补发 `rev`。迁移时请给不重复的 `rev`, 同 `rev` 跨页可能漏。
+
+存在数据目录 `pstore/<ns>.json` (0600, 临时文件加改名; 文件含 `ttl_s`, `perm`, `last_rev`, `records`), 有变化后最多每 2 秒写一次, 退出与热升级前落盘; 第一次用到才读。非永久命名空间 `at < 现在 - ttl` 的记录在读入, 读取, 保存时丢掉。每个命名空间最多 20000 条, value 合计 32MiB, 非永久的超了先丢 `at` 最旧的, 永久的见上 (507)。
 远程写入频繁, 不记进操作记录; 日志里没有 key 与 value。
 
 ## 容器副本 (`ws`)

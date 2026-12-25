@@ -2,15 +2,11 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -49,16 +45,21 @@ var pstoreNSRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 type PRecord struct {
 	Key   string          `json:"key"`
 	At    int64           `json:"at"`
+	Rev   int64           `json:"rev"` // ns 内只增, hxoad 发 (#1441)
 	Value json.RawMessage `json:"value"`
 }
 
 type pstoreFile struct {
 	TTL     int64     `json:"ttl_s"`
+	Perm    bool      `json:"perm,omitempty"` // 永久: 不过期, 不按上限丢
+	Last    int64     `json:"last_rev,omitempty"`
 	Records []PRecord `json:"records"`
 }
 
 type pstoreNS struct {
 	ttl   int64 // seconds
+	perm  bool  // 永久 ns, ttl 不起作用
+	last  int64 // 发过的最大 rev
 	recs  map[string]PRecord
 	bytes int
 	dirty bool
@@ -106,6 +107,7 @@ func (p *pstore) getLocked(name string) *pstoreNS {
 			if f.TTL >= pstoreTTLMin && f.TTL <= pstoreTTLMax {
 				n.ttl = f.TTL
 			}
+			n.perm, n.last = f.Perm, f.Last
 			for _, r := range f.Records {
 				n.set(r)
 			}
@@ -114,7 +116,8 @@ func (p *pstore) getLocked(name string) *pstoreNS {
 	}
 	n.prune(pstoreNow())
 	n.evict()
-	n.dirty = len(n.recs) != read // rewrite a file that held expired rows
+	fixed := n.fillRevs()
+	n.dirty = len(n.recs) != read || fixed // rewrite a file that held expired rows
 	p.ns[name] = n
 	return n
 }
@@ -143,6 +146,9 @@ func (n *pstoreNS) drop(key string) bool {
 
 // prune drops records older than the namespace's ttl.
 func (n *pstoreNS) prune(now time.Time) {
+	if n.perm {
+		return
+	}
 	cut := now.UnixMilli() - n.ttl*1000
 	for k, r := range n.recs {
 		if r.At < cut {
@@ -168,6 +174,9 @@ func (n *pstoreNS) sorted() []PRecord {
 
 // evict drops the oldest records until the namespace is within its caps.
 func (n *pstoreNS) evict() {
+	if n.perm {
+		return // 永久 ns 不丢, 超上限在 PUT 时整批拒
+	}
 	if len(n.recs) <= pstoreMaxRecs && n.bytes <= pstoreMaxBytes {
 		return
 	}
@@ -201,7 +210,10 @@ func (p *pstore) saveLocked() bool {
 		if !n.dirty {
 			continue
 		}
-		f := pstoreFile{TTL: n.ttl, Records: n.sorted()}
+		f := pstoreFile{TTL: n.ttl, Perm: n.perm, Last: n.last, Records: n.sorted()}
+		if n.perm {
+			f.TTL = 0
+		}
 		raw, _ := json.Marshal(f)
 		if err := writeFile0600(filepath.Join(p.dir, name+".json"), raw); err != nil {
 			log.Printf("pstore: save %s failed: %v", name, err)
@@ -223,162 +235,4 @@ func writeFile0600(path string, raw []byte) error {
 	}
 	os.Chmod(tmp, 0o600) // WriteFile keeps the mode of a file left over
 	return os.Rename(tmp, path)
-}
-
-type pstorePut struct {
-	Records []PRecord `json:"records"`
-	TTL     *int64    `json:"ttl_s"`
-}
-
-func (in *pstorePut) check() error {
-	if n := len(in.Records); n < 1 || n > pstoreBatchMax {
-		return errors.New("records must hold 1 to 500 records")
-	}
-	if in.TTL != nil && (*in.TTL < pstoreTTLMin || *in.TTL > pstoreTTLMax) {
-		return errors.New("ttl_s must be 3600 to 7776000")
-	}
-	for i, r := range in.Records {
-		switch {
-		case len(r.Key) < 1 || len(r.Key) > pstoreKeyMax:
-			return errors.New("records[" + strconv.Itoa(i) + "].key must be 1 to 512 bytes")
-		case r.At <= 0:
-			return errors.New("records[" + strconv.Itoa(i) + "].at must be unix ms > 0")
-		case len(r.Value) > pstoreValueMax:
-			return errors.New("records[" + strconv.Itoa(i) + "].value is over 64 KiB")
-		}
-	}
-	return nil
-}
-
-func pstoreErr(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]any{"error": msg})
-}
-
-// pstoreRoutes: PUT / GET / DELETE /api/pstore/{ns}, reachable remotely as
-// /v1/admin/pstore/{ns} with an admin token.
-func (s *Server) pstoreRoutes(mux *http.ServeMux) {
-	ns := func(w http.ResponseWriter, r *http.Request) (string, bool) {
-		name := r.PathValue("ns")
-		if !pstoreNSRe.MatchString(name) {
-			pstoreErr(w, 400, "bad namespace")
-			return "", false
-		}
-		return name, true
-	}
-	mux.HandleFunc("PUT /api/pstore/{ns}", func(w http.ResponseWriter, r *http.Request) {
-		name, ok := ns(w, r)
-		if !ok {
-			return
-		}
-		var in pstorePut
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, pstoreBodyMax)).Decode(&in); err != nil {
-			pstoreErr(w, 400, "body must be JSON of at most 4 MiB")
-			return
-		}
-		if err := in.check(); err != nil {
-			pstoreErr(w, 400, err.Error())
-			return
-		}
-		p := s.startPstore()
-		p.mu.Lock()
-		n := p.getLocked(name)
-		if in.TTL != nil && *in.TTL != n.ttl {
-			n.ttl = *in.TTL
-			n.dirty = true
-		}
-		for _, rec := range in.Records {
-			n.set(rec)
-		}
-		n.prune(pstoreNow())
-		n.evict()
-		p.changedLocked()
-		p.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "n": len(in.Records)})
-	})
-	mux.HandleFunc("GET /api/pstore/{ns}", func(w http.ResponseWriter, r *http.Request) {
-		name, ok := ns(w, r)
-		if !ok {
-			return
-		}
-		q := r.URL.Query()
-		var since int64
-		limit := pstoreLimitDef
-		if v := q.Get("since"); v != "" {
-			n, err := strconv.ParseInt(v, 10, 64)
-			if err != nil {
-				pstoreErr(w, 400, "since must be unix ms")
-				return
-			}
-			since = n
-		}
-		if v := q.Get("limit"); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 1 {
-				pstoreErr(w, 400, "limit must be a positive integer")
-				return
-			}
-			limit = min(n, pstoreLimitMax)
-		}
-		prefix := q.Get("prefix")
-		p := s.startPstore()
-		p.mu.Lock()
-		n := p.getLocked(name)
-		n.prune(pstoreNow())
-		if n.dirty {
-			p.changedLocked()
-		}
-		if q.Has("key") {
-			rec, found := n.recs[q.Get("key")]
-			p.mu.Unlock()
-			if !found {
-				pstoreErr(w, 404, "not found")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"record": rec})
-			return
-		}
-		out := []PRecord{}
-		for _, rec := range n.sorted() {
-			if len(out) >= limit {
-				break
-			}
-			if rec.At >= since && strings.HasPrefix(rec.Key, prefix) {
-				out = append(out, rec)
-			}
-		}
-		p.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"records": out})
-	})
-	mux.HandleFunc("DELETE /api/pstore/{ns}", func(w http.ResponseWriter, r *http.Request) {
-		name, ok := ns(w, r)
-		if !ok {
-			return
-		}
-		q := r.URL.Query()
-		key, prefix := q.Get("key"), q.Get("prefix")
-		if key == "" && prefix == "" {
-			pstoreErr(w, 400, "prefix or key required")
-			return
-		}
-		p := s.startPstore()
-		p.mu.Lock()
-		n := p.getLocked(name)
-		deleted := 0
-		if key != "" {
-			if n.drop(key) {
-				deleted = 1
-			}
-		} else {
-			for k := range n.recs {
-				if strings.HasPrefix(k, prefix) && n.drop(k) {
-					deleted++
-				}
-			}
-		}
-		if n.dirty {
-			p.changedLocked()
-		}
-		p.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "n": deleted})
-	})
 }
