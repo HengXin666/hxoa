@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -149,5 +150,118 @@ func TestPushNeverBlocks(t *testing.T) {
 	}
 	if s.pushStatus().Dropped != 10 {
 		t.Fatal("drops not counted", s.pushStatus().Dropped)
+	}
+}
+
+// heartbeats collects the heartbeats pushed within d.
+func heartbeats(got chan PushMsg, d time.Duration) []PushMsg {
+	var out []PushMsg
+	end := time.After(d)
+	for {
+		select {
+		case m := <-got:
+			if m.Type == "heartbeat" {
+				out = append(out, m)
+			}
+		case <-end:
+			return out
+		}
+	}
+}
+
+func keepaliveServer(t *testing.T, url, key string, keepalive int) (*Server, string) {
+	t.Helper()
+	s, root := remoteServer(t)
+	if _, err := s.Store.SetPush(PushConfig{URL: url, Secret: key, Keepalive: keepalive}); err != nil {
+		t.Fatal(err)
+	}
+	s.startPush()
+	return s, root
+}
+
+// An unchanged heartbeat goes out once per keepalive; a change, a force or
+// a keepalive of 0 sends it at once (#116).
+func TestPushKeepalive(t *testing.T) {
+	const key = "0123456789abcdef-push"
+	recv, got := pushReceiver(t, key)
+	s, root := keepaliveServer(t, recv.URL, key, 120)
+	t0 := time.Now()
+	for i := 0; i < 4; i++ {
+		s.pushTick(t0.Add(time.Duration(i) * time.Second))
+	}
+	if hb := heartbeats(got, 300*time.Millisecond); len(hb) != 1 || hb[0].Keepalive != 120 {
+		t.Fatalf("identical ticks sent %d heartbeats: %+v", len(hb), hb)
+	}
+	s.pushTick(t0.Add(121 * time.Second))
+	if hb := heartbeats(got, 300*time.Millisecond); len(hb) != 1 {
+		t.Fatal("keepalive elapsed, heartbeats:", len(hb))
+	}
+	os.MkdirAll(filepath.Join(root, "p"), 0o755)
+	s.Store.AddWorkspace("p", filepath.Join(root, "p"), false, true)
+	s.pushTick(t0.Add(122 * time.Second))
+	if hb := heartbeats(got, 300*time.Millisecond); len(hb) != 1 || len(hb[0].Workspaces) != 1 {
+		t.Fatalf("change not sent: %+v", hb)
+	}
+	s.pushTick(t0.Add(123 * time.Second))
+	if hb := heartbeats(got, 300*time.Millisecond); len(hb) != 0 {
+		t.Fatal("unchanged sent again", len(hb))
+	}
+	s.pushForce() // pokes the loop, which ticks
+	if hb := heartbeats(got, time.Second); len(hb) != 1 {
+		t.Fatal("force not sent", len(hb))
+	}
+
+	if _, err := s.Store.SetPush(PushConfig{URL: recv.URL, Secret: key, Keepalive: 5}); err == nil {
+		t.Fatal("keepalive below the interval accepted")
+	}
+	if _, err := s.Store.SetPush(PushConfig{URL: recv.URL, Secret: key}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		s.pushTick(t0.Add(time.Duration(200+i) * time.Second))
+	}
+	if hb := heartbeats(got, 300*time.Millisecond); len(hb) != 3 {
+		t.Fatal("keepalive 0 should send every tick, got", len(hb))
+	}
+}
+
+// A failed heartbeat POST is resent on the next tick even if unchanged.
+func TestPushKeepaliveResendsAfterFailure(t *testing.T) {
+	const key = "0123456789abcdef-push"
+	got := make(chan PushMsg, 8)
+	var calls atomic.Int32
+	recv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(500)
+			return
+		}
+		var m PushMsg
+		json.NewDecoder(r.Body).Decode(&m)
+		got <- m
+	}))
+	t.Cleanup(recv.Close)
+	s, _ := keepaliveServer(t, recv.URL, key, 120)
+	t0 := time.Now()
+	s.pushTick(t0)
+	for deadline := time.Now().Add(5 * time.Second); s.pushStatus().LastErr == ""; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("first POST never failed")
+		}
+	}
+	s.pushTick(t0.Add(time.Second))
+	if hb := heartbeats(got, time.Second); len(hb) != 1 {
+		t.Fatal("not resent after failure", len(hb))
+	}
+}
+
+// The relay dials with the connection id from the push URL.
+func TestRelayDialURLConnID(t *testing.T) {
+	u := &relayUp{hub: "https://x", hxoa: pushConn("https://x/api/v1/hxoa/abc/push")}
+	if d := u.dialURL(); !strings.Contains(d, "&hxoa=abc") {
+		t.Fatal(d)
+	}
+	u = &relayUp{hub: "https://x", hxoa: pushConn("https://x/hook")}
+	if d := u.dialURL(); strings.Contains(d, "hxoa=") {
+		t.Fatal(d)
 	}
 }
