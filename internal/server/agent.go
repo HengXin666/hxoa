@@ -37,8 +37,9 @@ type Server struct {
 	remotes   remoteScan
 	copies    copyHosts // export replicas for container copies
 	copyWatch copyWatch
-	recycle   recycler // reclaims agents' temp connections and worktrees (recycle.go)
-	ghd       ghDirect // GitHub data pulled with the local gh for the browser (ghdirect.go)
+	recycle   recycler  // reclaims agents' temp connections and worktrees (recycle.go)
+	ghd       ghDirect  // GitHub data pulled with the local gh for the browser (ghdirect.go)
+	aioa      aioaRelay // AIOA listen / patrol read replica per hxc token (aioa_relay.go)
 	// Alert receives a container copy that went quiet with unpushed edits; nil sends nothing
 	Alert Alerter
 }
@@ -479,8 +480,9 @@ func (s *Server) AgentHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/gzip")
 		return q.Get("path"), s.maskedTar(c, q.Get("path"), w, q.Get("all") != "1")
 	})
-	s.overviewRoutes(mux) // read-only bot overview, its own token (#1115)
-	s.ghDirectRoutes(mux) // read-only GitHub data, overview token (#109)
+	s.overviewRoutes(mux)  // read-only bot overview, its own token (#1115)
+	s.ghDirectRoutes(mux)  // read-only GitHub data, overview token (#109)
+	s.aioaRelayRoutes(mux) // AIOA listen / patrol read replica, hxc token (HX-AIOA #1409)
 	h("/v1/gh/attach", "gh-attach", s.ghAttach)
 	h("/v1/ws/pull", "ws-pull", s.wsPull)
 	h("/v1/ws/push", "ws-push", s.wsPush)

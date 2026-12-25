@@ -1,0 +1,470 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// AIOA 监听与巡检读副本 (HX-AIOA #1409, 契约 HX-AIOA docs/api/ctx-relay.md):
+// 每把在用的 hxc 令牌对已登记的 Hub 开一条 relay 流 WS, 收触发, 群消息与作废帧存在内存,
+// CLI 的 listen / stream / board / topics / bridges / messages 从这里答, 不再每次打 CF。
+// 只存 Hub 按这把令牌范围过滤后推来的东西, hxoad 自己不做权限判断。
+
+const (
+	relayTrigCap    = 200
+	relayEventCap   = 2000
+	relayCacheAge   = 10 * time.Minute
+	relayPingText   = "ping" // HX-AIOA protocol PING_TEXT
+	relayHeartbeat  = 30 * time.Second
+	relayBackoffMin = time.Second
+	relayBackoffMax = 30 * time.Second
+	relayRevoked    = 4401
+)
+
+// 测试里调短
+var (
+	relayConnectWait = 4 * time.Second
+	relayIdle        = 24 * time.Hour // 巡检间隔常比半小时长: 休眠连接在 Hub 不计时长, 留一天省得每轮重连补扫
+)
+
+var (
+	errRelayAuth = errors.New("上游说令牌失效")
+	errRelayDown = errors.New("读副本上游没连上")
+)
+
+const (
+	linkConnecting = iota
+	linkUp
+	linkDown
+	linkDead
+)
+
+type relayTrig struct {
+	packet json.RawMessage
+	text   string
+	cursor int64
+	room   string
+	gap    bool
+}
+
+type relayEvent struct {
+	raw    json.RawMessage
+	cursor int64
+	room   string
+}
+
+type relayCached struct {
+	status int
+	body   []byte
+	ctype  string
+	at     time.Time
+}
+
+// aioaRelay 是 Server 上所有令牌的副本; 零值可用。
+type aioaRelay struct {
+	mu  sync.Mutex
+	ups map[string]*relayUp
+}
+
+// relayUp 是一把令牌的上游连接与副本 (只在内存)。
+type relayUp struct {
+	key, token, hub string
+
+	mu        sync.Mutex
+	state     int
+	authFail  bool
+	sinceSet  bool
+	since     int64
+	trigHead  int64 // 最后一条触发的游标 (listen 空闲时回它)
+	evHead    int64 // 流批扫到的游标 (stream 空闲时回它)
+	trigFloor int64 // 环满挤掉的最后一条的游标; 更早的游标副本答不了
+	evFloor   int64
+	trigs     []relayTrig
+	events    []relayEvent
+	cache     map[string]relayCached
+	gen       uint64 // 每次作废加一; 取数期间作废过就不存
+	heartbeat time.Duration
+	lastUse   time.Time
+	wake      chan struct{}
+	conn      *wsConn
+	stop      chan struct{}
+}
+
+func relayKey(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
+
+// relayHub 是 hxoad 登记的 Hub 的源 (scheme://host), 从推送地址取, 不认客户端给的主机。
+func (s *Server) relayHub() string {
+	u, err := url.Parse(s.Store.Push().URL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// ensure 取或建这把令牌的上游并等它连上 (最多 relayConnectWait)。cursor 只在新建时作起点。
+func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (*relayUp, error) {
+	hub := s.relayHub()
+	if hub == "" {
+		return nil, errRelayDown
+	}
+	key := relayKey(token)
+	a := &s.aioa
+	a.mu.Lock()
+	if a.ups == nil {
+		a.ups = map[string]*relayUp{}
+	}
+	u := a.ups[key]
+	if u != nil && u.hub != hub {
+		delete(a.ups, key)
+		u.kill(false)
+		u = nil
+	}
+	if u == nil {
+		u = &relayUp{key: key, token: token, hub: hub, cache: map[string]relayCached{}, heartbeat: relayHeartbeat,
+			wake: make(chan struct{}), stop: make(chan struct{}), lastUse: time.Now()}
+		if cursor != nil {
+			u.sinceSet, u.since, u.trigHead, u.evHead = true, *cursor, *cursor, *cursor
+		}
+		a.ups[key] = u
+		go u.run(a)
+		go u.watchIdle(a)
+	}
+	a.mu.Unlock()
+	return u, u.waitUp(ctx)
+}
+
+// drop 把这把令牌的副本整个丢掉 (吊销或闲置)。
+func (a *aioaRelay) drop(u *relayUp, auth bool) {
+	a.mu.Lock()
+	if a.ups[u.key] == u {
+		delete(a.ups, u.key)
+	}
+	a.mu.Unlock()
+	u.kill(auth)
+}
+
+func (u *relayUp) kill(auth bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.state == linkDead {
+		return
+	}
+	u.state, u.authFail = linkDead, auth
+	u.trigs, u.events, u.cache = nil, nil, map[string]relayCached{}
+	close(u.stop)
+	if u.conn != nil {
+		u.conn.Close()
+	}
+	u.notifyLocked()
+}
+
+func (u *relayUp) notifyLocked() {
+	close(u.wake)
+	u.wake = make(chan struct{})
+}
+
+func (u *relayUp) deadErr() error {
+	if u.authFail {
+		return errRelayAuth
+	}
+	return errRelayDown
+}
+
+func (u *relayUp) touch() {
+	u.mu.Lock()
+	u.lastUse = time.Now()
+	u.mu.Unlock()
+}
+
+func (u *relayUp) waitUp(ctx context.Context) error {
+	u.touch()
+	t := time.NewTimer(relayConnectWait)
+	defer t.Stop()
+	for {
+		u.mu.Lock()
+		st, ch := u.state, u.wake
+		u.mu.Unlock()
+		switch st {
+		case linkUp:
+			return nil
+		case linkDead:
+			return u.deadErr()
+		}
+		select {
+		case <-ch:
+		case <-t.C:
+			return errRelayDown
+		case <-ctx.Done():
+			return errRelayDown
+		}
+	}
+}
+
+func (u *relayUp) watchIdle(a *aioaRelay) {
+	tick := relayIdle / 4
+	if tick > time.Minute {
+		tick = time.Minute
+	}
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-u.stop:
+			return
+		case <-t.C:
+			u.mu.Lock()
+			idle := time.Since(u.lastUse) > relayIdle
+			u.mu.Unlock()
+			if idle {
+				a.drop(u, false)
+				return
+			}
+		}
+	}
+}
+
+// run 连接, 读到断, 退避 1s→30s (每次乘 2, 连上复位) 再连; 令牌失效就丢掉副本。
+func (u *relayUp) run(a *aioaRelay) {
+	backoff := relayBackoffMin
+	for {
+		select {
+		case <-u.stop:
+			return
+		default:
+		}
+		wasUp, err := u.session()
+		if errors.Is(err, errRelayAuth) {
+			a.drop(u, true)
+			return
+		}
+		u.mu.Lock()
+		if u.state != linkDead {
+			u.state = linkDown
+			u.conn = nil
+			u.notifyLocked()
+		}
+		u.mu.Unlock()
+		if wasUp {
+			backoff = relayBackoffMin
+		}
+		select {
+		case <-u.stop:
+			return
+		case <-time.After(backoff):
+		}
+		if backoff *= 2; backoff > relayBackoffMax {
+			backoff = relayBackoffMax
+		}
+	}
+}
+
+func (u *relayUp) dialURL() string {
+	ws := "ws" + strings.TrimPrefix(u.hub, "http")
+	q := "relay=1"
+	u.mu.Lock()
+	if u.sinceSet {
+		c := u.since
+		if u.trigHead > c {
+			c = u.trigHead
+		}
+		if u.evHead > c {
+			c = u.evHead
+		}
+		q += "&cursor=" + strconv.FormatInt(c, 10)
+	}
+	u.mu.Unlock()
+	return ws + "/api/v1/ctx/stream?" + q
+}
+
+// session 跑一次连接到它断; 返回是否收到过 hello。
+func (u *relayUp) session() (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), relayConnectWait+6*time.Second)
+	c, err := wsDial(ctx, u.dialURL(), http.Header{"Authorization": {"Bearer " + u.token}})
+	cancel()
+	if err != nil {
+		var he *wsHandshakeErr
+		if errors.As(err, &he) && (he.Status == 401 || he.Status == 403) {
+			return false, errRelayAuth
+		}
+		return false, err
+	}
+	u.mu.Lock()
+	if u.state == linkDead {
+		u.mu.Unlock()
+		c.Close()
+		return false, errRelayDown
+	}
+	u.conn = c
+	hb := u.heartbeat
+	u.mu.Unlock()
+	defer c.Close()
+	done := make(chan struct{})
+	defer close(done)
+	up := false
+	for {
+		c.SetReadDeadline(time.Now().Add(2 * hb))
+		op, data, err := c.ReadMessage()
+		if err != nil {
+			var ce *wsCloseErr
+			if errors.As(err, &ce) && ce.Code == relayRevoked {
+				return up, errRelayAuth
+			}
+			return up, err
+		}
+		if op != wsOpText {
+			continue
+		}
+		if hello := u.onFrame(data); hello {
+			u.mu.Lock()
+			hb = u.heartbeat
+			u.mu.Unlock()
+			if !up {
+				// hello 带来 Hub 的 heartbeatS 后才起心跳, 否则首轮按默认 30 秒等
+				go u.pinger(c, done)
+			}
+			up = true
+		}
+	}
+}
+
+// pinger 每个心跳周期发一次 PING_TEXT; Hub 的 auto-response 回 PONG_TEXT, 读到任何帧都续上读超时。
+func (u *relayUp) pinger(c *wsConn, done chan struct{}) {
+	for {
+		u.mu.Lock()
+		hb := u.heartbeat
+		u.mu.Unlock()
+		select {
+		case <-done:
+			return
+		case <-u.stop:
+			return
+		case <-time.After(hb):
+			if c.WriteText(relayPingText) != nil {
+				return
+			}
+		}
+	}
+}
+
+type relayFrame struct {
+	T          string            `json:"t"`
+	Cursor     int64             `json:"cursor"`
+	HeartbeatS int               `json:"heartbeatS"`
+	Events     []json.RawMessage `json:"events"`
+	Packet     json.RawMessage   `json:"packet"`
+	Text       string            `json:"text"`
+	What       string            `json:"what"`
+	Room       string            `json:"room"`
+}
+
+type relayPacketHead struct {
+	Cursor  int64 `json:"cursor"`
+	Gap     bool  `json:"gap"`
+	Trigger struct {
+		Room string `json:"room"`
+	} `json:"trigger"`
+}
+
+type relayEventHead struct {
+	Cursor int64  `json:"cursor"`
+	Room   string `json:"room"`
+}
+
+// onFrame 处理一帧 JSON; 返回是不是 hello。
+func (u *relayUp) onFrame(data []byte) bool {
+	var f relayFrame
+	if json.Unmarshal(data, &f) != nil {
+		return false // PONG_TEXT 等非 JSON 文本
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.state == linkDead {
+		return false
+	}
+	switch f.T {
+	case "ctx_stream_hello":
+		if !u.sinceSet {
+			u.sinceSet, u.since = true, f.Cursor
+			u.trigHead, u.evHead = f.Cursor, f.Cursor
+		}
+		if f.HeartbeatS > 0 {
+			u.heartbeat = time.Duration(f.HeartbeatS) * time.Second
+		}
+		// 断线期间漏掉的 dirty 帧不会补发, 重连时整个缓存作废
+		u.dropLocked(func(string, string) bool { return true })
+		u.state = linkUp
+		u.notifyLocked()
+		return true
+	case "ctx_stream":
+		rooms := map[string]bool{}
+		for _, raw := range f.Events {
+			var h relayEventHead
+			if json.Unmarshal(raw, &h) != nil || h.Cursor <= u.evHead {
+				continue
+			}
+			u.events = append(u.events, relayEvent{raw: raw, cursor: h.Cursor, room: h.Room})
+			rooms[h.Room] = true
+		}
+		if n := len(u.events); n > relayEventCap {
+			u.evFloor = u.events[n-relayEventCap-1].cursor
+			u.events = append([]relayEvent(nil), u.events[n-relayEventCap:]...)
+		}
+		if f.Cursor > u.evHead {
+			u.evHead = f.Cursor
+		}
+		for r := range rooms {
+			u.dropLocked(func(p, room string) bool {
+				return (p == "/ctx/topics" || p == "/ctx/messages") && (room == "" || room == r)
+			})
+		}
+		u.notifyLocked()
+	case "ctx_trigger":
+		var h relayPacketHead
+		if json.Unmarshal(f.Packet, &h) != nil || h.Cursor <= u.trigHead {
+			return false
+		}
+		u.trigs = append(u.trigs, relayTrig{packet: f.Packet, text: f.Text, cursor: h.Cursor, room: h.Trigger.Room, gap: h.Gap})
+		if n := len(u.trigs); n > relayTrigCap {
+			u.trigFloor = u.trigs[n-relayTrigCap-1].cursor
+			u.trigs = append([]relayTrig(nil), u.trigs[n-relayTrigCap:]...)
+		}
+		u.trigHead = h.Cursor
+		u.notifyLocked()
+	case "ctx_op":
+		u.dropLocked(func(p, _ string) bool { return p == "/ctx/bridges" })
+	case "ctx_relay_dirty":
+		switch f.What {
+		case "pdata":
+			u.dropLocked(func(p, _ string) bool { return strings.HasPrefix(p, "/ctx/board") })
+		case "topics":
+			u.dropLocked(func(p, room string) bool { return p == "/ctx/topics" && (f.Room == "" || room == f.Room) })
+		case "room":
+			u.dropLocked(func(p, room string) bool { return p == "/ctx/messages" && (f.Room == "" || room == f.Room) })
+		}
+	}
+	return false
+}
+
+// dropLocked 作废命中的缓存条目; match 拿到路径与查询里的 room。
+func (u *relayUp) dropLocked(match func(path, room string) bool) {
+	u.gen++
+	for k := range u.cache {
+		p, q, _ := strings.Cut(k, "?")
+		vals, _ := url.ParseQuery(q)
+		if match(p, vals.Get("room")) {
+			delete(u.cache, k)
+		}
+	}
+}
