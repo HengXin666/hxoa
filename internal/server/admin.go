@@ -41,6 +41,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	s.observeRoute(mux)
 	s.pushRoutes(mux)
 	s.watchRoutes(mux)
+	s.pstoreRoutes(mux)
 	s.syncRoutes(mux)
 	s.mirrorRoutes(mux)
 	mux.HandleFunc("GET /api/tunnel", func(w http.ResponseWriter, r *http.Request) {

@@ -32,6 +32,7 @@ type Server struct {
 	ovExt     ovExt      // rows Hub forwards for agents hxoad cannot see (#1115 P3)
 	push      pusher     // heartbeat and token events to an outside receiver
 	turns     turnWatch  // polls BotArk for a receiver and calls its webhook on change (watch.go)
+	pstore    pstore     // plugin derived state for a receiver (pstore.go)
 	audit     tokenAudit // token events kept here for /v1/overview/audit (#108)
 	wsync     syncMgr    // workspace sync with a peer hxoad
 	remotes   remoteScan

@@ -81,18 +81,25 @@ func main() {
 	}
 	go tun.Monitor()
 	conns := server.NewConnStats(*data)
+	var srv *server.Server
+	flush := func() {
+		conns.Flush()
+		if srv != nil {
+			srv.FlushPstore()
+		}
+	}
 	go func() {
 		// the tunnel runs in its own process group, so stop it before exiting
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
 		tun.Halt()
-		conns.Flush()
+		flush()
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(0)
 	}()
-	upd := &server.Updater{DataDir: *data, Store: store, Before: func() { tun.Halt(); conns.Flush(); time.Sleep(500 * time.Millisecond) }}
-	srv := &server.Server{Store: store, Tunnel: tun, Auth: auth, Update: upd}
+	upd := &server.Updater{DataDir: *data, Store: store, Before: func() { tun.Halt(); flush(); time.Sleep(500 * time.Millisecond) }}
+	srv = &server.Server{Store: store, Tunnel: tun, Auth: auth, Update: upd}
 	srv.Events = server.NewEventLog(filepath.Join(*data, "events"), store)
 	srv.Conns = conns
 
@@ -109,7 +116,7 @@ func main() {
 	admin := &server.Served{Name: "admin", L: adminL, Grace: 3 * time.Second,
 		Srv: &http.Server{Handler: srv.AdminHandler(web.FS()), ReadHeaderTimeout: 10 * time.Second}}
 	if os.Getenv("HXOA_COLD_UPGRADE") != "1" {
-		upd.Hot = &server.Handoff{DataDir: *data, Servers: []*server.Served{agent, admin}, Tunnel: tun, Flush: conns.Flush}
+		upd.Hot = &server.Handoff{DataDir: *data, Servers: []*server.Served{agent, admin}, Tunnel: tun, Flush: flush}
 	}
 	log.Printf("agent API on %s", *agentAddr)
 	go agent.Serve()
