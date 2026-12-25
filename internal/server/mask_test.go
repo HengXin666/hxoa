@@ -93,10 +93,8 @@ func TestMaskAutoAlias(t *testing.T) {
 		if len(r.Alias) != len(r.Secret) || r.Alias == r.Secret {
 			t.Fatalf("alias %q for %d bytes", r.Alias, len(r.Secret))
 		}
-		for _, c := range []byte(r.Alias) {
-			if !strings.ContainsRune(aliasChars, rune(c)) {
-				t.Fatalf("alias not [A-Za-z0-9]: %q", r.Alias)
-			}
+		if !sameShape(r.Secret, r.Alias) {
+			t.Fatalf("alias %q is not shaped like its secret", r.Alias)
 		}
 	}
 	// spare candidates are drawn, each valid against the other rules
@@ -175,5 +173,91 @@ func TestMaskedView(t *testing.T) {
 	}
 	if v := maskedView("abc"); strings.Contains(v, "a") || !utf8.ValidString(v) {
 		t.Fatalf("short: %q", v)
+	}
+}
+
+// byteClass is what an auto alias keeps of each secret byte
+func byteClass(c byte) string {
+	switch {
+	case c >= 'a' && c <= 'z':
+		return "a"
+	case c >= 'A' && c <= 'Z':
+		return "A"
+	case c >= '0' && c <= '9':
+		return "0"
+	case c >= 0x80:
+		return "x"
+	}
+	return string(c)
+}
+
+// sameShape: separators and punctuation in place, letters and digits in
+// their class, a non-ASCII byte turned into a letter or digit
+func sameShape(sec, al string) bool {
+	if len(sec) != len(al) {
+		return false
+	}
+	for i := 0; i < len(sec); i++ {
+		want, got := byteClass(sec[i]), byteClass(al[i])
+		if want == "x" {
+			want = got
+			if !strings.ContainsRune(aliasChars, rune(al[i])) {
+				return false
+			}
+		}
+		if want != got {
+			return false
+		}
+	}
+	return true
+}
+
+// An auto alias looks like the token it hides: prefix kept, hex stays hex,
+// separators in place; a hand-picked or stored alias is never redrawn
+func TestMaskAliasShape(t *testing.T) {
+	hex := "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	cases := []struct {
+		secret, prefix string
+		icase          bool
+	}{
+		{"hk_live_" + hex[:48], "hk_live_", false},
+		{"sk-proj-Ab3dEf9hIj2kLm5nOp8qRs1tUv4wXy7z", "sk-proj-", false},
+		{"ghp_16C7e42F292c6912E7710c838347Ae178B4a", "ghp_", false},
+		{"AKIAIOSFODNN7EXAMPLE", "AKIA", false},
+		{"AKIAIOSFODNN7EXAMPLA", "", false}, // ends with A: the kept prefix would overlap it
+		{"550e8400-e29b-41d4-a716-446655440000", "", false},
+		{"my-org-name", "", true},
+		{"short_9", "", false},
+	}
+	for _, c := range cases {
+		rules, _, err := drawAliases([]MaskRule{{Secret: c.secret, ICase: c.icase}})
+		if err != nil {
+			t.Fatalf("%s: %v", c.secret, err)
+		}
+		al := rules[0].Alias
+		if al == c.secret || !sameShape(c.secret, al) || !strings.HasPrefix(al, c.prefix) {
+			t.Fatalf("%s: alias %q", c.secret, al)
+		}
+		if c.prefix != "" && al[len(c.prefix):] == c.secret[len(c.prefix):] {
+			t.Fatalf("%s: tail not redrawn: %q", c.secret, al)
+		}
+		if strings.HasPrefix(c.secret, "hk_live_") || strings.HasPrefix(c.secret, "550e") {
+			for _, ch := range strings.ReplaceAll(al[len(c.prefix):], "-", "") {
+				if !strings.ContainsRune("0123456789abcdef", ch) {
+					t.Fatalf("%s: hex not kept: %q", c.secret, al)
+				}
+			}
+		}
+		if c.secret == "AKIAIOSFODNN7EXAMPLA" && strings.HasPrefix(al, "AKIA") {
+			t.Fatalf("prefix kept although it overlaps the end: %q", al)
+		}
+	}
+	// a secret of punctuation alone still gets an alias
+	if rules, _, err := drawAliases([]MaskRule{{Secret: "!!!!"}}); err != nil || rules[0].Alias == "!!!!" {
+		t.Fatalf("punctuation: %v %+v", err, rules)
+	}
+	// a stored alias stays as it is
+	if rules, _, err := drawAliases([]MaskRule{{Secret: "hk_live_" + hex[:48], Alias: "qJLAC" + strings.Repeat("x", 51)}}); err != nil || rules[0].Alias != "qJLAC"+strings.Repeat("x", 51) {
+		t.Fatalf("stored alias redrawn: %v %+v", err, rules)
 	}
 }

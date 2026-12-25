@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -426,9 +427,9 @@ func randFrom(set string) byte {
 
 var aliasLetters, aliasDigits = aliasChars[:52], aliasChars[52:]
 
-// randAliasFor is a random alias for r: [A-Za-z0-9] for an exact rule; for an
+// plainAliasFor is a random alias for r: [A-Za-z0-9] for an exact rule; for an
 // icase rule a letter wherever the secret has one and a digit everywhere else
-func randAliasFor(r MaskRule) string {
+func plainAliasFor(r MaskRule) string {
 	if !r.ICase {
 		return randAlias(len(r.Secret))
 	}
@@ -441,6 +442,68 @@ func randAliasFor(r MaskRule) string {
 		}
 	}
 	return string(b)
+}
+
+// tokenPrefix is the public head of a token format (hk_live_, sk-proj-,
+// ghp_, AKIA); it is kept only when at least tokenTail bytes with a digit follow
+var tokenPrefix = regexp.MustCompile(`^(?:AKIA|ASIA|(?:[A-Za-z]{1,6}[_-]){1,3})`)
+
+const tokenTail = 16
+
+// randAliasFor is a random alias for r shaped like its secret, so a reader
+// who knows the format sees nothing odd: a token prefix stays, every other
+// ASCII byte that is not a letter or digit (separators, punctuation) stays,
+// and each letter or digit is redrawn in its class (lowercase, uppercase,
+// digit; a-f or A-F when the rest is hex). A non-ASCII byte becomes a letter
+// or digit as in plainAliasFor
+func randAliasFor(r MaskRule) string { return shapedAlias(r, true) }
+
+// shapedAlias is randAliasFor, without keeping the token prefix unless prefix
+func shapedAlias(r MaskRule, prefix bool) string {
+	sec := r.Secret
+	keep := 0
+	if loc := tokenPrefix.FindStringIndex(sec); prefix && loc != nil {
+		if rest := sec[loc[1]:]; len(rest) >= tokenTail && strings.ContainsAny(rest, aliasDigits) {
+			keep = loc[1]
+		}
+	}
+	lower, upper := hexOnly(sec[keep:], "abcdef"), hexOnly(sec[keep:], "ABCDEF")
+	plain := plainAliasFor(r)
+	b := []byte(sec)
+	for i := keep; i < len(b); i++ {
+		switch c := b[i]; {
+		case c >= 'a' && c <= 'z' && lower:
+			b[i] = randFrom("abcdef")
+		case c >= 'a' && c <= 'z':
+			b[i] = randFrom(aliasChars[26:52])
+		case c >= 'A' && c <= 'Z' && upper:
+			b[i] = randFrom("ABCDEF")
+		case c >= 'A' && c <= 'Z':
+			b[i] = randFrom(aliasChars[:26])
+		case c >= '0' && c <= '9':
+			b[i] = randFrom(aliasDigits)
+		case c >= 0x80:
+			b[i] = plain[i]
+		}
+	}
+	return string(b)
+}
+
+// hexOnly says s has at least 8 letters and digits, all of them digits or in letters
+func hexOnly(s, letters string) bool {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case isASCIILetter(c) && strings.IndexByte(letters, c) < 0:
+			return false
+		case !isASCIILetter(c):
+			continue
+		}
+		n++
+	}
+	return n >= 8
 }
 
 // needle is a text the workspace scan looks for; fold matches any ASCII casing
@@ -481,7 +544,14 @@ func drawAliases(rules []MaskRule) ([]MaskRule, map[int][]string, error) {
 		}
 		var got []string
 		for try := 0; try < 200 && len(got) < aliasCands; try++ {
-			out[i].Alias = randAliasFor(out[i])
+			switch {
+			case try < 100:
+				out[i].Alias = randAliasFor(out[i])
+			case try < 150: // the kept prefix overlaps the secret's end (AKIA...A)
+				out[i].Alias = shapedAlias(out[i], false)
+			default: // too little to redraw (mostly punctuation)
+				out[i].Alias = plainAliasFor(out[i])
+			}
 			if ruleClash(out, i) || out[i].Alias == out[i].Secret {
 				continue
 			}
