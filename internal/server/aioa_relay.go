@@ -78,6 +78,8 @@ type aioaRelay struct {
 // relayUp 是一把令牌的上游连接与副本 (只在内存)。
 type relayUp struct {
 	key, token, hub string
+	hxoa            string // 推送地址里的连接 id, 拨号时告诉 Hub 是哪个 hxoad
+	onDown          func() // 连上过的会话断了时调 (让推送立刻补一拍心跳)
 
 	mu        sync.Mutex
 	state     int
@@ -132,7 +134,7 @@ func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (
 		u = nil
 	}
 	if u == nil {
-		u = &relayUp{key: key, token: token, hub: hub, cache: map[string]relayCached{}, heartbeat: relayHeartbeat,
+		u = &relayUp{key: key, token: token, hub: hub, hxoa: pushConn(s.Store.Push().URL), onDown: s.pushForce, cache: map[string]relayCached{}, heartbeat: relayHeartbeat,
 			wake: make(chan struct{}), stop: make(chan struct{}), lastUse: time.Now()}
 		if cursor != nil {
 			u.sinceSet, u.since, u.trigHead, u.evHead = true, *cursor, *cursor, *cursor
@@ -258,6 +260,9 @@ func (u *relayUp) run(a *aioaRelay) {
 		u.mu.Unlock()
 		if wasUp {
 			backoff = relayBackoffMin
+			if u.onDown != nil {
+				u.onDown()
+			}
 		}
 		select {
 		case <-u.stop:
@@ -285,6 +290,9 @@ func (u *relayUp) dialURL() string {
 		q += "&cursor=" + strconv.FormatInt(c, 10)
 	}
 	u.mu.Unlock()
+	if u.hxoa != "" {
+		q += "&hxoa=" + url.QueryEscape(u.hxoa)
+	}
 	return ws + "/api/v1/ctx/stream?" + q
 }
 

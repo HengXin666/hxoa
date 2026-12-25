@@ -16,7 +16,8 @@ import (
 )
 
 // Push sends hxoad's state to one outside receiver (e.g. HX-AIOA) so it does
-// not have to poll: a heartbeat every minute and token events as they
+// not have to poll: a heartbeat checked every interval but sent only when
+// its content changed or the keepalive elapsed, and token events as they
 // happen. Each body is signed with HMAC-SHA256 over the raw body in
 // X-Hxoa-Signature: sha256=<hex>. Sending is best effort on its own
 // goroutines behind a bounded queue: a full queue drops the message and a
@@ -34,11 +35,13 @@ const (
 )
 
 // PushConfig is where to push. Secret signs the bodies; Every is the
-// heartbeat interval in seconds (0 is 60).
+// heartbeat interval in seconds (0 is 60); Keepalive, when set, sends an
+// unchanged heartbeat only once per that many seconds (0 sends every tick).
 type PushConfig struct {
-	URL    string `json:"url,omitempty"`
-	Secret string `json:"secret,omitempty"`
-	Every  int    `json:"every,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Secret    string `json:"secret,omitempty"`
+	Every     int    `json:"every,omitempty"`
+	Keepalive int    `json:"keepalive,omitempty"`
 	// Overview: the receiver's Ed25519 public key (base64) that signs read-only
 	// overview tokens, the browser origins allowed to read /v1/overview, and
 	// revoked token ids (HX-AIOA #1115). Empty fields keep the saved ones for
@@ -102,6 +105,9 @@ func (s *Store) SetPush(c PushConfig) (PushConfig, error) {
 	if c.Every != 0 && (c.Every < pushEveryMin || c.Every > pushEveryMax) {
 		return s.push, errors.New("心跳间隔要在 10 到 3600 秒之间")
 	}
+	if lo := max(pushEveryMin, int(c.every()/time.Second)); c.Keepalive != 0 && (c.Keepalive < lo || c.Keepalive > pushEveryMax) {
+		return s.push, errors.New("保活间隔要不小于心跳间隔且不超过 3600 秒")
+	}
 	s.push = c
 	s.dirty = true
 	return s.push, s.saveLocked()
@@ -114,6 +120,9 @@ type PushMsg struct {
 	At        time.Time `json:"at"`
 	Server    string    `json:"server"`
 	PublicURL string    `json:"public_url"`
+	// Keepalive: the sender's keepalive seconds, so the receiver judges
+	// offline by the same number (heartbeat only)
+	Keepalive int `json:"keepalive,omitempty"`
 
 	Reach      map[string]any `json:"reach,omitempty"`
 	Workspaces []PushWS       `json:"workspaces,omitempty"`
@@ -168,6 +177,7 @@ type PushActivity1 struct {
 type PushStatus struct {
 	URL       string    `json:"url"`
 	Every     int       `json:"every"`
+	Keepalive int       `json:"keepalive,omitempty"`
 	HasSecret bool      `json:"has_secret"`
 	// HasOverviewKey: a key to verify overview tokens is set (#1115)
 	HasOverviewKey bool `json:"has_overview_key"`
@@ -191,6 +201,9 @@ type pusher struct {
 	lastErr string
 	sent    int64
 	dropped int64
+	fp      string    // last queued heartbeat without its volatile fields
+	fpAt    time.Time // when it was queued
+	force   bool      // send the next heartbeat even if unchanged
 }
 
 // startPush starts the sender and the heartbeat loop once and listens to the
@@ -325,7 +338,51 @@ func (s *Server) pushTick(now time.Time) {
 	for _, t := range off {
 		s.tokenEvent("offline", t, byID[t.Workspace])
 	}
-	s.pushQueue(s.heartbeat(now, wss, ts))
+	cfg := s.Store.Push()
+	m := s.heartbeat(now, wss, ts)
+	m.Keepalive = cfg.Keepalive
+	fp := pushFingerprint(m)
+	s.push.mu.Lock()
+	same := cfg.Keepalive > 0 && len(on)+len(off) == 0 && !s.push.force && fp == s.push.fp &&
+		now.Sub(s.push.fpAt) < time.Duration(cfg.Keepalive)*time.Second
+	if !same {
+		s.push.fp, s.push.fpAt, s.push.force = fp, now, false
+	}
+	s.push.mu.Unlock()
+	if !same {
+		s.pushQueue(m)
+	}
+}
+
+// pushFingerprint is a heartbeat without the fields that move on their own
+// (time, reach, lane last-seen), to tell whether anything really changed.
+func pushFingerprint(m PushMsg) string {
+	m.At, m.Reach = time.Time{}, nil
+	if m.Activity != nil {
+		a := *m.Activity
+		a.Lanes = append([]PushActivity1(nil), a.Lanes...)
+		for i := range a.Lanes {
+			a.Lanes[i].Last = time.Time{}
+		}
+		// lanes are sent newest first; order by token so a reorder alone is no change
+		sort.SliceStable(a.Lanes, func(i, j int) bool { return a.Lanes[i].Tok+"\n"+a.Lanes[i].WS < a.Lanes[j].Tok+"\n"+a.Lanes[j].WS })
+		m.Activity = &a
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// pushForce makes the next heartbeat go out even if unchanged, now.
+func (s *Server) pushForce() {
+	s.push.mu.Lock()
+	s.push.force = true
+	s.push.mu.Unlock()
+	if s.push.poke != nil {
+		select {
+		case s.push.poke <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *Server) heartbeat(now time.Time, wss []Workspace, ts []Token) PushMsg {
@@ -390,6 +447,9 @@ func (s *Server) pushSend() {
 		s.push.lastAt, s.push.lastOK, s.push.lastErr = time.Now(), err == nil, ""
 		if err != nil {
 			s.push.lastErr = err.Error()
+			if m.Type == "heartbeat" {
+				s.push.fp = "" // resend on the next tick
+			}
 		} else {
 			s.push.sent++
 		}
@@ -441,7 +501,7 @@ func (s *Server) pushStatus() PushStatus {
 	if every == 0 && cfg.URL != "" {
 		every = pushEveryDef
 	}
-	return PushStatus{URL: cfg.URL, Every: every, HasSecret: cfg.Secret != "", HasOverviewKey: cfg.OverviewKey != "", LastAt: s.push.lastAt, LastOK: s.push.lastOK,
+	return PushStatus{URL: cfg.URL, Every: every, Keepalive: cfg.Keepalive, HasSecret: cfg.Secret != "", HasOverviewKey: cfg.OverviewKey != "", LastAt: s.push.lastAt, LastOK: s.push.lastOK,
 		LastErr: s.push.lastErr, Sent: s.push.sent, Dropped: s.push.dropped}
 }
 
@@ -459,12 +519,7 @@ func (s *Server) pushRoutes(mux *http.ServeMux) {
 			return
 		}
 		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "push", Target: in.URL, OK: true})
-		if s.push.poke != nil {
-			select {
-			case s.push.poke <- struct{}{}:
-			default:
-			}
-		}
+		s.pushForce()
 		writeJSON(w, 200, map[string]any{"ok": true, "push": s.pushStatus()})
 	})
 }
