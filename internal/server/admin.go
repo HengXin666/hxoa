@@ -115,7 +115,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		// a paired auto token is temp only when the token it pairs is
 		pairTemp := map[string]bool{}
 		for _, t := range ts {
-			if t.Home != "" && t.Temp {
+			if t.Home != "" && t.looksTemp() {
 				pairTemp[t.Home] = true
 			}
 		}
@@ -136,7 +136,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 				if !t.Auto {
 					tv.RecycleAt = s.Store.recycleAt(&t)
 				}
-				if t.Temp || (t.Auto && pairTemp[t.ID]) {
+				if t.looksTemp() || (t.Auto && pairTemp[t.ID]) {
 					tv.Kind = "temp"
 					v.TempTokens++
 				}

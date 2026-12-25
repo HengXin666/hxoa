@@ -70,6 +70,8 @@ export interface TokenView {
   pstack_level: PstackLevel; // resolved
   paths?: string[]; // only these workspace-relative directories; absent is everything
   ro?: boolean; // read only
+  kind?: "temp" | "user"; // temp: an agent's connection, folded away while offline
+  recycle_at?: string; // when a temp one is reclaimed if it stays idle
 }
 
 export interface WorkspaceView {

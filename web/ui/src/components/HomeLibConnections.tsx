@@ -9,6 +9,7 @@ import { api, type TokenView, type WorkspaceView as WS } from "@/lib/api";
 import { ago, cn } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
 import { useConfirm } from "@/components/confirm";
+import { splitTemp, TempFold, tempLabel } from "@/components/TempFold";
 
 type Prompt = (label: string, text: string) => void;
 
@@ -79,6 +80,21 @@ function Dot({ on, className }: { on: boolean; className?: string }) {
 }
 
 function TokenItems({ tokens, run, onPrompt }: { tokens: TokenView[]; run: Run; onPrompt: Prompt }) {
+  const { shown, folded } = splitTemp(tokens);
+  return (
+    <>
+      <TokenList tokens={shown} run={run} onPrompt={onPrompt} />
+      <TempFold count={folded.length} className="rounded-md border">
+        <div className="border-t p-1">
+          <TokenList tokens={folded} run={run} onPrompt={onPrompt} />
+        </div>
+      </TempFold>
+    </>
+  );
+}
+
+function TokenList({ tokens, run, onPrompt }: { tokens: TokenView[]; run: Run; onPrompt: Prompt }) {
+  if (!tokens.length) return null;
   return (
     <ItemGroup size="sm">
       {tokens.map((t, i) => (
@@ -122,6 +138,47 @@ export default function HomeLibConnections({
   const { users, own, orphan, projects } = split(ws, all);
   const byId = new Map(ws.tokens.map((t) => [t.id, t]));
 
+  // a project's sessions; offline temp ones under one collapsed child
+  const sessionNode = (pt: TokenView): TreeNode => {
+    const ht = pt.home ? byId.get(pt.home) : undefined;
+    const shared = ht ? (users.get(ht.id)?.length ?? 0) > 1 : false;
+    return {
+      id: "t:" + pt.id,
+      textValue: pt.label,
+      icon: <Dot on={pt.online} />,
+      label: (
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className="truncate font-medium">{pt.label}</span>
+          <span className="text-muted-foreground truncate text-xs">
+            {ht ? `home 侧${ht.label !== pt.label ? " " + ht.label : ""} ${status(ht)}` : "还没读写过 home 库"}
+          </span>
+        </span>
+      ),
+      trailing: ht ? (
+        <span className="flex items-center gap-1">
+          {shared && (
+            <Badge variant="secondary" title="多个项目的连接共用这一个 home 令牌, 观测里分不开它们">
+              共用
+            </Badge>
+          )}
+          <Actions t={ht} run={run} onPrompt={onPrompt} />
+        </span>
+      ) : undefined,
+    };
+  };
+  const sessionNodes = (p: WS): TreeNode[] => {
+    const { shown, folded } = splitTemp(p.tokens);
+    const nodes = shown.map(sessionNode);
+    if (folded.length)
+      nodes.push({
+        id: "f:" + p.id,
+        label: <span className="text-muted-foreground">{tempLabel(folded.length)}</span>,
+        textValue: tempLabel(folded.length),
+        children: folded.map(sessionNode),
+      });
+    return nodes;
+  };
+
   const nodes: TreeNode[] = [
     {
       id: "home",
@@ -139,33 +196,7 @@ export default function HomeLibConnections({
           </Badge>
         ),
         children: p.tokens.length
-          ? p.tokens.map((pt) => {
-              const ht = pt.home ? byId.get(pt.home) : undefined;
-              const shared = ht ? (users.get(ht.id)?.length ?? 0) > 1 : false;
-              return {
-                id: "t:" + pt.id,
-                textValue: pt.label,
-                icon: <Dot on={pt.online} />,
-                label: (
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate font-medium">{pt.label}</span>
-                    <span className="text-muted-foreground truncate text-xs">
-                      {ht ? `home 侧${ht.label !== pt.label ? " " + ht.label : ""} ${status(ht)}` : "还没读写过 home 库"}
-                    </span>
-                  </span>
-                ),
-                trailing: ht ? (
-                  <span className="flex items-center gap-1">
-                    {shared && (
-                      <Badge variant="secondary" title="多个项目的连接共用这一个 home 令牌, 观测里分不开它们">
-                        共用
-                      </Badge>
-                    )}
-                    <Actions t={ht} run={run} onPrompt={onPrompt} />
-                  </span>
-                ) : undefined,
-              } satisfies TreeNode;
-            })
+          ? sessionNodes(p)
           : [{ id: "e:" + p.id, label: <span className="text-muted-foreground">还没有连接</span>, textValue: "还没有连接", disabled: true }],
       })),
     },
