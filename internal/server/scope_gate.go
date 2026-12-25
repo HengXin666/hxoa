@@ -116,10 +116,10 @@ func filterLs(scope []string, out *proto.LsReply) {
 
 // scopedGrep runs a grep that starts above the scope once per prefix under
 // its directory, so files outside are never searched.
-func scopedGrep(root string, scope []string, req *proto.GrepReq, also ...string) (*proto.TextReply, error) {
+func scopedGrep(root string, scope []string, req *proto.GrepReq, view grepView, also ...string) (*proto.TextReply, error) {
 	rel := cleanRel(req.Path)
 	if len(scope) == 0 || inScope(scope, rel) {
-		return doGrep(root, req, also...)
+		return doGrep(root, req, view, also...)
 	}
 	max := req.Max
 	if max <= 0 {
@@ -137,7 +137,7 @@ func scopedGrep(root string, scope []string, req *proto.GrepReq, also ...string)
 		sub := *req
 		sub.Path = p
 		sub.Max = max - len(lines)
-		r, err := doGrep(root, &sub, also...)
+		r, err := doGrep(root, &sub, view, also...)
 		if err != nil {
 			continue
 		}

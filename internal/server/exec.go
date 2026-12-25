@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"io"
@@ -11,12 +12,25 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// doGrep searches for req.Pattern and every pattern in also (any one matches)
-func doGrep(root string, req *proto.GrepReq, also ...string) (*proto.TextReply, error) {
+// grepView turns one result line ("path:line:text", as on disk) into what
+// the caller shows; keep false drops it. nil shows every line as it is
+type grepView func(line string) (shown string, keep bool)
+
+// grepCols is where a shown line is cut, after the view ran on the whole line,
+// so a cut never splits text the view would have changed (a secret)
+const grepCols = 300
+
+const grepCutMark = " [... omitted end of long line]"
+
+// doGrep searches for req.Pattern and every pattern in also (any one matches).
+// Lines come back whole from the search; each goes through view and is then
+// cut to grepCols bytes of text
+func doGrep(root string, req *proto.GrepReq, view grepView, also ...string) (*proto.TextReply, error) {
 	if req.Pattern == "" {
 		return nil, errf(proto.CodeBadRequest, "pattern 为空")
 	}
@@ -35,7 +49,7 @@ func doGrep(root string, req *proto.GrepReq, also ...string) (*proto.TextReply, 
 	var args []string
 	bin := "rg"
 	if _, err := exec.LookPath("rg"); err == nil {
-		args = []string{"-n", "--no-heading", "--color=never", "-M", "300", "--max-columns-preview", "-g", "!.hxoa"}
+		args = []string{"-n", "--no-heading", "--color=never", "-g", "!.hxoa"}
 		if req.Fixed {
 			args = append(args, "-F")
 		}
@@ -66,21 +80,61 @@ func doGrep(root string, req *proto.GrepReq, also ...string) (*proto.TextReply, 
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = root
-	out, _ := cmd.Output()
-	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	for i, l := range lines {
-		lines[i] = strings.TrimPrefix(l, "./")
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return &proto.TextReply{OK: true}, nil
 	}
 	r := &proto.TextReply{OK: true}
-	if len(lines) == 1 && lines[0] == "" {
-		return r, nil
+	var lines []string
+	rd := bufio.NewReader(pipe)
+	for {
+		l, err := rd.ReadString('\n')
+		if l = strings.TrimSuffix(l, "\n"); l != "" {
+			if shown, keep := viewLine(view, strings.TrimPrefix(l, "./")); keep {
+				if len(lines) == max {
+					r.Truncated = true
+					cancel()
+					break
+				}
+				lines = append(lines, cutGrepLine(shown))
+			}
+		}
+		if err != nil {
+			break
+		}
 	}
-	if len(lines) > max {
-		lines = lines[:max]
-		r.Truncated = true
+	io.Copy(io.Discard, pipe)
+	cmd.Wait()
+	if len(lines) > 0 {
+		r.Text = strings.Join(lines, "\n") + "\n"
 	}
-	r.Text = strings.Join(lines, "\n") + "\n"
 	return r, nil
+}
+
+func viewLine(view grepView, l string) (string, bool) {
+	if view == nil {
+		return l, true
+	}
+	return view(l)
+}
+
+// cutGrepLine cuts the text after "path:line:" to grepCols bytes, on a rune boundary
+func cutGrepLine(l string) string {
+	head := 0
+	if loc := grepHead.FindStringIndex(l); loc != nil {
+		head = loc[1]
+	}
+	if len(l)-head <= grepCols {
+		return l
+	}
+	n := head + grepCols
+	for n > head && !utf8.RuneStart(l[n]) {
+		n--
+	}
+	return l[:n] + grepCutMark
 }
 
 func grepPats(args []string, pat string, also []string) []string {

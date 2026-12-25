@@ -272,37 +272,92 @@ func (m *maskSet) maskAttachBody(raw []byte, in *inbound) ([]byte, error) {
 // restores both by position (see restore)
 func (m *maskSet) outString(s string, _ map[int]bool) string {
 	s = m.OutS(s)
-	if strings.Contains(s, cutMark) {
-		s = m.maskCuts(s)
+	for _, c := range cutMarks {
+		if strings.Contains(s, c.mark) {
+			s = m.maskCuts(s, c)
+		}
 	}
 	return s
 }
 
-// maskCuts hides a secret cut in half where long output was shortened: the
-// piece before each cut may end with a secret's head, the piece after it
-// may start with its tail
-func (m *maskSet) maskCuts(s string) string {
-	parts := strings.Split(s, cutMark)
+// grepView shows each grep line masked before doGrep cuts it for length; a
+// workspace without rules shows lines as they are
+func (m *maskSet) grepView() grepView {
+	if m == nil {
+		return nil
+	}
+	return func(l string) (string, bool) { return m.OutS(l), true }
+}
+
+// cut is a mark left where text was shortened before it was masked: the
+// text before it may end with a secret's first bytes, and with after the
+// text after it may start with a secret's last bytes. min is the shortest
+// piece hidden; a longer min keeps ordinary text next to a common mark as is
+type cut struct {
+	mark  string
+	after bool
+	min   int
+}
+
+var cutMarks = []cut{
+	{cutMark, true, 2}, // capBuf drops the middle of a long stream
+	{"…", false, 4},    // clip ends a shortened preview, log line or error with it
+}
+
+// maskCuts hides a secret cut in half at each c.mark in s
+func (m *maskSet) maskCuts(s string, c cut) string {
+	parts := strings.Split(s, c.mark)
 	for i := range parts {
 		b := []byte(parts[i])
-		for k, sp := range m.out.from {
-			sec, al, mode := sp.text, m.out.to[k], sp.mode
-			for n := len(sec) - 1; n >= 2 && i < len(parts)-1; n-- {
-				if n <= len(b) && mode.eq(b[len(b)-n:], sec[:n]) {
-					mode.put(b[len(b)-n:], al[:n])
-					break
-				}
-			}
-			for n := len(sec) - 1; n >= 2 && i > 0; n-- {
-				if n <= len(b) && mode.eq(b[:n], sec[len(sec)-n:]) {
-					mode.put(b[:n], al[len(al)-n:])
-					break
-				}
-			}
+		if i < len(parts)-1 {
+			m.maskEnd(b, c.min)
+		}
+		if c.after && i > 0 {
+			m.maskStart(b, c.min)
 		}
 		parts[i] = string(b)
 	}
-	return strings.Join(parts, cutMark)
+	return strings.Join(parts, c.mark)
+}
+
+// maskEnd aliases the longest piece of at least least bytes that b ends
+// with and a secret starts with, for each rule
+func (m *maskSet) maskEnd(b []byte, least int) {
+	for k, sp := range m.out.from {
+		sec, al, mode := sp.text, m.out.to[k], sp.mode
+		for n := min(len(sec)-1, len(b)); n >= least; n-- {
+			if mode.eq(b[len(b)-n:], sec[:n]) {
+				mode.put(b[len(b)-n:], al[:n])
+				break
+			}
+		}
+	}
+}
+
+// maskStart is maskEnd for a piece that b starts with and a secret ends with
+func (m *maskSet) maskStart(b []byte, least int) {
+	for k, sp := range m.out.from {
+		sec, al, mode := sp.text, m.out.to[k], sp.mode
+		for n := min(len(sec)-1, len(b)); n >= least; n-- {
+			if mode.eq(b[:n], sec[len(sec)-n:]) {
+				mode.put(b[:n], al[len(al)-n:])
+				break
+			}
+		}
+	}
+}
+
+// maskRunEnd hides a secret's head at the end of a running job's output: the
+// pipe was read up to wherever the command had written so far
+func (m *maskSet) maskRunEnd(r *proto.ExecReply) {
+	if m == nil || !r.Running {
+		return
+	}
+	for _, p := range []*string{&r.Stdout, &r.Stderr} {
+		b := []byte(m.OutS(*p))
+		m.maskEnd(b, cutMarks[0].min)
+		*p = string(b)
+	}
 }
 
 func strayNote(map[int]bool) []string { return nil }
@@ -369,7 +424,7 @@ func (mw *maskWriter) note(msg string) {
 	if mw.strict {
 		return
 	}
-	mw.extra = append(mw.extra, mw.m.OutS(msg))
+	mw.extra = append(mw.extra, mw.m.outString(msg, nil))
 }
 
 func (mw *maskWriter) sendHeader() {
@@ -381,7 +436,7 @@ func (mw *maskWriter) sendHeader() {
 		json.Unmarshal(raw, &notes)
 	}
 	for i := range notes {
-		notes[i] = mw.m.OutS(notes[i])
+		notes[i] = mw.m.outString(notes[i], nil)
 	}
 	notes = append(append(notes, mw.extra...), strayNote(mw.stray)...)
 	h.Del(proto.NoticeHeader)
