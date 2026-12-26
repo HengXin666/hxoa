@@ -250,7 +250,7 @@ func (a *activity) gate(k actKey) laneGate {
 
 // legacy is the plan as the cards and the stall check read it: titles and how many are done.
 func (p *lanePlan) legacy(at time.Time) *ActPlan {
-	out := &ActPlan{At: at}
+	out := &ActPlan{Steps: []string{}, At: at}
 	for _, it := range p.items {
 		if it.state == stepDropped {
 			continue

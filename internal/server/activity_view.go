@@ -63,7 +63,7 @@ func (e *actEntry) view(now time.Time, gh *ghLinks) AgentActivity {
 	}
 	if e.plan != nil {
 		p := *e.plan
-		p.Steps = append([]string(nil), p.Steps...)
+		p.Steps = append([]string{}, p.Steps...)
 		v.Plan = &p
 	}
 	if e.ckpt != nil {
