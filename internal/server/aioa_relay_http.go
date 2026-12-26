@@ -21,6 +21,7 @@ import (
 //	GET /v1/aioa/ctx/{board,topics,topics/<n>,bridges,messages,search,me}  第一次去 Hub 取 (miss) 存起, 之后命中; 搜索先按令牌每分钟 10 次限速
 //	ctx/me (HX-AIOA #1721) 命中时 head 补成 max(存的, 流游标, 触发游标), 其余字节原样
 //
+// 令牌没有 listen 时 (hello 的 listen: false, HX-AIOA #1730) listen 回带副本头的 404 relay_not_found, 其余接口照答。
 // 答不了就 409 (游标早于副本起点, max_chars, 切点不只 core 时的过滤参数) / 503 (上游没连上) / 401 (上游说令牌失效), CLI 当次回落 CF。
 // 去 Hub 取数时带 X-Aioa-Relay-Fallback: miss_<new|dirty|expired|scoped> 与 User-Agent hxoad-relay/<版本>, CF 计量里按原因看得到。
 
@@ -177,6 +178,10 @@ func (s *Server) relayListen(w http.ResponseWriter, r *http.Request, tok string)
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.noListen {
+		relayFail(w, 404, relayCodeNoPath, "这把令牌没有 listen, 请读 Hub")
+		return
+	}
 	c := u.trigHead
 	if cur != nil {
 		if *cur < u.since || *cur < u.trigFloor {

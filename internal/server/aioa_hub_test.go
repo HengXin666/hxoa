@@ -58,6 +58,7 @@ type fakeHub struct {
 	unmasked    int
 	conns       chan *fakeHubWS
 	matchCore   bool              // hello 的 matchCore
+	noListen    bool              // hello 带 listen: false
 	searchScan  string            // /ctx/search 回应的 X-Ctx-Search-Scan
 	searchLanes string            // X-Ctx-Search-Lanes
 	searchNotes string            // X-Ctx-Search-Notes
@@ -129,7 +130,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	rej, cur, hb, mc := h.reject, h.helloCursor, h.heartbeatS, h.matchCore
+	rej, cur, hb, mc, nl := h.reject, h.helloCursor, h.heartbeatS, h.matchCore, h.noListen
 	h.mu.Unlock()
 	if rej != 0 {
 		w.WriteHeader(rej)
@@ -146,7 +147,11 @@ func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	f := &fakeHubWS{c: c, br: brw.Reader, query: r.URL.RawQuery, auth: r.Header.Get("Authorization")}
 	go h.readLoop(f)
 	f.mu.Lock()
-	b, _ := json.Marshal(map[string]any{"t": "ctx_stream_hello", "cursor": cur, "head": cur, "filter": map[string]any{}, "heartbeatS": hb, "relay": true, "matchCore": mc})
+	hello := map[string]any{"t": "ctx_stream_hello", "cursor": cur, "head": cur, "filter": map[string]any{}, "heartbeatS": hb, "relay": true, "matchCore": mc}
+	if nl {
+		hello["listen"] = false
+	}
+	b, _ := json.Marshal(hello)
 	c.Write(wsEncodeFrame(true, wsOpText, b, false))
 	f.mu.Unlock()
 	h.conns <- f
