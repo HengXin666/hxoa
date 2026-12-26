@@ -273,6 +273,7 @@ func TestPstackPRIssue(t *testing.T) {
 		`gh pr create --title "feat: x" --body "做了 x"`,
 		`gh pr create --fill`,
 		`gh pr create -t x -F bare.md`,
+		`gh pr create -t x --body "a/b&#38;"`,
 		`gh pr create -t x --body-file missing.md`,
 	}
 	for _, c := range refuse {
@@ -284,6 +285,7 @@ func TestPstackPRIssue(t *testing.T) {
 		`gh pr create --title "feat: x" --body "Closes #6"`,
 		`gh pr create -t "feat: x (#6)" -b 改了`,
 		`gh pr create -t x --body "见 https://github.com/HengXin666/hxoa/issues/6"`,
+		`gh pr create -t x --body "Closes BileCig518/HX-AIOA#1697"`,
 		`gh pr create -t x --body-file pr.md`,
 		`gh pr create -t x --body "$(cat pr.md)"`,
 		"gh pr create -t x --body-file - <<'EOF'\nCloses #6\nEOF",

@@ -347,20 +347,94 @@ func protectedBranches(repo string, local bool) map[string]bool {
 	return out
 }
 
-var issueRef = regexp.MustCompile(`(^|[^&\w])#\d+\b|github\.com/[\w.-]+/[\w.-]+/issues/\d+`)
+// 跨仓简写 owner/name#N 也算引用 issue
+var issueRef = regexp.MustCompile(`(^|[^&\w])#\d+\b|(^|[^\w./-])[\w.-]+/[\w.-]+#\d+\b|github\.com/[\w.-]+/[\w.-]+/issues/\d+`)
 
 // ghPR is one gh pr create / merge in a command line.
 type ghPR struct {
 	verb, dir                 string
 	title, body, bodyFile, id string
+	repo                      string // -R/--repo 或 GH_REPO=, 跨仓时按它读 PR
 	hasBody, hasFile          bool
+}
+
+// envRepo is GH_REPO=owner/name set in front of a command, "" if none.
+func envRepo(seg []string) string {
+	repo := ""
+	for _, w := range seg {
+		eq := strings.IndexByte(w, '=')
+		if eq <= 0 || strings.ContainsAny(w[:eq], "/-.") {
+			break
+		}
+		if w[:eq] == "GH_REPO" {
+			repo = strings.Trim(w[eq+1:], `'"`)
+		}
+	}
+	return repo
+}
+
+// ghRepoEnv follows GH_REPO set on its own line (export GH_REPO=x, GH_REPO=x
+// then export GH_REPO, unset GH_REPO) so later gh commands in the same script
+// count as cross-repo too.
+type ghRepoEnv struct{ val, exported string }
+
+// step reads one command's words; true when it was only about GH_REPO.
+func (e *ghRepoEnv) step(seg, w []string) bool {
+	if len(w) == 0 { // bare assignments: GH_REPO=x
+		if v := envRepo(seg); v != "" || slices.ContainsFunc(seg, func(a string) bool { return strings.HasPrefix(a, "GH_REPO=") }) {
+			e.val = v
+			if e.exported != "" || v == "" {
+				e.exported = v
+			}
+		}
+		return true
+	}
+	switch path.Base(w[0]) {
+	case "export", "declare", "typeset":
+		for _, a := range w[1:] {
+			if v, ok := strings.CutPrefix(a, "GH_REPO="); ok {
+				e.val = strings.Trim(v, `'"`)
+				if path.Base(w[0]) == "export" || slices.Contains(w[1:], "-x") {
+					e.exported = e.val
+				}
+			} else if a == "GH_REPO" && (path.Base(w[0]) == "export" || slices.Contains(w[1:], "-x")) {
+				e.exported = e.val
+			}
+		}
+		return true
+	case "unset":
+		if slices.Contains(w[1:], "GH_REPO") {
+			e.val, e.exported = "", ""
+		}
+		return true
+	}
+	return false
+}
+
+// repo is the repo a gh command in seg runs against: GH_REPO= in front wins, then the exported one.
+func (e *ghRepoEnv) repo(seg []string) string {
+	if r := envRepo(seg); r != "" {
+		return r
+	}
+	return e.exported
+}
+
+// ghPRView runs gh pr view for the gate; tests swap it.
+var ghPRView = func(ctx context.Context, dir string, args []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Dir = dir
+	return cmd.Output()
 }
 
 func ghPRs(sc script) []ghPR {
 	var out []ghPR
 	dir := sc.Dir
+	var env ghRepoEnv
 	for _, seg := range shellSegments(sc.Text) {
 		w := command(seg)
+		if env.step(seg, w) {
+			continue
+		}
 		if len(w) > 1 && (path.Base(w[0]) == "cd" || path.Base(w[0]) == "pushd") {
 			dir = joinDir(dir, w[1])
 			continue
@@ -376,7 +450,7 @@ func ghPRs(sc script) []ghPR {
 		default:
 			continue
 		}
-		pr := ghPR{verb: verb, dir: dir}
+		pr := ghPR{verb: verb, dir: dir, repo: env.repo(seg)}
 		for j := 3; j < len(w); j++ {
 			a, val := w[j], ""
 			if k := strings.IndexByte(a, '='); strings.HasPrefix(a, "--") && k > 0 {
@@ -392,7 +466,9 @@ func ghPRs(sc script) []ghPR {
 				pr.body, pr.hasBody = val, true
 			case "-F", "--body-file":
 				pr.bodyFile, pr.hasFile = val, true
-			case "-R", "--repo", "-B", "--base", "-H", "--head", "-l", "--label", "-a", "--assignee", "-r", "--reviewer", "-m", "--milestone", "-p", "--project", "-T", "--template", "--subject", "--match-head-commit", "-A", "--author-email":
+			case "-R", "--repo":
+				pr.repo = strings.Trim(val, `'"`)
+			case "-B", "--base", "-H", "--head", "-l", "--label", "-a", "--assignee", "-r", "--reviewer", "-m", "--milestone", "-p", "--project", "-T", "--template", "--subject", "--match-head-commit", "-A", "--author-email":
 			default:
 				if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, redirMark) && pr.id == "" {
 					pr.id = a
@@ -422,9 +498,10 @@ func (pr ghPR) text(sc script, x *gateCtx) (string, error) {
 		if pr.id != "" {
 			args = append(args[:2], append([]string{pr.id}, args[2:]...)...)
 		}
-		cmd := exec.CommandContext(ctx, "gh", args...)
-		cmd.Dir = resolveShell(x.execDir, pr.dir, "")
-		out, err := cmd.Output()
+		if pr.repo != "" {
+			args = append(args, "-R", pr.repo) // 跨仓: 不按当前目录的仓库读
+		}
+		out, err := ghPRView(ctx, resolveShell(x.execDir, pr.dir, ""), args)
 		if err != nil {
 			return "", errors.New("gh pr view 失败")
 		}
