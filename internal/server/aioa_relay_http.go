@@ -20,6 +20,7 @@ import (
 //	GET /v1/aioa/ctx/stream?room&topic&from&kind&mention  带过滤的流: hello 说 ctx.stream.match 只有 core 时照协议 ctxStreamMatches 过滤 (#21337)
 //	GET /v1/aioa/ctx/{board,topics,topics/<n>,bridges,messages,search,me}  第一次去 Hub 取 (miss) 存起, 之后命中; 搜索先按令牌每分钟 10 次限速
 //	ctx/me (HX-AIOA #1721) 命中时 head 补成 max(存的, 流游标, 触发游标), 其余字节原样
+//	GET /v1/aioa/ctx/agents/{src,fill} (HX-AIOA #1803) 人员池副本包与补读, 见 aioa_relay_agents.go
 //	GET /v1/aioa/ctx/{turn,thread,bundle}/<n> (HX-AIOA #1744) 回应头 X-Ctx-Room 给群才存 (有任务群时 Hub 不给)
 //
 // 令牌没有 listen 时 (hello 的 listen: false, HX-AIOA #1730) listen 回带副本头的 404 relay_not_found, 其余接口照答。
@@ -99,6 +100,10 @@ func (s *Server) aioaRelayHTTP(w http.ResponseWriter, r *http.Request) {
 		s.relayListen(w, r, tok)
 	case sub == "/ctx/stream":
 		s.relayStream(w, r, tok)
+	case sub == "/ctx/agents/src":
+		s.relayAgentsSrc(w, r, tok)
+	case sub == "/ctx/agents/fill":
+		s.relayAgentsFill(w, r, tok)
 	case relayCachedReads[sub] || sub == relaySearchPath || relayTopicPath.MatchString(sub) || relayItemPath.MatchString(sub):
 		s.relayRead(w, r, tok, sub)
 	default:
