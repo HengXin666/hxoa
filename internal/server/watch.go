@@ -526,7 +526,7 @@ func (s *Server) watchRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/watch", func(w http.ResponseWriter, r *http.Request) {
 		s.startWatch()
-		writeJSON(w, 200, map[string]any{"ok": true, "watches": s.turns.list()})
+		writeJSON(w, 200, map[string]any{"ok": true, "watches": s.turns.list(), "nudge": s.nudges.snapshot()})
 	})
 	mux.HandleFunc("DELETE /api/watch/{id...}", func(w http.ResponseWriter, r *http.Request) {
 		s.startWatch()

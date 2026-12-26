@@ -32,6 +32,7 @@ type Server struct {
 	ovExt     ovExt      // rows Hub forwards for agents hxoad cannot see (#1115 P3)
 	push      pusher     // heartbeat and token events to an outside receiver
 	turns     turnWatch  // polls BotArk for a receiver and calls its webhook on change (watch.go)
+	nudges    nudgeState // gateway callbacks the AIOA Worker forwards to poll a watch now (watch_nudge.go)
 	pstore    pstore     // plugin derived state for a receiver (pstore.go)
 	audit     tokenAudit // token events kept here for /v1/overview/audit (#108)
 	wsync     syncMgr    // workspace sync with a peer hxoad
@@ -552,9 +553,10 @@ func (s *Server) AgentHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/gzip")
 		return q.Get("path"), s.maskedTar(c, q.Get("path"), w, q.Get("all") != "1")
 	})
-	s.overviewRoutes(mux)  // read-only bot overview, its own token (#1115)
-	s.ghDirectRoutes(mux)  // read-only GitHub data, overview token (#109)
-	s.aioaRelayRoutes(mux) // AIOA listen / patrol read replica, hxc token (HX-AIOA #1409)
+	s.overviewRoutes(mux)   // read-only bot overview, its own token (#1115)
+	s.ghDirectRoutes(mux)   // read-only GitHub data, overview token (#109)
+	s.aioaRelayRoutes(mux)  // AIOA listen / patrol read replica, hxc token (HX-AIOA #1409)
+	s.watchNudgeRoutes(mux) // gateway callback forwarded by the AIOA Worker, signed with the watch's hook secret (HX-AIOA #1882)
 	h("/v1/gh/attach", "gh-attach", s.ghAttach)
 	h("/v1/ws/pull", "ws-pull", s.wsPull)
 	h("/v1/ws/push", "ws-push", s.wsPush)
