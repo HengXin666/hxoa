@@ -63,7 +63,7 @@ type fakeHub struct {
 	searchLanes string            // X-Ctx-Search-Lanes
 	searchNotes string            // X-Ctx-Search-Notes
 	ups         []string          // hxoad 发上来的业务帧 (ctx_relay_read)
-	topicRoom   string            // /ctx/topics/<n> 回应的 X-Ctx-Room
+	topicRoom   string            // /ctx/topics/<n> 与 turn / thread / bundle 回应的 X-Ctx-Room
 	readUntil   string            // 议题与群尾巴回应的 X-Ctx-Read-Until
 	readNotes   string            // X-Ctx-Read-Notes
 	why         map[string]string // 每个路径最后一次的 X-Aioa-Relay-Fallback
@@ -110,7 +110,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("X-Ctx-Cursor", "42")
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/v1/ctx/topics/") && room != "" {
+	if (strings.HasPrefix(r.URL.Path, "/api/v1/ctx/topics/") || relayItemPath.MatchString(strings.TrimPrefix(r.URL.Path, "/api/v1"))) && room != "" {
 		w.Header().Set("X-Ctx-Room", room)
 	}
 	if r.URL.Path != "/api/v1/ctx/search" && until != "" {

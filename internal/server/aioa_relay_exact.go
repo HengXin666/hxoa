@@ -30,7 +30,7 @@ func (u *relayUp) dropExactLocked(what, room string, x relayDirtyExact) bool {
 	in := func(c *relayCached) bool { return room == "" || c.room == room }
 	switch {
 	case what == "room" && x.Seq > 0 && x.Topic > 0:
-		u.dropLocked(func(_ string, c *relayCached) bool { return c.topic == x.Topic })
+		u.dropLocked(func(_ string, c *relayCached) bool { return c.topic == x.Topic || relayItemHit(c, room) })
 	case what == "room" && x.Seq > 0:
 		u.dropLocked(func(p string, c *relayCached) bool {
 			switch {
@@ -38,6 +38,8 @@ func (u *relayUp) dropExactLocked(what, room string, x relayDirtyExact) bool {
 				return c.search.lanes == nil || c.search.lanes[room] != nil
 			case c.topic > 0:
 				return c.topic == x.Seq
+			case c.item != "":
+				return relayItemHit(c, room)
 			}
 			return p == "/ctx/messages" && in(c)
 		})
