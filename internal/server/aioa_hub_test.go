@@ -71,6 +71,8 @@ type fakeHub struct {
 	held        chan struct{}     // 非空时读接口先往这里报到, 再等 hold 放行 (测在途期间来帧)
 	hold        chan struct{}
 	status      int               // 非 0 时读接口回这个状态码
+	model       bool              // hello 带 model (HX-AIOA #1794)
+	pages       map[string]string // 带 relay_model=1 时按路径回的 json 页模型
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -108,6 +110,17 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		return
 	}
+	h.mu.Lock()
+	page, hasPage := h.pages[r.URL.Path]
+	h.mu.Unlock()
+	if hasPage && r.URL.Query().Get("relay_model") == "1" && r.URL.Query().Get("format") == "json" {
+		if room != "" {
+			w.Header().Set("X-Ctx-Room", room)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		fmt.Fprint(w, page)
+		return
+	}
 	if rej != 0 || r.Header.Get("Authorization") != "Bearer "+relayTestTok {
 		w.WriteHeader(401)
 		return
@@ -142,7 +155,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	rej, cur, hb, mc, nl := h.reject, h.helloCursor, h.heartbeatS, h.matchCore, h.noListen
+	rej, cur, hb, mc, nl, md := h.reject, h.helloCursor, h.heartbeatS, h.matchCore, h.noListen, h.model
 	h.mu.Unlock()
 	if rej != 0 {
 		w.WriteHeader(rej)
@@ -162,6 +175,9 @@ func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	hello := map[string]any{"t": "ctx_stream_hello", "cursor": cur, "head": cur, "filter": map[string]any{}, "heartbeatS": hb, "relay": true, "matchCore": mc}
 	if nl {
 		hello["listen"] = false
+	}
+	if md {
+		hello["model"] = true
 	}
 	b, _ := json.Marshal(hello)
 	c.Write(wsEncodeFrame(true, wsOpText, b, false))

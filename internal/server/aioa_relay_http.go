@@ -451,7 +451,17 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		}
 	}()
 	target := u.hub + "/api/v1" + sub
-	if r.URL.RawQuery != "" {
+	u.mu.Lock()
+	canModel := u.model && u.matchCore
+	u.mu.Unlock()
+	// 议题页与群尾巴最新一页要页模型 (HX-AIOA #1794): Hub 给不了时照文本格式回
+	mq, wantModel := "", false
+	if canModel {
+		mq, wantModel = relayModelQuery(sub, r.URL.Query())
+	}
+	if wantModel {
+		target += "?" + mq
+	} else if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
@@ -478,6 +488,20 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	got := relayCached{status: resp.StatusCode, body: body, ctype: resp.Header.Get("Content-Type"), hdr: relayKeepHeaders(resp.Header), at: now, room: r.URL.Query().Get("room")}
 	keep := resp.StatusCode == http.StatusOK
+	if wantModel && keep && strings.HasPrefix(got.ctype, "application/json") {
+		// 回的是页模型: 按文本格式回给 CLI; 本地渲染与 Hub 文本一致才按页补
+		m, ok := relayModelOf(body)
+		if !ok {
+			relayErr(w, errRelayDown)
+			return
+		}
+		text, cur := m.Text, m.Cursor
+		got.model = m
+		relayPageBody(&got, text, cur)
+		if !m.verified() {
+			got.model = nil
+		}
+	}
 	// 有任务群 (HX-AIOA #1557): 到期时刻与要记跨群读的群
 	got.until, _ = strconv.ParseInt(resp.Header.Get(relayReadUntil), 10, 64)
 	if n, err := url.PathUnescape(resp.Header.Get(relayReadNotes)); err == nil && n != "" {
@@ -500,6 +524,15 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	} else if sub == relaySearchPath {
 		got.search = parseRelaySearch(resp.Header.Get(relaySearchHeader), resp.Header.Get(relaySearchLanes), resp.Header.Get(relaySearchNotes), r.URL.Query())
 		keep = keep && got.search != nil
+	}
+	if got.model != nil {
+		if got.topic > 0 {
+			got.model.topic = got.topic
+		} else if got.room != "" {
+			got.model.room = got.room
+		} else {
+			got.model = nil
+		}
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		s.aioa.drop(u, true)
