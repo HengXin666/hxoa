@@ -80,6 +80,7 @@ type relayCached struct {
 	seq    int64        // 单条: 路径里的 seq
 	model  *relayModel  // 议题页与群尾巴最新一页的窗口 (HX-AIOA #1794), 新消息按页补, 不整份作废
 	patch  uint64       // 这一帧补过页的标记 (补过的不再按这一帧作废)
+	task   string       // 查询里的 task (HX-AIOA #1794 第三片): 别的形状只从同 task 的页模型切
 }
 
 // relayGuarded: 结果随读防护 (任务群) 变的缓存, 任务群变了作废 (HX-AIOA #1557)。

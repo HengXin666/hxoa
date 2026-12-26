@@ -319,11 +319,22 @@ func relayModelQuery(sub string, q map[string][]string) (string, bool) {
 	if f := get("format"); f != "" && f != "text" {
 		return "", false
 	}
+	drop, set := map[string]bool{}, map[string]string{}
 	switch {
 	case sub == "/ctx/messages":
-		if get("room") == "" || (get("anchor") != "" && get("anchor") != "newest") || get("before") != "" || get("after") != "" {
+		if get("room") == "" || (get("anchor") != "" && get("anchor") != "newest") {
 			return "", false
 		}
+		// 最新一页 Hub 忽略 after, before 是条数 (同 limit): 换成 Hub 给页模型的形状, 回应不变 (HX-AIOA #1794 第三片)
+		if _, ok := q["before"]; ok {
+			n, big := jsClampInt(get("before"), true, 0, ctxMaxLimit)
+			if big || n <= 0 {
+				return "", false
+			}
+			drop["before"], drop["limit"] = true, true
+			set["limit"] = strconv.FormatInt(n, 10)
+		}
+		drop["after"] = true
 	case relayTopicPath.MatchString(sub):
 		if get("before") != "" {
 			return "", false
@@ -333,9 +344,12 @@ func relayModelQuery(sub string, q map[string][]string) (string, bool) {
 	}
 	out := url.Values{}
 	for k, v := range q {
-		if k != "format" && k != "relay_model" {
+		if k != "format" && k != "relay_model" && !drop[k] {
 			out[k] = v
 		}
+	}
+	for k, v := range set {
+		out.Set(k, v)
 	}
 	out.Set("format", "json")
 	out.Set("relay_model", "1")
