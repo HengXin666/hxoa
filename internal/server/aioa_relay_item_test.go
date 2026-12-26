@@ -61,8 +61,8 @@ func TestRelayItemsCacheAndInvalidate(t *testing.T) {
 	gone("新消息", thread)
 	keep("新消息", turn, bundle)
 	refill(thread)
-	if k.hub.whyOf("/api/v1/ctx/thread/60?format=json") != "miss_dirty" {
-		t.Fatal("作废后重取应带 miss_dirty")
+	if k.hub.whyOf("/api/v1/ctx/thread/60?format=json") != "miss_dirty_msg" {
+		t.Fatal("新消息作废后重取应带 miss_dirty_msg")
 	}
 	// 回复: 只作废它回复的那条的回合结果与引用链
 	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "turn", "room": "1001", "seq": 50, "ts": 1})

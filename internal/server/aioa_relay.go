@@ -35,7 +35,8 @@ const (
 // 测试里调短
 var (
 	relayConnectWait = 4 * time.Second
-	relayIdle        = 24 * time.Hour // 巡检间隔常比半小时长: 休眠连接在 Hub 不计时长, 留一天省得每轮重连补扫
+	relayIdle        = 24 * time.Hour
+	relayBootWindow  = 2 * time.Minute // 副本建好后这段时间里第一次读的键记 miss_boot // 巡检间隔常比半小时长: 休眠连接在 Hub 不计时长, 留一天省得每轮重连补扫
 )
 
 var (
@@ -109,7 +110,10 @@ type relayUp struct {
 	events    []relayEvent
 	cache     map[string]relayCached
 	gone      map[string]string // 缓存为什么不在: dirty / scoped, 去 Hub 取数时带给 CF 计量
-	gen       uint64            // 每次作废加一; 取数期间作废过就不存
+	inflight  int               // 正在去 Hub 取数的读数 (HX-AIOA #1794)
+	dropSeq   uint64            // 每次作废加一
+	drops     []relayDrop       // 有在途取数时记下的作废, 取回后按这条键判要不要存, 无关的作废不再让在途结果白取
+	born      time.Time         // 这把令牌的副本何时建的 (重启或闲置后), 开头的读记 miss_boot
 	matchCore bool              // hello 说 ctx.stream.match 只有 core: 带过滤的流可以照协议在这里答
 	noListen  bool              // hello 说 listen: false (HX-AIOA #1730): 令牌没有 listen, 这条连接不收触发, listen 回落 Hub
 	searchMin int64             // 搜索限速 (同 CF ctx.allow): 当前分钟与已用次数
@@ -120,6 +124,16 @@ type relayUp struct {
 	conn      *wsConn
 	stop      chan struct{}
 }
+
+// relayDrop: 一次作废的匹配与原因, 在途取数回来时拿它判自己那条
+type relayDrop struct {
+	seq   uint64
+	why   string
+	match func(path string, c *relayCached) bool
+}
+
+// 在途期间作废记录的上限, 超了合成一条全部作废 (宁可不存, 不存旧内容)
+const relayDropCap = 256
 
 func relayKey(token string) string {
 	h := sha256.Sum256([]byte(token))
@@ -155,7 +169,7 @@ func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (
 	}
 	if u == nil {
 		u = &relayUp{key: key, token: token, hub: hub, hxoa: pushConn(s.Store.Push().URL), onDown: s.pushForce, cache: map[string]relayCached{}, gone: map[string]string{}, heartbeat: relayHeartbeat,
-			wake: make(chan struct{}), stop: make(chan struct{}), lastUse: time.Now()}
+			wake: make(chan struct{}), stop: make(chan struct{}), lastUse: time.Now(), born: time.Now()}
 		if cursor != nil {
 			u.sinceSet, u.since, u.trigHead, u.evHead = true, *cursor, *cursor, *cursor
 		}
@@ -445,7 +459,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 		u.matchCore = f.MatchCore
 		u.noListen = f.Listen != nil && !*f.Listen
 		// 断线期间漏掉的 dirty 帧不会补发, 重连时整个缓存作废
-		u.dropLocked(func(string, *relayCached) bool { return true })
+		u.dropLocked(relayGoneHello, func(string, *relayCached) bool { return true })
 		u.state = linkUp
 		u.notifyLocked()
 		return true
@@ -467,7 +481,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 			u.evHead = f.Cursor
 		}
 		if len(fresh) > 0 {
-			u.dropLocked(func(p string, c *relayCached) bool {
+			u.dropLocked(relayGoneMsg, func(p string, c *relayCached) bool {
 				for _, e := range fresh {
 					if relayEventDrops(p, c, e) {
 						return true
@@ -495,7 +509,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 			Room string `json:"room"`
 		}
 		_ = json.Unmarshal(f.Event, &op)
-		u.dropLocked(func(p string, c *relayCached) bool {
+		u.dropLocked(relayGoneOp, func(p string, c *relayCached) bool {
 			return p == "/ctx/bridges" || (c.item == relayTurn && (op.Room == "" || c.room == op.Room))
 		})
 	case "ctx_relay_dirty":
@@ -503,36 +517,37 @@ func (u *relayUp) onFrame(data []byte) bool {
 		if x, ok := relayExact(data); ok && u.dropExactLocked(f.What, f.Room, x) {
 			return false
 		}
+		why := relayGoneDirty + "_" + relayWhatTag(f.What)
 		switch f.What {
 		case "pdata":
-			u.dropLocked(func(p string, _ *relayCached) bool { return strings.HasPrefix(p, "/ctx/board") })
+			u.dropLocked(why, func(p string, _ *relayCached) bool { return strings.HasPrefix(p, "/ctx/board") })
 		case "topics":
-			u.dropLocked(func(p string, c *relayCached) bool { return (p == "/ctx/topics" || c.topic > 0) && in(c) })
+			u.dropLocked(why, func(p string, c *relayCached) bool { return (p == "/ctx/topics" || c.topic > 0) && in(c) })
 		case "room":
 			// 改, 表情, 投票, 钉: 群尾巴, 议题页, 搜索命中的正文都可能变
-			u.dropLocked(func(p string, c *relayCached) bool {
+			u.dropLocked(why, func(p string, c *relayCached) bool {
 				return ((p == "/ctx/messages" || c.topic > 0) && in(c)) || c.search != nil || relayItemHit(c, f.Room)
 			})
 		case "tasks":
 			// 任务群变了, 读防护跟着变 (HX-AIOA #1529, #1557): 搜索, 单个议题, 议题列表, 群尾巴作废
-			u.dropLocked(relayGuarded)
+			u.dropLocked(why, relayGuarded)
 		case "scope":
-			u.dropLocked(func(string, *relayCached) bool { return true })
+			u.dropLocked(why, func(string, *relayCached) bool { return true })
 		case "me":
 			// ctx/me 取自的令牌行, 直授工作区, 映射或连接令牌写了 (HX-AIOA #1721)
 			// 单条回应也过令牌的过滤器, 一并作废 (HX-AIOA #1744)
-			u.dropLocked(func(p string, c *relayCached) bool { return p == relayMePath || c.item != "" })
+			u.dropLocked(why, func(p string, c *relayCached) bool { return p == relayMePath || c.item != "" })
 		case "row":
 			// 令牌看不到的群消息也占搜索读行
 			// 引用链的前后窗口也数这些行 (HX-AIOA #1744)
-			u.dropLocked(func(_ string, c *relayCached) bool {
+			u.dropLocked(why, func(_ string, c *relayCached) bool {
 				return (c.search != nil && !c.search.row(f.Room)) || (c.item == relayThread && c.room == f.Room)
 			})
 		case "turn":
 			// 群里多了一条回复 (HX-AIOA #1744), seq 是它回复的那条: 那一回合的结果与那条的引用链; seq 读不出作废这个群的
 			var x relayDirtyExact
 			_ = json.Unmarshal(data, &x)
-			u.dropLocked(func(_ string, c *relayCached) bool {
+			u.dropLocked(why, func(_ string, c *relayCached) bool {
 				return (c.item == relayTurn || c.item == relayThread) && (f.Room == "" || c.room == f.Room) && (x.Seq == 0 || c.seq == x.Seq)
 			})
 		}
@@ -555,16 +570,56 @@ func relayEventDrops(p string, c *relayCached, e relayEvent) bool {
 	return false
 }
 
-// dropLocked 作废命中的缓存条目并记下原因; match 拿到路径与条目 (条目的 room: 单个议题取回应头, 其余取查询里的 room)。
-func (u *relayUp) dropLocked(match func(path string, c *relayCached) bool) {
-	u.gen++
+// dropLocked 作废命中的缓存条目并记下原因 (why: dirty_msg / dirty_op / dirty_hello / dirty_<what>); match 拿到路径与条目 (条目的 room: 单个议题取回应头, 其余取查询里的 room)。
+// 有在途取数时把这次作废记下, 取回后只有命中那条键才不存 (HX-AIOA #1794)。
+func (u *relayUp) dropLocked(why string, match func(path string, c *relayCached) bool) {
+	u.dropSeq++
+	if u.inflight > 0 {
+		if len(u.drops) >= relayDropCap {
+			u.drops = []relayDrop{{seq: u.dropSeq, why: relayGoneDirty + "_many", match: func(string, *relayCached) bool { return true }}}
+		} else {
+			u.drops = append(u.drops, relayDrop{seq: u.dropSeq, why: why, match: match})
+		}
+	}
 	for k, c := range u.cache {
 		p, _, _ := strings.Cut(k, "?")
 		if match(p, &c) {
 			delete(u.cache, k)
-			u.goneLocked(k, relayGoneDirty)
+			u.goneLocked(k, why)
 		}
 	}
+}
+
+// fetchBeginLocked: 开始一次去 Hub 取数, 返回此刻的作废序号。
+func (u *relayUp) fetchBeginLocked() uint64 {
+	u.inflight++
+	return u.dropSeq
+}
+
+// fetchEndLocked: 取数结束; 返回取数期间命中这条 (路径, 条目) 的作废原因, 没有为空。没有在途的了就清掉记录。
+func (u *relayUp) fetchEndLocked(since uint64, path string, c *relayCached) string {
+	why := ""
+	if c != nil {
+		for i := range u.drops {
+			if d := u.drops[i]; d.seq > since && d.match(path, c) {
+				why = d.why
+				break
+			}
+		}
+	}
+	if u.inflight--; u.inflight <= 0 {
+		u.inflight, u.drops = 0, nil
+	}
+	return why
+}
+
+// relayWhatTag: ctx_relay_dirty 的 what 收成计量里的短标记 (只认已知的, 其余记 other, 原因串要满足 ^[a-z_]{1,32}$)
+func relayWhatTag(what string) string {
+	switch what {
+	case "pdata", "topics", "room", "tasks", "scope", "me", "row", "turn":
+		return what
+	}
+	return "other"
 }
 
 // goneLocked 记一条缓存为什么不在 (条数有上限, 满了清空, 只影响计量里的原因)。
