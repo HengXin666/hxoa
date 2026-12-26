@@ -70,6 +70,12 @@ func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 // ghAttachRun is ghattach.Attach (var for tests)
 var ghAttachRun = ghattach.Attach
 
+type (
+	ghAttachOptions = ghattach.Options
+	ghAttachResult  = ghattach.Result
+	ghAttachUpload  = ghattach.Upload
+)
+
 func decodeJSON(r *http.Request, v any) error {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		return errf(proto.CodeBadRequest, "请求体不是合法 JSON: "+err.Error())

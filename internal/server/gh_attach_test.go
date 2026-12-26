@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BileCig518/hxoa/internal/ghattach"
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
@@ -49,11 +48,11 @@ func TestAttachRestoresMaskedRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(ws.Path, "shot.png"), []byte("PNG"), 0o644)
-	var got ghattach.Options
+	var got ghAttachOptions
 	old := ghAttachRun
-	ghAttachRun = func(_ context.Context, o ghattach.Options) (*ghattach.Result, error) {
+	ghAttachRun = func(_ context.Context, o ghAttachOptions) (*ghAttachResult, error) {
 		got = o
-		return &ghattach.Result{Uploads: []ghattach.Upload{{Name: "shot.png", URL: "https://github.com/BileCig518/hxoa-assets/blob/abc/shot.png?raw=true"}}}, nil
+		return &ghAttachResult{Uploads: []ghAttachUpload{{Name: "shot.png", URL: "https://github.com/BileCig518/hxoa-assets/blob/abc/shot.png?raw=true"}}}, nil
 	}
 	defer func() { ghAttachRun = old }()
 	code, body, _ := agentCall(t, s, tok, "/v1/gh/attach", `{"repo":"zukadow518/qzwx","issue":3,"body":"see {{shot.png}} in zukadow518/qzwx","files":[{"path":"shot.png"}]}`)
