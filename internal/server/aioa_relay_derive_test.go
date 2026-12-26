@@ -256,13 +256,20 @@ func TestRelayDeriveWithoutHub(t *testing.T) {
 		t.Fatalf("别的 task 应记 miss_new_task: %q %v", why, k.hub.why)
 	}
 	// 群里窗口外的旧条原地改 (议题卡等): 不作废; 窗口里的: 作废
-	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "room", "room": fx.Room, "seq": 1, "ts": 3})
+	for _, w := range win {
+		if w.Seq == 3 {
+			t.Fatal("#3 (议题里的旧条) 不该在群尾巴窗口里")
+		}
+	}
+	u.mu.Lock()
+	seq0 := u.dropSeq
+	u.mu.Unlock()
+	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "room", "room": fx.Room, "seq": 3, "ts": 3})
 	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "row", "room": "other", "ts": 4})
 	waitFor(t, "帧处理完", func() bool {
-		u := k.up()
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		return u.dropSeq >= 2
+		return u.dropSeq >= seq0+2
 	})
 	if w := k.get(src); w.Header().Get(relayHeader) != "hit" {
 		t.Fatal("窗口外的旧条改了不该作废")
