@@ -238,10 +238,14 @@ func foreignPR(prs []openPR, n int) *openPR {
 }
 
 // listOpenPRs asks gh for the open PRs whose head is branch.
-var listOpenPRs = func(dir, branch string) ([]openPR, error) {
+var listOpenPRs = func(dir, repo, branch string) ([]openPR, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,title,body")
+	args := []string{"pr", "list", "--head", branch, "--state", "open", "--json", "number,url,title,body"}
+	if repo != "" {
+		args = append(args, "-R", repo)
+	}
+	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -256,24 +260,33 @@ type branchOp struct {
 	pr     bool   // gh pr create, else git push
 	dir    string // cd in effect
 	branch string // explicit target (push refspec / --head), "" for the current branch
+	repo   string // gh pr create -R/--repo 或 GH_REPO=, "" 为当前目录的仓库
 }
 
 func branchOps(sc script) []branchOp {
 	var out []branchOp
 	dir := sc.Dir
+	var env ghRepoEnv
 	for _, seg := range shellSegments(sc.Text) {
 		w := command(seg)
+		if env.step(seg, w) {
+			continue
+		}
 		if len(w) > 1 && (path.Base(w[0]) == "cd" || path.Base(w[0]) == "pushd") {
 			dir = joinDir(dir, w[1])
 			continue
 		}
 		if len(w) >= 3 && path.Base(w[0]) == "gh" && w[1] == "pr" && w[2] == "create" {
-			op := branchOp{pr: true, dir: dir}
+			op := branchOp{pr: true, dir: dir, repo: env.repo(seg)}
 			for j := 3; j < len(w); j++ {
 				if (w[j] == "-H" || w[j] == "--head") && j+1 < len(w) {
 					op.branch = w[j+1]
 				} else if v, ok := strings.CutPrefix(w[j], "--head="); ok {
 					op.branch = v
+				} else if (w[j] == "-R" || w[j] == "--repo") && j+1 < len(w) {
+					op.repo = strings.Trim(w[j+1], `'"`)
+				} else if v, ok := strings.CutPrefix(w[j], "--repo="); ok {
+					op.repo = strings.Trim(v, `'"`)
 				}
 			}
 			out = append(out, op)
@@ -362,6 +375,9 @@ func (s *Server) branchGuard(c *reqCtx, req *proto.ExecReq) error {
 			if !isGitWorktree(dir) {
 				continue
 			}
+			if op.repo != "" && !sameRepo(op.repo, originSlug(dir)) {
+				continue // 跨仓开 PR: 当前目录的分支和主线说明不了那个仓库
+			}
 			branch := op.branch
 			if branch == "" {
 				branch, _ = git(dir, "symbolic-ref", "--short", "-q", "HEAD")
@@ -379,7 +395,7 @@ func (s *Server) branchGuard(c *reqCtx, req *proto.ExecReq) error {
 			if h := staleness(dir, main).hint(); h != "" {
 				notes = append(notes, h)
 			}
-			prs, err := listOpenPRs(dir, branch)
+			prs, err := listOpenPRs(dir, op.repo, branch)
 			if err != nil {
 				continue // no gh or no network: the stale hint still helps
 			}
@@ -415,4 +431,28 @@ func worktreeBranch(dir string, t *Token) string {
 		return b
 	}
 	return workerBranch(t)
+}
+
+// originSlug is owner/name of dir's origin remote, "" if unknown.
+func originSlug(dir string) string {
+	out, err := git(dir, "remote", "get-url", "origin")
+	if err != nil {
+		return ""
+	}
+	if m := ghRemote.FindStringSubmatch(strings.TrimSpace(out)); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// sameRepo compares owner/name slugs (a bare name matches any owner); an unknown origin counts as different.
+func sameRepo(want, have string) bool {
+	if have == "" {
+		return false
+	}
+	want, have = strings.ToLower(strings.TrimSuffix(want, ".git")), strings.ToLower(have)
+	if !strings.Contains(want, "/") {
+		return strings.HasSuffix(have, "/"+want)
+	}
+	return want == have
 }
