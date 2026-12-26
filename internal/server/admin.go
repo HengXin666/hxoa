@@ -25,6 +25,7 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	s.maskRoutes(mux)    // panel only: desensitization rules
 	s.strictRoutes(mux)  // panel only: strict mode's temporary global switch
 	s.maskRemoteRoutes(mux)
+	s.gitDisguiseRoutes(mux) // panel only: per path git disguise
 	s.traceRoute(mux)
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)

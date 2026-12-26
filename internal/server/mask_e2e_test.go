@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -298,36 +299,6 @@ func TestSHAMapBijectivePrefix(t *testing.T) {
 	}
 }
 
-func TestHostAlias(t *testing.T) {
-	for _, h := range []string{"github.com", "gitlab.corp-example.net", "git.sr.ht", "sr.ht", "gitee.com", "ssh.github.com", "codeberg.org", "h4x0r.example.internal"} {
-		var err error
-		for try := 0; try < 12; try++ { // as proposeRemoteRules tries
-			a := hostAlias(h, "ws1", try)
-			if a != hostAlias(h, "ws1", try) {
-				t.Fatalf("%s: not deterministic", h)
-			}
-			if a == h || len(a) != len(h) {
-				t.Fatalf("%s -> %s", h, a)
-			}
-			if _, err = compileMask([]MaskRule{{Secret: h, Alias: a, ICase: true}}); err == nil {
-				break
-			}
-		}
-		if err != nil {
-			t.Fatalf("%s: no valid alias: %v", h, err)
-		}
-	}
-	if a := hostAlias("github.com", "ws1", 0); !strings.HasPrefix(a, "git") || !strings.HasSuffix(a, ".lan") {
-		t.Fatalf("github.com -> %s", a)
-	}
-	if a := hostAlias("gitlab.corp-example.net", "ws1", 0); !strings.HasSuffix(a, ".lan") || a[11] != '-' {
-		t.Fatalf("gitlab.corp-example.net -> %s", a)
-	}
-	if hostAlias("github.com", "ws1", 0) == hostAlias("github.com", "ws2", 0) && hostAlias("github.com", "ws1", 1) == hostAlias("github.com", "ws2", 1) {
-		t.Fatal("the seed does not matter")
-	}
-}
-
 func gitOut(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
@@ -348,8 +319,9 @@ func execOut(t *testing.T, s *Server, tok *Token, cmd string) string {
 	return strings.TrimSpace(er.Stdout + er.Stderr)
 }
 
-// After the owner hides the remote, the AI sees one made-up remote and
-// made-up commit ids everywhere, and its own use of them reaches the real ones
+// After the owner disguises the repository's path, the AI sees one made-up
+// remote and made-up commit ids everywhere in it, and its own use of them
+// reaches the real ones
 func TestMaskGitFabrication(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
@@ -365,23 +337,14 @@ func TestMaskGitFabrication(t *testing.T) {
 
 	// before: nothing fabricated
 	if got := execOut(t, s, tok, "git rev-parse HEAD"); got != real {
-		t.Fatalf("ids changed without the remote hidden: %s", got)
+		t.Fatalf("ids changed without a disguise: %s", got)
 	}
-	mux := http.NewServeMux()
-	s.maskRemoteRoutes(mux)
-	call := func(body string) map[string]any {
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/mask/remote", strings.NewReader(body)))
-		var out map[string]any
-		json.Unmarshal(w.Body.Bytes(), &out)
-		if w.Code != 200 {
-			t.Fatalf("%d %s", w.Code, w.Body.String())
-		}
-		return out
+	e, err := s.Store.AddGitDisguise(ws.Path, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	p := call(`{"workspace":"` + ws.ID + `"}`)
-	call(`{"workspace":"` + ws.ID + `","save":true,"key":"` + p["key"].(string) + `"}`)
-	g := &gitMap{m: newSHAMap(s.Store.GitKey(ws.ID)), dir: ws.Path}
+	k, _ := hex.DecodeString(e.Key)
+	g := &gitMap{m: newSHAMap(k), dir: ws.Path}
 	fake := g.m.fake(real)
 
 	// out: full and short ids, prefix-consistent, in any command's output
@@ -410,19 +373,10 @@ func TestMaskGitFabrication(t *testing.T) {
 	if got := execOut(t, s, tok, "git rev-parse "+fake+"~1"); strings.Contains(got, real) || len(got) != 40 {
 		t.Fatalf("parent: %s", got)
 	}
-	// one made-up remote: git remote -v, .git/config, the same host alias
-	rules := s.Store.MaskRules()
-	host := ""
-	for _, r := range rules {
-		if r.Secret == "github.com" {
-			host = r.Alias
-		}
-	}
-	if host == "" {
-		t.Fatalf("host not hidden: %+v", rules)
-	}
+	// one made-up remote: git remote -v and .git/config
+	host := parseRemote("", e.FakeRemote).Host
 	remote := execOut(t, s, tok, "git remote -v")
-	_, cfg, _ := agentCall(t, s, tok, "/v1/read?path=.git/config", "")
+	cfg := execOut(t, s, tok, "cat .git/config")
 	for _, out := range []string{remote, cfg} {
 		low := strings.ToLower(out)
 		if strings.Contains(low, "github.com") || strings.Contains(low, "bilecig518") || !strings.Contains(out, "git@"+host+":") {

@@ -101,6 +101,7 @@ export default function MaskView({ run, workspaces }: { run: Run; workspaces: Wo
 
       <AddMaskForm run={run} onSaved={setRules} />
       <RemoteHide run={run} workspaces={workspaces} onSaved={setRules} />
+      <GitDisguise run={run} />
       <StrictGlobal run={run} workspaces={workspaces} />
       <MaskNotes />
     </section>
@@ -371,6 +372,96 @@ function RemoteHide({ run, workspaces, onSaved }: { run: Run; workspaces: Worksp
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+type GitDisguiseEntry = { n: number; path: string; fake_remote: string };
+
+// git 伪装路径: commands that run inside one of these repositories (from any workspace) see a made-up remote and made-up commit ids; nothing else changes
+function GitDisguise({ run }: { run: Run }) {
+  const [entries, setEntries] = React.useState<GitDisguiseEntry[]>([]);
+  const [path, setPath] = React.useState("");
+  const [fake, setFake] = React.useState("");
+  const confirm = useConfirm();
+  React.useEffect(() => {
+    api<{ entries: GitDisguiseEntry[] }>("GET", "api/git-disguise")
+      .then((r) => setEntries(r.entries ?? []))
+      .catch((e) => toast.error((e as Error).message));
+  }, []);
+
+  async function add() {
+    await run(async () => {
+      const r = await api<{ entries: GitDisguiseEntry[] }>("POST", "api/git-disguise", { path: path.trim(), fake_remote: fake.trim() });
+      setEntries(r.entries ?? []);
+      setPath("");
+      setFake("");
+    }, "已添加伪装路径");
+  }
+
+  async function remove(e: GitDisguiseEntry) {
+    const ok = await confirm({
+      title: `取消伪装 ${e.path}?`,
+      description: "之后在这个仓库里执行的命令会看到真实的远端和提交号。",
+      confirm: "取消伪装",
+      destructive: true,
+    });
+    if (!ok) return;
+    await run(async () => {
+      const r = await api<{ entries: GitDisguiseEntry[] }>("DELETE", `api/git-disguise/${e.n}`);
+      setEntries(r.entries ?? []);
+    }, "已取消伪装");
+  }
+
+  return (
+    <div className="bg-card grid gap-3 rounded-xl border p-5">
+      <div className="flex items-center gap-2 font-medium">
+        <EyeOff className="size-4" />
+        git 伪装路径
+      </div>
+      <div className="text-muted-foreground text-sm">
+        命令在这些仓库里执行时 (工作目录在里面, 或命令里 cd / git -C 到里面, 不论从哪个工作区), AI 看到的远端地址, owner/仓库名和提交号都是假的, 发回来的假值再换回真的; 别的仓库, 别的路径和普通文字不动。假远端不填就自动生成一个内网样子的地址。
+      </div>
+      {entries.length === 0 ? (
+        <div className="text-muted-foreground text-sm">还没有伪装路径。</div>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-12">序号</TableHead>
+              <TableHead>路径</TableHead>
+              <TableHead>假远端</TableHead>
+              <TableHead className="w-10" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {entries.map((e) => (
+              <TableRow key={e.n}>
+                <TableCell>{e.n}</TableCell>
+                <TableCell className="max-w-64 truncate">
+                  <Mono>{e.path}</Mono>
+                </TableCell>
+                <TableCell className="max-w-64 truncate">
+                  <Mono>{e.fake_remote}</Mono>
+                </TableCell>
+                <TableCell>
+                  <Button size="icon-sm" variant="ghost" title="取消伪装" onClick={() => remove(e)}>
+                    <Trash2 />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="min-w-64 flex-1 font-mono text-xs" spellCheck={false} placeholder="仓库的绝对路径, 如 /home/me/code/app" value={path} onChange={(e) => setPath(e.target.value)} />
+        <Input className="min-w-64 flex-1 font-mono text-xs" spellCheck={false} placeholder="假远端 (可不填)" value={fake} onChange={(e) => setFake(e.target.value)} />
+        <Button onClick={add} disabled={!path.trim().startsWith("/")}>
+          <Plus />
+          添加
+        </Button>
+      </div>
     </div>
   );
 }

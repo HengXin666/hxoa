@@ -114,9 +114,9 @@ type stateFile struct {
 	StrictUntil *time.Time `json:"strict_until,omitempty"`
 	// Recycle tunes how temp connections are reclaimed (recycle.go)
 	Recycle *RecycleConfig `json:"recycle,omitempty"`
-	// MaskGit is the commit id key (hex) of each workspace whose remote is
-	// hidden, by workspace id (mask_git.go)
-	MaskGit map[string]string `json:"mask_git,omitempty"`
+	// GitDisguise lists the repo paths whose remote and commit ids are
+	// forged for the AI (git_disguise.go)
+	GitDisguise []GitDisguise `json:"git_disguise,omitempty"`
 }
 
 // Store keeps state in memory and persists it to one JSON file.
@@ -136,8 +136,8 @@ type Store struct {
 	mask      []MaskRule      // global, ordered
 	maskSet   *maskSet
 	maskErr   error
-	gitKeys   map[string]string // workspace id -> commit id key (hex), mask_git.go
-	strictTo  time.Time         // end of the temporary global strict switch; zero when off
+	disguise  []GitDisguise // per path git disguise, git_disguise.go
+	strictTo  time.Time     // end of the temporary global strict switch; zero when off
 	recycle   RecycleConfig
 	dirty     bool
 	OnlineFor time.Duration
@@ -188,7 +188,7 @@ func OpenStore(dir string) (*Store, error) {
 			s.recycle = *f.Recycle
 		}
 		s.tasks = f.PstackTasks
-		s.gitKeys = f.MaskGit
+		s.disguise = f.GitDisguise
 		if f.StrictUntil != nil {
 			s.strictTo = *f.StrictUntil
 		}
@@ -424,7 +424,6 @@ func (s *Store) DeleteWorkspace(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.ws, id)
-	delete(s.gitKeys, id)
 	for _, w := range s.ws {
 		if w.Home == id {
 			w.Home = ""
