@@ -78,6 +78,8 @@ type relayCached struct {
 	what   string       // 跨群读记成什么: search | topic | messages
 	item   string       // 按 seq 读的单条 (HX-AIOA #1744): turn | thread | bundle, room 取回应头
 	seq    int64        // 单条: 路径里的 seq
+	model  *relayModel  // 议题页与群尾巴最新一页的窗口 (HX-AIOA #1794), 新消息按页补, 不整份作废
+	patch  uint64       // 这一帧补过页的标记 (补过的不再按这一帧作废)
 }
 
 // relayGuarded: 结果随读防护 (任务群) 变的缓存, 任务群变了作废 (HX-AIOA #1557)。
@@ -115,6 +117,8 @@ type relayUp struct {
 	drops     []relayDrop       // 有在途取数时记下的作废, 取回后按这条键判要不要存, 无关的作废不再让在途结果白取
 	born      time.Time         // 这把令牌的副本何时建的 (重启或闲置后), 开头的读记 miss_boot
 	matchCore bool              // hello 说 ctx.stream.match 只有 core: 带过滤的流可以照协议在这里答
+	model     bool              // hello 说 model (HX-AIOA #1794): 流事件带 msg, 读接口认 relay_model, row 帧带 seq
+	patchGen  uint64            // 每次按页补加一
 	noListen  bool              // hello 说 listen: false (HX-AIOA #1730): 令牌没有 listen, 这条连接不收触发, listen 回落 Hub
 	searchMin int64             // 搜索限速 (同 CF ctx.allow): 当前分钟与已用次数
 	searchN   int
@@ -413,6 +417,7 @@ type relayFrame struct {
 	MatchCore  bool              `json:"matchCore"`
 	Listen     *bool             `json:"listen"`
 	Event      json.RawMessage   `json:"event"`
+	Model      bool              `json:"model"`
 }
 
 type relayPacketHead struct {
@@ -434,6 +439,7 @@ type relayEventHead struct {
 	Kind       string `json:"kind"`
 	Text       string `json:"text"`
 	MentionsMe bool   `json:"mentionsMe"`
+	Msg        json.RawMessage `json:"msg"` // 只给读副本 (HX-AIOA #1794): 原始消息, 按页补
 }
 
 // onFrame 处理一帧 JSON; 返回是不是 hello。
@@ -457,6 +463,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 			u.heartbeat = time.Duration(f.HeartbeatS) * time.Second
 		}
 		u.matchCore = f.MatchCore
+		u.model = f.Model
 		u.noListen = f.Listen != nil && !*f.Listen
 		// 断线期间漏掉的 dirty 帧不会补发, 重连时整个缓存作废
 		u.dropLocked(relayGoneHello, func(string, *relayCached) bool { return true })
@@ -481,7 +488,20 @@ func (u *relayUp) onFrame(data []byte) bool {
 			u.evHead = f.Cursor
 		}
 		if len(fresh) > 0 {
+			gen := u.patchEventsLocked(fresh)
 			u.dropLocked(relayGoneMsg, func(p string, c *relayCached) bool {
+				if c.model != nil {
+					// 按页增量的页只看落在这一页的消息: 补上了不作废, 补不上 (原地改的旧条, 没带 msg) 才作废
+					if c.patch == gen {
+						return false
+					}
+					for _, e := range fresh {
+						if c.model.owns(e.Room, e.TopicID) {
+							return true
+						}
+					}
+					return false
+				}
 				for _, e := range fresh {
 					if relayEventDrops(p, c, e) {
 						return true
@@ -540,8 +560,20 @@ func (u *relayUp) onFrame(data []byte) bool {
 		case "row":
 			// 令牌看不到的群消息也占搜索读行
 			// 引用链的前后窗口也数这些行 (HX-AIOA #1744)
+			// 也占议题页与群尾巴的窗口 (HX-AIOA #1794): 带 seq 的挪窗口, 挪不了 (旧条被删, 没带 seq) 作废; 议题里的 (带 topic) 不占搜索
+			// seq / topic 单独解析 (同 relayExact): 别的帧同名键换了类型不影响整帧
+			var x relayDirtyExact
+			_ = json.Unmarshal(data, &x)
+			var topic *int64
+			if x.Topic > 0 {
+				topic = &x.Topic
+			}
+			gen := u.patchRowLocked(f.Room, topic, x.Seq)
 			u.dropLocked(why, func(_ string, c *relayCached) bool {
-				return (c.search != nil && !c.search.row(f.Room)) || (c.item == relayThread && c.room == f.Room)
+				if c.model != nil {
+					return c.patch != gen && c.model.owns(f.Room, topic)
+				}
+				return x.Topic == 0 && ((c.search != nil && !c.search.row(f.Room)) || (c.item == relayThread && c.room == f.Room))
 			})
 		case "turn":
 			// 群里多了一条回复 (HX-AIOA #1744), seq 是它回复的那条: 那一回合的结果与那条的引用链; seq 读不出作废这个群的
@@ -553,6 +585,59 @@ func (u *relayUp) onFrame(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// patchEventsLocked 把这批新消息补进落在它们页上的页模型, 全补上的标记本次的 gen (不作废), 返回 gen。
+func (u *relayUp) patchEventsLocked(fresh []relayEvent) uint64 {
+	u.patchGen++
+	gen := u.patchGen
+	for k, c := range u.cache {
+		if c.model == nil {
+			continue
+		}
+		m, hit, ok := c.model.clone(), false, true
+		for _, e := range fresh {
+			if !m.owns(e.Room, e.TopicID) {
+				continue
+			}
+			hit = true
+			var msg ctxMsg
+			if len(e.Msg) == 0 || json.Unmarshal(e.Msg, &msg) != nil || !m.push(e.Seq, &msg) {
+				ok = false
+				break
+			}
+		}
+		if hit && ok {
+			u.repageLocked(k, c, m, gen)
+		}
+	}
+	return gen
+}
+
+// patchRowLocked: 令牌看不到的一行占窗口, 挪窗口重渲染。
+func (u *relayUp) patchRowLocked(room string, topic *int64, seq int64) uint64 {
+	u.patchGen++
+	gen := u.patchGen
+	if seq <= 0 {
+		return gen
+	}
+	for k, c := range u.cache {
+		if c.model == nil || !c.model.owns(room, topic) {
+			continue
+		}
+		if m := c.model.clone(); m.push(seq, nil) {
+			u.repageLocked(k, c, m, gen)
+		}
+	}
+	return gen
+}
+
+func (u *relayUp) repageLocked(k string, c relayCached, m *relayModel, gen uint64) {
+	text, cur := m.render()
+	c.model, c.patch = m, gen
+	c.hdr = c.hdr.Clone()
+	relayPageBody(&c, text, cur)
+	u.cache[k] = c
 }
 
 // relayEventDrops: 一条新消息会不会改这条缓存。群尾巴与议题列表按群; 单个议题只看它自己的消息; 搜索见 relaySearch.keep。
