@@ -56,7 +56,7 @@ type relayModel struct {
 	Limit    int        `json:"limit"`
 	MaxChars int        `json:"maxChars"`
 	Budget   int        `json:"budget"`
-	Tz       int        `json:"tz"`
+	Tz       *int       `json:"tz"` // 不给是 renderCtx 默认的 480
 	Prefix   string     `json:"prefix"`
 	Text     string     `json:"text"`
 	Cursor   *int64     `json:"cursor"`
@@ -272,7 +272,11 @@ func (m *relayModel) render() (string, *int64) {
 			msgs = append(msgs, w.M)
 		}
 	}
-	return renderCtx(msgs, m.MaxChars, m.Budget, m.Tz)
+	tz := 480
+	if m.Tz != nil {
+		tz = *m.Tz
+	}
+	return renderCtx(msgs, m.MaxChars, m.Budget, tz)
 }
 
 func (m *relayModel) clone() *relayModel {
