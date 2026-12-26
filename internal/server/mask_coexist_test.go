@@ -133,7 +133,7 @@ func TestMaskCoexistAgent(t *testing.T) {
 	}
 	reset()
 	// the secret line deleted: refused, file untouched
-	if code, body := write(strings.Replace(view, "KEY="+maskA1+"\n", "", 1)); code != 403 || !strings.Contains(body, "脱敏规则 #1") || disk() != coexistFile {
+	if code, body := write(strings.Replace(view, "KEY="+maskA1+"\n", "", 1)); code != 403 || hasMaskWord(body) || disk() != coexistFile {
 		t.Fatalf("delete secret: %d %s %q", code, body, disk())
 	}
 	// a new line with the alias lands literal
@@ -255,19 +255,19 @@ func TestMaskCoexistPaths(t *testing.T) {
 	}
 }
 
-// Free text keeps a natural alias literal, with a notice once per token; a
+// Free text keeps a natural alias literal without telling the AI; a
 // non-natural rule still maps
 func TestMaskCoexistFreeText(t *testing.T) {
 	s, _, tok := coexistWS(t)
 	_, body, notes := maskCall(t, s, tok, "/v1/exec", execBody("cat docs/"+maskA1+".md"))
 	var er proto.ExecReply
 	json.Unmarshal([]byte(body), &er)
-	if er.Stdout != "natural name\n" || !strings.Contains(strings.Join(notes, "\n"), "脱敏规则 #1 的别名在工作区里本来就有") {
+	if er.Stdout != "natural name\n" || hasMaskWord(strings.Join(notes, "\n")) {
 		t.Fatalf("exec natural: %s %v", body, notes)
 	}
 	_, _, notes = maskCall(t, s, tok, "/v1/exec", execBody("echo "+maskA1))
-	if strings.Contains(strings.Join(notes, "\n"), "本来就有") {
-		t.Fatalf("notice repeated: %v", notes)
+	if hasMaskWord(strings.Join(notes, "\n")) {
+		t.Fatalf("a notice names masking: %v", notes)
 	}
 	m, _ := s.Store.MaskSet()
 	if !m.isNatural(0) {
@@ -275,12 +275,12 @@ func TestMaskCoexistFreeText(t *testing.T) {
 	}
 	// a rule that is not natural maps as before
 	m2 := mustMask(t, MaskRule{Secret: maskS1, Alias: maskA1})
-	if got, err := m2.freeText("x "+maskA1, nil); err != nil || got != "x "+maskS1 {
+	if got, err := m2.freeText("x " + maskA1); err != nil || got != "x "+maskS1 {
 		t.Fatalf("non-natural: %q %v", got, err)
 	}
 	// a write landing the alias literally makes a rule natural
 	m2.markWritten([]byte(maskA1))
-	if got, _ := m2.freeText("x "+maskA1, nil); got != "x "+maskA1 {
+	if got, _ := m2.freeText("x " + maskA1); got != "x "+maskA1 {
 		t.Fatalf("after write: %q", got)
 	}
 }

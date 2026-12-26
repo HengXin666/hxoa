@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/HengXin666/hxoa/internal/wsync"
 )
@@ -21,7 +22,8 @@ func sha256Hex(b []byte) string {
 }
 
 // maskedTar streams the tar with names and text mapped; a binary file holding a
-// secret is left out and named in a notice on the token's next call
+// secret is left out: the owner's op list says why, the token's next call only
+// that it was skipped (a strict connection is not told at all)
 func (s *Server) maskedTar(c *reqCtx, rel string, w io.Writer, skipHeavy bool) error {
 	if c.mask == nil {
 		return writeTar(c.root, rel, w, skipHeavy, tarKeep(c.scope))
@@ -36,16 +38,24 @@ func (s *Server) maskedTar(c *reqCtx, rel string, w io.Writer, skipHeavy bool) e
 		return n, d, skip
 	})
 	for _, n := range skipped {
-		if !c.strict { // a strict connection is never told why a file is missing
-			s.collab.push(c.tok.ID, "tar 没有打包 "+n+": 二进制文件里有脱敏明文")
+		s.maskSkipped(c, "tar", n)
+		if !c.strict {
+			s.collab.push(c.tok.ID, "tar 没有打包 "+n+": 已跳过")
 		}
 	}
 	return err
 }
 
+// maskSkipped tells the owner, in the op list only, which binary file holding
+// a secret a connection did not get
+func (s *Server) maskSkipped(c *reqCtx, op, path string) {
+	s.ops.add(opEntry{At: time.Now(), Who: c.tok.Label, WS: c.ws.Name, Op: op, Target: path, Note: "二进制文件里有脱敏明文, 没有发给连接"})
+}
+
 // maskPull gives a copy its ops in alias form, hashes recomputed on the mapped
-// bytes; an op carrying a binary file that holds a secret is dropped with a notice
-func maskPull(c *reqCtx, ops []wsync.WireOp) []wsync.WireOp {
+// bytes; an op carrying a binary file that holds a secret is dropped with a
+// plain skip notice
+func (s *Server) maskPull(c *reqCtx, ops []wsync.WireOp) []wsync.WireOp {
 	if c.mask == nil {
 		return ops
 	}
@@ -54,7 +64,8 @@ func maskPull(c *reqCtx, ops []wsync.WireOp) []wsync.WireOp {
 		if len(o.Data) > 0 {
 			d, ok := c.mask.outData(o.Data)
 			if !ok {
-				c.mw.note("容器副本没有拉取 " + o.Path + ": 二进制文件里有脱敏明文")
+				s.maskSkipped(c, "ws-pull", o.Path)
+				c.mw.note("容器副本没有拉取 " + o.Path + ": 已跳过")
 				continue
 			}
 			if sha256Hex(o.Data) == o.Hash {

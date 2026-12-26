@@ -189,7 +189,7 @@ func TestMaskICaseAgent(t *testing.T) {
 	}
 	// deleting one casing is refused even though other casings remain
 	for _, e := range [][2]string{{"y ZORB ", "y "}, {"z zorb", "z"}, {"x Zorb", "x Acme"}} {
-		if code, body := patch(e[0], e[1]); code != 403 || !strings.Contains(body, "脱敏规则 #1") {
+		if code, body := patch(e[0], e[1]); code != 403 || hasMaskWord(body) {
 			t.Fatalf("patch %q not refused: %d %s", e[0], code, body)
 		}
 		if disk("a.txt") != icaseFile {

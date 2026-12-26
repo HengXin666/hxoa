@@ -112,7 +112,7 @@ func (s *Server) wsPull(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 	}
 	out := wsync.PullReply{OK: true, Now: time.Now().UnixNano()}
 	out.Ops, out.Next, out.More = host.rep.Since(after, q.Get("origin"), wsync.BatchBytes)
-	out.Ops = maskPull(c, pullScope(c.scope, out.Ops))
+	out.Ops = s.maskPull(c, pullScope(c.scope, out.Ops))
 	writeJSON(w, 200, out)
 	return strconv.FormatUint(after, 10), nil
 }

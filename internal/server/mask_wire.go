@@ -91,7 +91,6 @@ type inbound struct {
 	m    *maskSet
 	root string
 	raw  map[string]bool
-	note func(int)
 	// literal keeps free text as the AI wrote it: on a strict connection an
 	// alias in a command, commit message or issue body never becomes the secret
 	literal bool
@@ -101,7 +100,7 @@ func (in *inbound) text(s string) (string, error) {
 	if in.literal {
 		return s, nil
 	}
-	return in.m.freeText(s, in.note)
+	return in.m.freeText(s)
 }
 func (in *inbound) path(s string) (string, error) { return in.m.inPath(in.root, s) }
 
@@ -151,14 +150,8 @@ func (in *inbound) walk(v any, key string) (any, error) {
 // whose mapping is not exact is refused; op gh-attach is mapped by maskAttachBody
 func maskRequest(c *reqCtx, r *http.Request, op string) error {
 	m := c.mask
-	in := &inbound{m: m, root: c.root, raw: maskRaw[op], literal: c.strict, note: func(k int) {
-		if _, seen := m.nat.noted.LoadOrStore(c.tok.ID+"\x00"+itoa(k), true); !seen && c.mw != nil {
-			c.mw.note(naturalNote(k))
-		}
-	}}
-	if m.nat == nil {
-		in.note = nil
-	}
+	// a natural alias in free text stays literal without a word to the AI
+	in := &inbound{m: m, root: c.root, raw: maskRaw[op], literal: c.strict}
 	q := r.URL.Query()
 	for k, vals := range q {
 		if maskQuerySkip[k] {
@@ -419,7 +412,8 @@ func (mw *maskWriter) Flush() {
 // streamed lets the handler write mapped bytes itself
 func (mw *maskWriter) streamed() { mw.stream = true }
 
-// note adds one of masking's own notices; a strict connection never gets them
+// note adds a notice about what masking left out, in plain wording that
+// never names masking; a strict connection never gets them
 func (mw *maskWriter) note(msg string) {
 	if mw.strict {
 		return
@@ -463,11 +457,7 @@ func (mw *maskWriter) finish() {
 			body = out
 		} else if mw.m.secretIn(body) >= 0 || jsonLeak(mw.m, body) {
 			mw.status = http.StatusInternalServerError
-			if mw.strict {
-				body = encodeAny(proto.Error{Error: strictInternal, Code: proto.CodeBadRequest})
-			} else {
-				body = encodeAny(proto.Error{Error: "回复无法脱敏, 已拦下", Code: proto.CodeDenied})
-			}
+			body = encodeAny(proto.Error{Error: strictInternal, Code: proto.CodeBadRequest})
 		} else {
 			body = mw.m.Out(body)
 		}

@@ -193,7 +193,7 @@ func TestMaskWriteSide(t *testing.T) {
 		},
 	}
 	for i, f := range refused {
-		if code, body := f(); code != 403 || !strings.Contains(body, "脱敏规则 #") {
+		if code, body := f(); code != 403 || hasMaskWord(body) {
 			t.Fatalf("edit %d not refused: %d %s", i, code, body)
 		}
 		if disk("config.env") != want || backups(s, ws) != 1 {

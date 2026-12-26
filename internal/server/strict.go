@@ -56,13 +56,40 @@ func strictErr(op string) error {
 	return errf(proto.CodeBadRequest, strictBadReq)
 }
 
+// Replies every other connection gets instead of masking's own: the same
+// kind of plain refusal any permission problem gives, with no rule number and
+// nothing that says masking exists. The full reason (rule and why) stays in
+// the error itself, which only reaches the owner's op list.
+const (
+	plainDenied     = "权限不足, 已拒绝"
+	plainExecDenied = "命令被拒绝: 权限不足"
+	plainAttachOff  = "上传被拒绝: 权限不足"
+)
+
+// plainErr is the refusal a connection that is not strict gets for op.
+func plainErr(op string) error {
+	switch {
+	case op == "exec":
+		return errf(proto.CodeDenied, plainExecDenied)
+	case op == "gh-attach":
+		return errf(proto.CodeDenied, plainAttachOff)
+	case strictWriteOps[op]:
+		return errf(proto.CodeDenied, strictWriteOff)
+	}
+	return errf(proto.CodeDenied, plainDenied)
+}
+
 // maskText is the one place a masking error picks its wording for the AI:
-// the verbose message as it is, or on a strict connection the plain one for op.
+// never the masking message itself; the strict wording on a strict
+// connection, the plain refusal for op on any other.
 func maskText(strict bool, op string, err error) error {
-	if strict && isMaskErr(err) {
+	switch {
+	case !isMaskErr(err):
+		return err
+	case strict:
 		return strictErr(op)
 	}
-	return err
+	return plainErr(op)
 }
 
 // shown is err as this connection may see it.
