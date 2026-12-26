@@ -85,7 +85,7 @@ func (u *relayUp) gwOfLocked(id string) (relayAgentsGw, bool) {
 }
 
 func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok string) {
-	u, err := s.relayEnsure(r.Context(), tok, nil)
+	u, err := s.relayEnsure(r.Context(), tok, nil, time.Time{})
 	if err != nil {
 		relayErr(w, err)
 		return
@@ -205,7 +205,7 @@ func (s *Server) relayAgentsFill(w http.ResponseWriter, r *http.Request, tok str
 		relayFail(w, 400, "bad_request", "id 要给 1 到 64 个 <网关>:<账号>")
 		return
 	}
-	u, err := s.relayEnsure(r.Context(), tok, nil)
+	u, err := s.relayEnsure(r.Context(), tok, nil, time.Time{})
 	if err != nil {
 		relayErr(w, err)
 		return

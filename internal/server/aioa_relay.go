@@ -35,6 +35,7 @@ const (
 // 测试里调短
 var (
 	relayConnectWait = 4 * time.Second
+	relayRideWait    = 10 * time.Second // 连上过又断 (Hub 部署, DO 重启) 时普通读等它重连多久; 命令行读副本超时 15 秒 (HX-AIOA #1867)
 	relayIdle        = 24 * time.Hour
 	relayBootWindow  = 2 * time.Minute // 副本建好后这段时间里第一次读的键记 miss_boot // 巡检间隔常比半小时长: 休眠连接在 Hub 不计时长, 留一天省得每轮重连补扫
 )
@@ -128,6 +129,7 @@ type relayUp struct {
 	model     bool              // hello 说 model (HX-AIOA #1794): 流事件带 msg, 读接口认 relay_model, row 帧带 seq
 	patchGen  uint64            // 每次按页补加一
 	noListen  bool              // hello 说 listen: false (HX-AIOA #1730): 令牌没有 listen, 这条连接不收触发, listen 回落 Hub
+	wasUp     bool              // 收到过 hello: 之后再断是重连, 读和等待在窗口里等它连上, 不当次回 relay_down (HX-AIOA #1867)
 	searchMin int64             // 搜索限速 (同 CF ctx.allow): 当前分钟与已用次数
 	searchN   int
 	heartbeat time.Duration
@@ -163,8 +165,9 @@ func (s *Server) relayHub() string {
 	return u.Scheme + "://" + u.Host
 }
 
-// ensure 取或建这把令牌的上游并等它连上 (最多 relayConnectWait)。cursor 只在新建时作起点。
-func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (*relayUp, error) {
+// ensure 取或建这把令牌的上游并等它连上: 没连上过最多 relayConnectWait; 连上过 (在重连) 等到 deadline, 至少 relayRideWait。
+// cursor 只在新建时作起点; deadline 是等待类请求自己的窗口末, 普通读给零值。
+func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64, deadline time.Time) (*relayUp, error) {
 	hub := s.relayHub()
 	if hub == "" {
 		return nil, errRelayDown
@@ -197,7 +200,7 @@ func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (
 	if born {
 		a.relayDiagUp(key, time.Now())
 	}
-	return u, u.waitUp(ctx)
+	return u, u.waitUp(ctx, deadline)
 }
 
 // drop 把这把令牌的副本整个丢掉 (吊销或闲置)。
@@ -252,9 +255,23 @@ func (u *relayUp) touch() {
 	u.mu.Unlock()
 }
 
-func (u *relayUp) waitUp(ctx context.Context) error {
+// upWait: 等上游连上最多多久。没连上过的照旧 relayConnectWait (Hub 不通就快回落)。
+func (u *relayUp) upWait(deadline time.Time) time.Duration {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.upWaitLocked(deadline)
+}
+
+func (u *relayUp) upWaitLocked(deadline time.Time) time.Duration {
+	if !u.wasUp {
+		return relayConnectWait
+	}
+	return max(relayRideWait, time.Until(deadline))
+}
+
+func (u *relayUp) waitUp(ctx context.Context, deadline time.Time) error {
 	u.touch()
-	t := time.NewTimer(relayConnectWait)
+	t := time.NewTimer(u.upWait(deadline))
 	defer t.Stop()
 	for {
 		u.mu.Lock()
@@ -498,7 +515,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 		// 镜像等 Hub 这条连接的下一帧; 断线时没交回的补读重新排
 		u.agents.got = false
 		u.armQuotaLocked()
-		u.state = linkUp
+		u.state, u.wasUp = linkUp, true
 		u.notifyLocked()
 		return true
 	case "ctx_stream":
