@@ -34,6 +34,13 @@ const (
 	relayGoneNew     = "new"
 	relayGoneExpired = "expired"
 	relayGoneDown    = "down" // 命中但发不出跨群读帧
+	// 细分 (HX-AIOA #1794): 哪一类作废, 副本刚建, 取回了没存, 上次 Hub 回的不是 200
+	relayGoneMsg   = "dirty_msg"
+	relayGoneOp    = "dirty_op"
+	relayGoneHello = "dirty_hello"
+	relayGoneBoot  = "boot"
+	relayGoneLost  = "lost"
+	relayGoneErr   = "err"
 )
 
 // relaySearch 是一条搜索缓存的扫描记录。terms 为 nil 时任何新的群消息都当会改。

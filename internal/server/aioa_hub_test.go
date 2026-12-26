@@ -68,6 +68,9 @@ type fakeHub struct {
 	readNotes   string            // X-Ctx-Read-Notes
 	why         map[string]string // 每个路径最后一次的 X-Aioa-Relay-Fallback
 	ua          string
+	held        chan struct{}     // 非空时读接口先往这里报到, 再等 hold 放行 (测在途期间来帧)
+	hold        chan struct{}
+	status      int               // 非 0 时读接口回这个状态码
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -95,7 +98,16 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.why[key] = r.Header.Get("X-Aioa-Relay-Fallback")
 	h.ua = r.Header.Get("User-Agent")
 	scan, room, lanes, notes, until, rnotes := h.searchScan, h.topicRoom, h.searchLanes, h.searchNotes, h.readUntil, h.readNotes
+	held, hold, status := h.held, h.hold, h.status
 	h.mu.Unlock()
+	if held != nil {
+		held <- struct{}{}
+		<-hold
+	}
+	if status != 0 {
+		w.WriteHeader(status)
+		return
+	}
 	if rej != 0 || r.Header.Get("Authorization") != "Bearer "+relayTestTok {
 		w.WriteHeader(401)
 		return

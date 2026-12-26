@@ -57,7 +57,7 @@ func TestRelayExactRoomInTopic(t *testing.T) {
 	u := exactUp(exactCache())
 	dirty(t, u, map[string]any{"what": "room", "room": "g1", "seq": 150, "topic": 100})
 	same(t, "议题里改了一条只作废那个议题的页", left(u), []string{"/ctx/bridges", "/ctx/messages?room=g1", "/ctx/messages?room=g2", "/ctx/search?q=a", "/ctx/search?q=b", "/ctx/search?q=nolanes", "/ctx/topics/200", "/ctx/topics?room=g1"})
-	if u.gone["/ctx/topics/100"] != relayGoneDirty {
+	if u.gone["/ctx/topics/100"] != relayGoneDirty+"_room" {
 		t.Fatalf("作废原因应记 dirty: %v", u.gone)
 	}
 }

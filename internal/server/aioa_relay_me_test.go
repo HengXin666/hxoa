@@ -40,7 +40,7 @@ func TestRelayMeHitPatchHeadAndDirty(t *testing.T) {
 			return !ok
 		})
 		w := k.get(path)
-		if w.Header().Get(relayHeader) != "miss" || k.hub.whyOf("/api/v1/ctx/me?") != "miss_dirty" || k.hub.getCount() != base+i+1 {
+		if w.Header().Get(relayHeader) != "miss" || !strings.HasPrefix(k.hub.whyOf("/api/v1/ctx/me?"), "miss_dirty_") || k.hub.getCount() != base+i+1 {
 			t.Fatalf("dirty %s 后应重取一次: %v why=%s", what, w.Header(), k.hub.whyOf("/api/v1/ctx/me?"))
 		}
 	}

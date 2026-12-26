@@ -36,7 +36,7 @@ func TestRelaySearchKeepsUntilMatch(t *testing.T) {
 	if w.Code != 200 || w.Header().Get(relayHeader) != "miss" || w.Header().Get("X-Ctx-Cursor") != "42" {
 		t.Fatalf("第一次应 miss 并带游标头: %d %v", w.Code, w.Header())
 	}
-	if why := k.hub.whyOf("/api/v1/ctx/search?q=Deploy+CF&format=text"); why != "miss_new" || !strings.HasPrefix(k.hub.ua, "hxoad-relay/") {
+	if why := k.hub.whyOf("/api/v1/ctx/search?q=Deploy+CF&format=text"); why != "miss_boot" || !strings.HasPrefix(k.hub.ua, "hxoad-relay/") {
 		t.Fatalf("取数应带 miss_new 与副本 UA: %q %q", why, k.hub.ua)
 	}
 	ws.send(t, streamFrame(7, relayEv(7, "1001", "deploy 完成"), relayEv(8, "2002", "其他")))
@@ -64,8 +64,8 @@ func TestRelaySearchKeepsUntilMatch(t *testing.T) {
 	if w := k.get(p); w.Header().Get(relayHeader) != "miss" || k.hub.getCount() != base+1 {
 		t.Fatal("含全部搜索词的新消息应作废并重取一次")
 	}
-	if why := k.hub.whyOf("/api/v1/ctx/search?q=Deploy+CF&format=text"); why != "miss_dirty" {
-		t.Fatalf("重取原因应为 miss_dirty, 实际 %q", why)
+	if why := k.hub.whyOf("/api/v1/ctx/search?q=Deploy+CF&format=text"); why != "miss_dirty_msg" {
+		t.Fatalf("重取原因应为 miss_dirty_msg, 实际 %q", why)
 	}
 }
 
@@ -270,7 +270,7 @@ func TestRelaySearchWithTasks(t *testing.T) {
 		u := k.up()
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		return len(u.cache) == 0 || u.gone["/ctx/search?q=Heng_Xin&format=text"] == relayGoneDirty
+		return len(u.cache) == 0 || u.gone["/ctx/search?q=Heng_Xin&format=text"] == relayGoneDirty+"_tasks"
 	})
 	if w := k.get(p); w.Header().Get(relayHeader) != "miss" {
 		t.Fatal("任务群变了应重取")

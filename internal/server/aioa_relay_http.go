@@ -24,7 +24,9 @@ import (
 //
 // 令牌没有 listen 时 (hello 的 listen: false, HX-AIOA #1730) listen 回带副本头的 404 relay_not_found, 其余接口照答。
 // 答不了就 409 (游标早于副本起点, max_chars, 切点不只 core 时的过滤参数) / 503 (上游没连上) / 401 (上游说令牌失效), CLI 当次回落 CF。
-// 去 Hub 取数时带 X-Aioa-Relay-Fallback: miss_<new|dirty|expired|scoped> 与 User-Agent hxoad-relay/<版本>, CF 计量里按原因看得到。
+// 去 Hub 取数时带 X-Aioa-Relay-Fallback: miss_<原因> 与 User-Agent hxoad-relay/<版本>, CF 计量里按原因看得到;
+// 原因 (HX-AIOA #1794): new, boot (副本刚建), lost (上次取回时被命中这条的作废挡掉), err (上次 Hub 不是 200), expired, scoped, down,
+// dirty_msg / dirty_op / dirty_hello / dirty_<what> (哪一类作废)。
 
 const (
 	relayPrefix     = "/v1/aioa/ctx"
@@ -414,8 +416,10 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	if why == "" {
 		why = relayGoneNew
+		if now.Sub(u.born) < relayBootWindow {
+			why = relayGoneBoot
+		}
 	}
-	gen := u.gen
 	head := u.evHead
 	if u.trigHead > head {
 		head = u.trigHead
@@ -435,6 +439,17 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		relayWriteBody(w, c)
 		return
 	}
+	u.mu.Lock()
+	since := u.fetchBeginLocked()
+	u.mu.Unlock()
+	ended := false
+	defer func() {
+		if !ended {
+			u.mu.Lock()
+			u.fetchEndLocked(since, sub, nil)
+			u.mu.Unlock()
+		}
+	}()
 	target := u.hub + "/api/v1" + sub
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
@@ -488,11 +503,19 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		s.aioa.drop(u, true)
-	} else if resp.StatusCode == http.StatusOK {
+	} else {
 		u.mu.Lock()
-		if !keep {
+		// 取数期间命中这条的作废才不存 (HX-AIOA #1794), 无关的帧不再让结果白取; 判与存在同一把锁里
+		ended = true
+		dirtied := u.fetchEndLocked(since, sub, &got)
+		switch {
+		case resp.StatusCode != http.StatusOK:
+			u.goneLocked(key, relayGoneErr)
+		case !keep:
 			u.goneLocked(key, relayGoneScoped)
-		} else if u.gen == gen && u.state != linkDead {
+		case dirtied != "":
+			u.goneLocked(key, relayGoneLost)
+		case u.state != linkDead:
 			u.capLocked(now)
 			u.cache[key] = got
 			delete(u.gone, key)
