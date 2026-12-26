@@ -302,7 +302,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return "", errf(proto.CodeBadRequest, err.Error())
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "base": c.ws.Branch(), "output": s.gitMapFor(c).out(out)})
+		writeJSON(w, 200, map[string]any{"ok": true, "base": c.ws.Branch(), "output": s.disguiseFor(c, "", "").out(out)})
 		return c.ws.Branch(), nil
 	})
 	h("/v1/bye", "bye", func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
@@ -422,8 +422,8 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		gm := s.gitMapFor(c) // fabricated commit ids in, real ones out (mask_git.go)
-		req.Cmd, req.Stdin = gm.in(req.Cmd), gm.in(req.Stdin)
+		ds := s.disguiseFor(c, req.Dir, req.Cmd) // a disguised repository: fakes become real going in, real become fakes going out (git_disguise.go)
+		req.Cmd, req.Stdin = ds.in(req.Cmd), ds.in(req.Stdin)
 		var box *execBox
 		if c.strict {
 			b, err := s.strictBox(c, &req)
@@ -452,7 +452,8 @@ func (s *Server) AgentHandler() http.Handler {
 			return req.Cmd, err
 		}
 		out.Gated = gated
-		gm.mapReply(&out.Stdout, &out.Stderr)
+		rememberJobDisguise(out.Job, ds)
+		ds.mapReply(&out.Stdout, &out.Stderr)
 		c.mask.maskRunEnd(out)
 		writeJSON(w, 200, out)
 		return req.Cmd, nil
@@ -492,7 +493,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return q.Get("id"), err
 		}
-		s.gitMapFor(c).mapReply(&out.Stdout, &out.Stderr)
+		jobDisguiseOf(q.Get("id")).mapReply(&out.Stdout, &out.Stderr)
 		c.mask.maskRunEnd(out)
 		writeJSON(w, 200, out)
 		return q.Get("id"), nil

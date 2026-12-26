@@ -42,8 +42,8 @@ func (s *Store) saveLocked() error {
 	if len(s.mask) > 0 {
 		f.Mask = s.mask
 	}
-	if len(s.gitKeys) > 0 {
-		f.MaskGit = s.gitKeys
+	if len(s.disguise) > 0 {
+		f.GitDisguise = s.disguise
 	}
 	if time.Now().Before(s.strictTo) {
 		u := s.strictTo

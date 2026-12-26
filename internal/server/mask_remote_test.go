@@ -22,7 +22,6 @@ func TestRemoteParts(t *testing.T) {
 	got := remoteParts(out)
 	want := []remotePart{{"HengXin666", "owner"}, {"hxoa", "repo"}, {"gitlab.corp-example.net", "host"}, {"team", "owner"},
 		{"sub", "owner"}, {"proj", "repo"}, {"bob", "user"}, {"tok123456", "password"}, {"acme", "owner"}, {"widget", "repo"}}
-	want = append([]remotePart{{"github.com", "host"}}, want...)
 	if len(got) != len(want) {
 		t.Fatalf("parts %v", got)
 	}
@@ -54,7 +53,7 @@ func TestProposeRemoteRules(t *testing.T) {
 	// owner inside the repo name: the shorter one is kept, it hides both
 	parts := []remotePart{{"HengXin666", "owner"}, {"HengXin666.github.io", "repo"}, {"hxoa", "repo"}, {"existing", "repo"}}
 	existing := []MaskRule{{Secret: "existing", Alias: "zzzzzzzz"}}
-	rules, views := proposeRemoteRules(existing, parts, "seed")
+	rules, views := proposeRemoteRules(existing, parts)
 	if len(rules) != 2 || rules[0].Secret != "HengXin666" || rules[1].Secret != "hxoa" {
 		t.Fatalf("rules %+v", rules)
 	}
@@ -102,26 +101,21 @@ func TestMaskRemoteRoute(t *testing.T) {
 	}
 	p := call(`{"workspace":"` + ws.ID + `"}`)
 	props := p["proposal"].([]any)
-	if len(props) != 3 || len(s.Store.MaskRules()) != 0 {
+	if len(props) != 2 || len(s.Store.MaskRules()) != 0 {
 		t.Fatalf("proposal %v", p)
 	}
-	picked := map[string]string{}
+	aliases := map[string]string{}
 	for _, x := range props {
 		m := x.(map[string]any)
-		picked[strconv.Itoa(int(m["n"].(float64)))] = m["alias"].(string)
+		aliases[strconv.Itoa(int(m["n"].(float64)))] = m["alias"].(string)
 	}
-	picked["3"] = "qzwx" // the owner edits one
-	ab, _ := json.Marshal(picked)
+	aliases["2"] = "qzwx" // the owner edits one
+	ab, _ := json.Marshal(aliases)
 	saved := call(`{"workspace":"` + ws.ID + `","save":true,"key":"` + p["key"].(string) + `","aliases":` + string(ab) + `}`)
-	if saved["added"].(float64) != 3 {
+	if saved["added"].(float64) != 2 {
 		t.Fatalf("save %v", saved)
 	}
-	all := s.Store.MaskRules()
-	if len(all) != 3 || all[0].Secret != "github.com" || all[0].Alias != picked["1"] || !strings.HasPrefix(picked["1"], "git") {
-		t.Fatalf("host rule %+v", all)
-	}
-	rules := all[1:]
-	aliases := map[string]string{"1": picked["2"]}
+	rules := s.Store.MaskRules()
 	if len(rules) != 2 || rules[0].Secret != "HengXin666" || rules[0].Alias != aliases["1"] || rules[1].Alias != "qzwx" || !rules[1].ICase {
 		t.Fatalf("rules %+v", rules)
 	}
@@ -131,15 +125,9 @@ func TestMaskRemoteRoute(t *testing.T) {
 	if w.Code != 409 {
 		t.Fatalf("stale key: %d", w.Code)
 	}
-	if s.Store.GitKey(ws.ID) == nil {
-		t.Fatal("saving did not turn on commit id fabrication")
-	}
 	_, body, _ := agentCall(t, s, tok, "/v1/read?path=README.md", "")
 	low := strings.ToLower(body)
 	if strings.Contains(low, "hengxin666") || strings.Contains(low, "hxoa.git") || !strings.Contains(body, "QZWX.git") {
-		t.Fatalf("remote not hidden: %s", body)
-	}
-	if strings.Contains(low, "github.com") || !strings.Contains(body, all[0].Alias) {
 		t.Fatalf("remote not hidden: %s", body)
 	}
 }
