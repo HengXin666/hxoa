@@ -415,6 +415,10 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	c, ok := u.cache[key]
 	why := u.gone[key]
+	if ok && c.jsonKey && c.json == nil {
+		// json 读的页补过了 (HX-AIOA #1794 第四片): 正文不再对, 回 Hub 取 (窗口留着给别的形状切, 取回后整条换掉)
+		ok, why = false, relayGoneMsg
+	}
 	var entryAge time.Duration
 	if ok && (now.Sub(c.at) > relayCacheAge || (c.search != nil && !c.search.fresh(now)) || (c.until > 0 && now.UnixMilli() >= c.until)) {
 		delete(u.cache, key)
@@ -511,8 +515,22 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 			return
 		}
 		text, cur := m.Text, m.Cursor
+		js, jok := relayStripRelay(body)
+		jsonReq := r.URL.Query().Get("format") == "json"
+		if jsonReq && !jok {
+			relayErr(w, errRelayDown)
+			return
+		}
+		if jok {
+			// 议题详情 (HX-AIOA #1794 第四片): 去掉 relay 就是同形状的 json 回应, 没补过页时答 --json 读
+			got.json, got.jsonHdr, got.jsonType = js, got.hdr.Clone(), got.ctype
+		}
 		got.model = m
-		relayPageBody(&got, text, cur)
+		if jsonReq {
+			got.body, got.jsonKey = js, true
+		} else {
+			relayPageBody(&got, text, cur)
+		}
 		if !m.verified() {
 			got.model = nil
 		}

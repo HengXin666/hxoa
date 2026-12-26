@@ -72,7 +72,7 @@ type fakeHub struct {
 	hold        chan struct{}
 	status      int               // 非 0 时读接口回这个状态码
 	model       bool              // hello 带 model (HX-AIOA #1794)
-	pages       map[string]string // 带 relay_model=1 时按路径回的 json 页模型
+	pages       map[string]string // 带 relay_model=2 时按路径回的 json 页模型
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -113,7 +113,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	page, hasPage := h.pages[r.URL.Path]
 	h.mu.Unlock()
-	if hasPage && r.URL.Query().Get("relay_model") == "1" && r.URL.Query().Get("format") == "json" {
+	if hasPage && r.URL.Query().Get("relay_model") == "2" && r.URL.Query().Get("format") == "json" {
 		if room != "" {
 			w.Header().Set("X-Ctx-Room", room)
 		}

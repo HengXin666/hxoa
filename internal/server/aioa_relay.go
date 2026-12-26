@@ -81,6 +81,12 @@ type relayCached struct {
 	model  *relayModel  // 议题页与群尾巴最新一页的窗口 (HX-AIOA #1794), 新消息按页补, 不整份作废
 	patch  uint64       // 这一帧补过页的标记 (补过的不再按这一帧作废)
 	task   string       // 查询里的 task (HX-AIOA #1794 第三片): 别的形状只从同 task 的页模型切
+	// 议题详情 json (HX-AIOA #1794 第四片): Hub 页模型回应去掉 relay 就是同形状的 json 回应, 没补过页时可答同 limit 同 max_chars 的 --json 读;
+	// 补过页 (议题里来了新消息, 议题的条数与参与者跟着变) 清空
+	json     []byte
+	jsonHdr  http.Header
+	jsonType string
+	jsonKey  bool // 这条的键本身是 json 读: 补过页后正文不再对, 只留页模型给别的形状切, 这把键回 Hub
 }
 
 // relayGuarded: 结果随读防护 (任务群) 变的缓存, 任务群变了作废 (HX-AIOA #1557)。
@@ -658,8 +664,12 @@ func (u *relayUp) patchRowLocked(room string, topic *int64, seq int64) uint64 {
 }
 
 func (u *relayUp) repageLocked(k string, c relayCached, m *relayModel, gen uint64) {
+	c.model, c.patch, c.json = m, gen, nil
+	if c.jsonKey {
+		u.cache[k] = c // json 读的正文补不了, 只更新窗口 (relayRead 见 json 为空不命中)
+		return
+	}
 	text, cur := m.render()
-	c.model, c.patch = m, gen
 	c.hdr = c.hdr.Clone()
 	relayPageBody(&c, text, cur)
 	u.cache[k] = c

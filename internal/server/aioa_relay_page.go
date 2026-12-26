@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/url"
 	"sort"
@@ -60,6 +61,7 @@ type relayModel struct {
 	Prefix   string     `json:"prefix"`
 	Text     string     `json:"text"`
 	Cursor   *int64     `json:"cursor"`
+	Topics   []int64    `json:"topics"` // 议题范围令牌的群尾巴 (HX-AIOA #1794 第四片): 窗口是这些议题里最近 limit 条, 只按这些议题补页
 	room     string     // 群尾巴: 哪个群 (议题页为空)
 	topic    int64      // 议题页: 议题 id
 }
@@ -282,6 +284,7 @@ func (m *relayModel) render() (string, *int64) {
 func (m *relayModel) clone() *relayModel {
 	c := *m
 	c.Window = append([]relayWin(nil), m.Window...)
+	c.Topics = append([]int64(nil), m.Topics...)
 	return &c
 }
 
@@ -300,12 +303,25 @@ func (m *relayModel) push(seq int64, msg *ctxMsg) bool {
 	return true
 }
 
-// owns: 这条消息落在这一页 (议题页按议题, 群尾巴按群且不在议题里)。
+// owns: 这条消息落在这一页 (议题页按议题, 群尾巴按群且不在议题里; 议题范围令牌的群尾巴按群且在它读得到的议题里)。
 func (m *relayModel) owns(room string, topic *int64) bool {
 	if m.topic > 0 {
 		return topic != nil && *topic == m.topic
 	}
+	if len(m.Topics) > 0 {
+		return room == m.room && topic != nil && m.hasTopic(*topic)
+	}
 	return topic == nil && room == m.room
+}
+
+// hasTopic: 议题范围令牌的群尾巴页读得到这个议题。
+func (m *relayModel) hasTopic(id int64) bool {
+	for _, t := range m.Topics {
+		if t == id {
+			return true
+		}
+	}
+	return false
 }
 
 // relayModelQuery: 这次读能不能按页增量 (议题详情与群尾巴的最新一页, 文本格式); 能就给去 Hub 取数的查询串。
@@ -316,7 +332,7 @@ func relayModelQuery(sub string, q map[string][]string) (string, bool) {
 		}
 		return ""
 	}
-	if f := get("format"); f != "" && f != "text" {
+	if f := get("format"); f != "" && f != "text" && (f != "json" || !relayTopicPath.MatchString(sub)) {
 		return "", false
 	}
 	drop, set := map[string]bool{}, map[string]string{}
@@ -339,6 +355,7 @@ func relayModelQuery(sub string, q map[string][]string) (string, bool) {
 		if get("before") != "" {
 			return "", false
 		}
+		// 议题详情的 json 读 (HX-AIOA #1794 第四片) 也要页模型: 去掉 relay 原样回给 CLI, 窗口留着给别的形状切
 	default:
 		return "", false
 	}
@@ -352,7 +369,8 @@ func relayModelQuery(sub string, q map[string][]string) (string, bool) {
 		out.Set(k, v)
 	}
 	out.Set("format", "json")
-	out.Set("relay_model", "1")
+	// 2: 议题范围令牌的群尾巴也要页模型 (HX-AIOA #1794 第四片, Hub 给 relay.topics); 旧 Hub 不认照文本格式回
+	out.Set("relay_model", "2")
 	return out.Encode(), true
 }
 
@@ -365,6 +383,43 @@ func relayModelOf(body []byte) (*relayModel, bool) {
 		return nil, false
 	}
 	return r.Relay, true
+}
+
+// relayStripRelay: 去掉 Hub json 回应顶层最后一个键 relay, 其余字节原样 (= 不带 relay_model 时 Hub 的 json 回应, HX-AIOA #1794 第四片);
+// relay 不在或不是最后一个键给 false。
+func relayStripRelay(body []byte) ([]byte, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	for dec.More() {
+		start := dec.InputOffset()
+		k, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return nil, false
+		}
+		if k != "relay" {
+			continue
+		}
+		if dec.More() {
+			return nil, false
+		}
+		if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+			return nil, false
+		}
+		end := dec.InputOffset()
+		head := body[:start]
+		if bytes.HasSuffix(head, []byte("{")) {
+			return nil, false // 只有 relay 一个键: 不是页回应
+		}
+		out := append(append([]byte(nil), head...), '}')
+		return append(out, body[end:]...), true
+	}
+	return nil, false
 }
 
 // verified: 本地按窗口渲染与 Hub 文本逐字节相同。
