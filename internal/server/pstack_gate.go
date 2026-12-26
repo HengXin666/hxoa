@@ -353,6 +353,7 @@ var issueRef = regexp.MustCompile(`(^|[^&\w])#\d+\b|github\.com/[\w.-]+/[\w.-]+/
 type ghPR struct {
 	verb, dir                 string
 	title, body, bodyFile, id string
+	repo                      string // -R / --repo: 跨仓库合并时 gh pr view 也要带, 否则按 dir 的仓库去查
 	hasBody, hasFile          bool
 }
 
@@ -392,7 +393,9 @@ func ghPRs(sc script) []ghPR {
 				pr.body, pr.hasBody = val, true
 			case "-F", "--body-file":
 				pr.bodyFile, pr.hasFile = val, true
-			case "-R", "--repo", "-B", "--base", "-H", "--head", "-l", "--label", "-a", "--assignee", "-r", "--reviewer", "-m", "--milestone", "-p", "--project", "-T", "--template", "--subject", "--match-head-commit", "-A", "--author-email":
+			case "-R", "--repo":
+				pr.repo = val
+			case "-B", "--base", "-H", "--head", "-l", "--label", "-a", "--assignee", "-r", "--reviewer", "-m", "--milestone", "-p", "--project", "-T", "--template", "--subject", "--match-head-commit", "-A", "--author-email":
 			default:
 				if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, redirMark) && pr.id == "" {
 					pr.id = a
@@ -408,6 +411,25 @@ func ghPRs(sc script) []ghPR {
 	return out
 }
 
+// viewArgs: 合并检查读 PR 标题与正文的 gh 参数; 命令里写了 -R 就照带 (hxoa#174: 从别的仓库目录合并时原来丢了 -R, 查错仓库)。
+func (pr ghPR) viewArgs() []string {
+	args := []string{"pr", "view"}
+	if pr.id != "" {
+		args = append(args, pr.id)
+	}
+	if pr.repo != "" {
+		args = append(args, "-R", pr.repo)
+	}
+	return append(args, "--json", "title,body", "-q", `.title + "\n" + .body`)
+}
+
+// ghPRView 跑 gh pr view (测试换掉)。
+var ghPRView = func(ctx context.Context, dir string, args []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Dir = dir
+	return cmd.Output()
+}
+
 var catSub = regexp.MustCompile(`^\$\(\s*cat\s+([^)\s]+)\s*\)$`)
 
 // text is the PR's title and body as far as the gate can see them.
@@ -418,13 +440,7 @@ func (pr ghPR) text(sc script, x *gateCtx) (string, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		args := []string{"pr", "view", "--json", "title,body", "-q", `.title + "\n" + .body`}
-		if pr.id != "" {
-			args = append(args[:2], append([]string{pr.id}, args[2:]...)...)
-		}
-		cmd := exec.CommandContext(ctx, "gh", args...)
-		cmd.Dir = resolveShell(x.execDir, pr.dir, "")
-		out, err := cmd.Output()
+		out, err := ghPRView(ctx, resolveShell(x.execDir, pr.dir, ""), pr.viewArgs())
 		if err != nil {
 			return "", errors.New("gh pr view 失败")
 		}

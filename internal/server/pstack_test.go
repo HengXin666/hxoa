@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -340,5 +343,44 @@ func TestIssueCreateIsNotAWrite(t *testing.T) {
 	x := newGateCtx(&reqCtx{root: t.TempDir()}, gateReq{op: "exec", cmd: `gh issue create -t x -b y`}, time.Now())
 	if x.step.write {
 		t.Fatal("opening an issue must not need a pstack mode first")
+	}
+}
+
+// hxoa#174: 合并检查读 PR 正文时照带命令里的 -R, 从别的仓库目录合并也查对仓库; 分支守卫列 PR 同样带
+func TestPstackMergeKeepsRepo(t *testing.T) {
+	dir := t.TempDir()
+	var got [][]string
+	old := ghPRView
+	ghPRView = func(_ context.Context, _ string, args []string) ([]byte, error) {
+		got = append(got, args)
+		for i, a := range args {
+			if a == "-R" && i+1 < len(args) && args[i+1] == "HengXin666/hxoa" {
+				return []byte("v2.31.27: x\nCloses #166\n"), nil
+			}
+		}
+		return nil, errors.New("not found") // 没带 -R: 按目录的仓库查不到这个 PR
+	}
+	defer func() { ghPRView = old }()
+	for _, c := range []string{
+		`gh pr merge 167 -R HengXin666/hxoa --squash`,
+		`gh pr merge --repo HengXin666/hxoa 167 --squash --delete-branch`,
+		`gh pr merge 167 --repo=HengXin666/hxoa -s`,
+	} {
+		if m := gateFor(t, dir, c, ""); m != "" {
+			t.Errorf("refused %s: %s", c, m)
+		}
+	}
+	if m := gateFor(t, dir, `gh pr merge 167 --squash`, ""); m == "" {
+		t.Error("没带 -R 也放行了 (桩按目录的仓库查不到)")
+	}
+	want := []string{"pr", "view", "167", "-R", "HengXin666/hxoa", "--json", "title,body", "-q", `.title + "\n" + .body`}
+	if len(got) == 0 || !slices.Equal(got[0], want) {
+		t.Errorf("gh 参数 = %q, 要 %q", got, want)
+	}
+	if ops := branchOps(script{Text: "gh pr create -R HengXin666/hxoa --head hxoa/x -t t -b 'Closes #3'"}); len(ops) != 1 || ops[0].repo != "HengXin666/hxoa" || ops[0].branch != "hxoa/x" {
+		t.Errorf("branchOps = %+v", ops)
+	}
+	if ops := branchOps(script{Text: "gh pr create --repo=a/b -t t -b x"}); len(ops) != 1 || ops[0].repo != "a/b" {
+		t.Errorf("branchOps = %+v", ops)
 	}
 }

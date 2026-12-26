@@ -238,10 +238,15 @@ func foreignPR(prs []openPR, n int) *openPR {
 }
 
 // listOpenPRs asks gh for the open PRs whose head is branch.
-var listOpenPRs = func(dir, branch string) ([]openPR, error) {
+// repo 非空时带 -R (gh pr create -R 别的仓库, hxoa#174), 否则按 dir 的仓库。
+var listOpenPRs = func(dir, repo, branch string) ([]openPR, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,title,body")
+	args := []string{"pr", "list", "--head", branch, "--state", "open", "--json", "number,url,title,body"}
+	if repo != "" {
+		args = append(args, "-R", repo)
+	}
+	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -256,6 +261,7 @@ type branchOp struct {
 	pr     bool   // gh pr create, else git push
 	dir    string // cd in effect
 	branch string // explicit target (push refspec / --head), "" for the current branch
+	repo   string // gh pr create -R / --repo, "" for dir's repo
 }
 
 func branchOps(sc script) []branchOp {
@@ -274,6 +280,10 @@ func branchOps(sc script) []branchOp {
 					op.branch = w[j+1]
 				} else if v, ok := strings.CutPrefix(w[j], "--head="); ok {
 					op.branch = v
+				} else if (w[j] == "-R" || w[j] == "--repo") && j+1 < len(w) {
+					op.repo = w[j+1]
+				} else if v, ok := strings.CutPrefix(w[j], "--repo="); ok {
+					op.repo = v
 				}
 			}
 			out = append(out, op)
@@ -379,7 +389,7 @@ func (s *Server) branchGuard(c *reqCtx, req *proto.ExecReq) error {
 			if h := staleness(dir, main).hint(); h != "" {
 				notes = append(notes, h)
 			}
-			prs, err := listOpenPRs(dir, branch)
+			prs, err := listOpenPRs(dir, op.repo, branch)
 			if err != nil {
 				continue // no gh or no network: the stale hint still helps
 			}
