@@ -89,8 +89,9 @@ func relayGuarded(p string, c *relayCached) bool {
 
 // aioaRelay 是 Server 上所有令牌的副本; 零值可用。
 type aioaRelay struct {
-	mu  sync.Mutex
-	ups map[string]*relayUp
+	mu   sync.Mutex
+	ups  map[string]*relayUp
+	died map[string]relayDied // 令牌上一份副本为什么没了 (诊断, HX-AIOA #1794)
 }
 
 // relayUp 是一把令牌的上游连接与副本 (只在内存)。
@@ -168,9 +169,11 @@ func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (
 	u := a.ups[key]
 	if u != nil && u.hub != hub {
 		delete(a.ups, key)
+		a.relayDiagDropLocked(key, "hub", time.Now())
 		u.kill(false)
 		u = nil
 	}
+	born := u == nil
 	if u == nil {
 		u = &relayUp{key: key, token: token, hub: hub, hxoa: pushConn(s.Store.Push().URL), onDown: s.pushForce, cache: map[string]relayCached{}, gone: map[string]string{}, heartbeat: relayHeartbeat,
 			wake: make(chan struct{}), stop: make(chan struct{}), lastUse: time.Now(), born: time.Now()}
@@ -182,6 +185,9 @@ func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64) (
 		go u.watchIdle(a)
 	}
 	a.mu.Unlock()
+	if born {
+		a.relayDiagUp(key, time.Now())
+	}
 	return u, u.waitUp(ctx)
 }
 
@@ -190,6 +196,11 @@ func (a *aioaRelay) drop(u *relayUp, auth bool) {
 	a.mu.Lock()
 	if a.ups[u.key] == u {
 		delete(a.ups, u.key)
+		why := "idle"
+		if auth {
+			why = "auth"
+		}
+		a.relayDiagDropLocked(u.key, why, time.Now())
 	}
 	a.mu.Unlock()
 	u.kill(auth)
@@ -707,10 +718,14 @@ func relayWhatTag(what string) string {
 	return "other"
 }
 
-// goneLocked 记一条缓存为什么不在 (条数有上限, 满了清空, 只影响计量里的原因)。
+// goneLocked 记一条缓存为什么不在 (条数有上限, 满了随便挤掉一条, 只影响计量里的原因)。
 func (u *relayUp) goneLocked(k, why string) {
-	if len(u.gone) >= relayGoneCap {
-		u.gone = map[string]string{}
+	if _, ok := u.gone[k]; !ok && len(u.gone) >= relayGoneCap {
+		// 满了挤掉一条 (不整表清: 整表清后那些键再读都记成 miss_new, 原因看不出来)
+		for old := range u.gone {
+			delete(u.gone, old)
+			break
+		}
 	}
 	u.gone[k] = why
 }

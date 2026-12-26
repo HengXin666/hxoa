@@ -27,6 +27,7 @@ func (u *relayUp) capLocked(now time.Time) {
 	for k, c := range u.cache {
 		if now.Sub(c.at) > relayCacheAge {
 			delete(u.cache, k)
+			u.goneLocked(k, relayGoneExpired)
 		}
 	}
 	if len(u.cache) < relayCacheCap {
