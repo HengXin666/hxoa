@@ -485,6 +485,9 @@ func (u *relayUp) onFrame(data []byte) bool {
 		u.dropLocked(func(p string, _ *relayCached) bool { return p == "/ctx/bridges" })
 	case "ctx_relay_dirty":
 		in := func(c *relayCached) bool { return f.Room == "" || c.room == f.Room }
+		if x, ok := relayExact(data); ok && u.dropExactLocked(f.What, f.Room, x) {
+			return false
+		}
 		switch f.What {
 		case "pdata":
 			u.dropLocked(func(p string, _ *relayCached) bool { return strings.HasPrefix(p, "/ctx/board") })
