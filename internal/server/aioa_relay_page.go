@@ -62,6 +62,7 @@ type relayModel struct {
 	Text     string     `json:"text"`
 	Cursor   *int64     `json:"cursor"`
 	Topics   []int64    `json:"topics"` // 议题范围令牌的群尾巴 (HX-AIOA #1794 第四片): 窗口是这些议题里最近 limit 条, 只按这些议题补页
+	Snap     bool       `json:"snap"`   // 引用与合并转发摘要是快照 (HX-AIOA #1794: 令牌没有过滤规则), 原消息改了不改这一页
 	room     string     // 群尾巴: 哪个群 (议题页为空)
 	topic    int64      // 议题页: 议题 id
 }
