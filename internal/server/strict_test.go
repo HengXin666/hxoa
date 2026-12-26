@@ -193,12 +193,16 @@ func TestStrictInvalidRules(t *testing.T) {
 	}
 }
 
-// A non-strict workspace keeps the verbose wording
-func TestStrictOffKeepsWording(t *testing.T) {
+// A non-strict workspace gets the plain refusal too; the reason stays in the op list
+func TestStrictOffPlainWording(t *testing.T) {
 	s, _, tok := maskWS(t)
-	code, body, _ := strictCall(t, s, tok, false, "/v1/rm", `{"path":"config.env","if_match":"*"}`)
-	if code != 403 || !strings.Contains(body, "脱敏规则 #1") {
-		t.Fatalf("non-strict wording changed: %d %s", code, body)
+	code, body, h := strictCall(t, s, tok, false, "/v1/rm", `{"path":"config.env","if_match":"*"}`)
+	noTrace(t, "rm", body, h)
+	if code != 403 || !strings.Contains(body, strictWriteOff) {
+		t.Fatalf("non-strict refusal: %d %s", code, body)
+	}
+	if !opsNote(s, "脱敏规则 #1") {
+		t.Fatal("the op list lost the real reason")
 	}
 }
 
@@ -214,8 +218,10 @@ func TestStrictHomeFollowsLogin(t *testing.T) {
 	}
 	off := false
 	s.Store.PatchWorkspace(ws.ID, WorkspacePatch{Strict: &off})
-	if _, body, _ := strictCall(t, s, tok, true, "/v1/rm", `{"path":"h.env","if_match":"*"}`); !strings.Contains(body, "脱敏规则 #1") {
-		t.Fatalf("-H on a plain login: %s", body)
+	code, body, h = strictCall(t, s, tok, true, "/v1/exec", execBody("echo "+maskS1))
+	noTrace(t, "home exec", body, h)
+	if code != 403 || !strings.Contains(body, plainExecDenied) {
+		t.Fatalf("-H on a plain login: %d %s", code, body)
 	}
 }
 

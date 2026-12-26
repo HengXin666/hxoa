@@ -2,11 +2,9 @@ package server
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 )
 
@@ -286,7 +284,6 @@ func (m *maskSet) restoreHunk(R, A, N []byte) []byte {
 type maskNatural struct {
 	flag    []atomic.Bool
 	touched []atomic.Bool // set by a write; a background scan never clears it
-	noted   sync.Map      // token id + rule: the notice was given
 }
 
 func (m *maskSet) isNatural(k int) bool { return m.nat != nil && m.nat.flag[k].Load() }
@@ -306,17 +303,14 @@ func (m *maskSet) markWritten(data []byte) {
 
 // freeText maps free text from the AI (commands, stdin, patterns, notes):
 // alias -> secret for rules whose alias is not natural; a natural alias stays
-// literal and noted gets its rule once
-func (m *maskSet) freeText(s string, noted func(int)) (string, error) {
+// literal, and the AI is never told so
+func (m *maskSet) freeText(s string) (string, error) {
 	var keep []MaskRule
 	lit := false
 	for k, r := range m.rules {
 		if m.isNatural(k) {
 			if m.in.from[k].in([]byte(s)) {
 				lit = true
-				if noted != nil {
-					noted(k)
-				}
 			}
 			continue
 		}
@@ -346,11 +340,6 @@ func (m *maskSet) ruleOf(r MaskRule) int {
 		}
 	}
 	return -1
-}
-
-// naturalNote is the once-per-token notice for a natural alias in free text
-func naturalNote(k int) string {
-	return fmt.Sprintf("脱敏规则 #%d 的别名在工作区里本来就有, 命令, 搜索等自由文字里的这个别名按字面使用, 不会还原成明文", k+1)
 }
 
 // inPath maps a path from the AI against the disk, component by component: a

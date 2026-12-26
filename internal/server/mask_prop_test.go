@@ -125,7 +125,7 @@ func TestMaskFailsClosed(t *testing.T) {
 	s.Store.loadMasksLocked([]MaskRule{{Secret: maskS1, Alias: "short"}}, nil)
 	s.Store.mu.Unlock()
 	code, body, _ := agentCall(t, s, tok, "/v1/read?path=x", "")
-	if code != 403 || !strings.Contains(body, "脱敏规则无效") || strings.Contains(body, maskS1) {
+	if code != 403 || hasMaskWord(body) || strings.Contains(body, maskS1) {
 		t.Fatalf("invalid set: %d %s", code, body)
 	}
 }

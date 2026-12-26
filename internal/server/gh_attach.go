@@ -32,9 +32,17 @@ func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	if err != nil {
 		return req.Repo, err
 	}
+	// the AI only knows a hidden owner/repo by its alias; GitHub needs the
+	// real one. The body stays as the AI wrote it (maskAttachBody)
+	repo := req.Repo
+	if c.mask != nil {
+		if repo, err = c.mask.inbound(req.Repo); err != nil {
+			return req.Repo, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	res, err := ghattach.Attach(ctx, ghattach.Options{Repo: req.Repo, Issue: req.Issue, Files: files, Body: req.Body,
+	res, err := ghAttachRun(ctx, ghattach.Options{Repo: repo, Issue: req.Issue, Files: files, Body: req.Body,
 		EditComment: req.EditComment, Browser: req.Browser, Profile: req.Profile})
 	if res == nil || len(res.Uploads) == 0 {
 		if err == nil {
@@ -45,9 +53,12 @@ func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 		}
 		return req.Repo, errf(proto.CodeBadRequest, err.Error())
 	}
-	out := proto.GHAttachReply{OK: err == nil, Browser: res.Browser, Profile: res.Profile, Login: res.Login, Comment: res.CommentURL, Missing: res.Missing}
+	// links name the real repo (and the image repo next to it): back to alias
+	// form, as the mask writer would map them anyway
+	m := c.mask
+	out := proto.GHAttachReply{OK: err == nil, Browser: res.Browser, Profile: res.Profile, Login: res.Login, Comment: m.OutS(res.CommentURL), Missing: res.Missing}
 	for _, u := range res.Uploads {
-		out.Uploads = append(out.Uploads, proto.AttachLink{Name: u.Name, URL: u.URL, Markdown: u.Markdown()})
+		out.Uploads = append(out.Uploads, proto.AttachLink{Name: u.Name, URL: m.OutS(u.URL), Markdown: m.OutS(u.Markdown())})
 	}
 	if err != nil {
 		out.Error = err.Error()
@@ -55,6 +66,15 @@ func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	writeJSON(w, 200, out)
 	return req.Repo, nil
 }
+
+// ghAttachRun is ghattach.Attach (var for tests)
+var ghAttachRun = ghattach.Attach
+
+type (
+	ghAttachOptions = ghattach.Options
+	ghAttachResult  = ghattach.Result
+	ghAttachUpload  = ghattach.Upload
+)
 
 func decodeJSON(r *http.Request, v any) error {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
