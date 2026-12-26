@@ -415,6 +415,14 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		delete(u.cache, key)
 		ok, why, entryAge = false, relayGoneExpired, now.Sub(c.at)
 	}
+	if !ok {
+		// 同一页 (同群或同议题, 同 task) 别的形状存着页模型就从窗口切, 不回主库 (HX-AIOA #1794 第三片)
+		if d, dwhy, dok := u.deriveLocked(sub, r.URL.Query(), now); dok {
+			c, ok = d, true
+		} else if why == "" && dwhy != "" {
+			why = dwhy
+		}
+	}
 	if why == "" {
 		why = relayGoneNew
 		if now.Sub(u.born) < relayBootWindow {
@@ -488,7 +496,7 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		relayErr(w, errRelayDown)
 		return
 	}
-	got := relayCached{status: resp.StatusCode, body: body, ctype: resp.Header.Get("Content-Type"), hdr: relayKeepHeaders(resp.Header), at: now, room: r.URL.Query().Get("room")}
+	got := relayCached{status: resp.StatusCode, body: body, ctype: resp.Header.Get("Content-Type"), hdr: relayKeepHeaders(resp.Header), at: now, room: r.URL.Query().Get("room"), task: relayTaskOf(r.URL.Query())}
 	keep := resp.StatusCode == http.StatusOK
 	if wantModel && keep && strings.HasPrefix(got.ctype, "application/json") {
 		// 回的是页模型: 按文本格式回给 CLI; 本地渲染与 Hub 文本一致才按页补

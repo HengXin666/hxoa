@@ -40,6 +40,9 @@ func (u *relayUp) dropExactLocked(what, room string, x relayDirtyExact) bool {
 				return c.topic == x.Seq
 			case c.item != "":
 				return relayItemHit(c, room)
+			case c.model != nil:
+				// 群尾巴页模型 (HX-AIOA #1794 第三片): 改的那条不在窗口里 (常见: 议题卡留在原位, 早已翻出最新一页) 不作废
+				return p == "/ctx/messages" && in(c) && c.model.touches(x.Seq)
 			}
 			return p == "/ctx/messages" && in(c)
 		})
