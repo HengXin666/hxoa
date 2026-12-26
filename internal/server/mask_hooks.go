@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -25,12 +26,24 @@ func sha256Hex(b []byte) string {
 // secret is left out: the owner's op list says why, the token's next call only
 // that it was skipped (a strict connection is not told at all)
 func (s *Server) maskedTar(c *reqCtx, rel string, w io.Writer, skipHeavy bool) error {
-	if c.mask == nil {
+	fs := s.fileSwap().near(c.root)
+	if c.mask == nil && fs == nil {
 		return writeTar(c.root, rel, w, skipHeavy, tarKeep(c.scope))
+	}
+	// names in the tar are relative to base, as writeTarF puts them
+	base := c.root
+	if abs, err := resolve(c.root, rel, false); err == nil && abs != c.root {
+		base = filepath.Dir(abs)
+	}
+	if c.mask == nil {
+		return writeTarF(c.root, rel, w, skipHeavy, tarKeep(c.scope), func(name string, data []byte) (string, []byte, bool) {
+			return name, fs.outData(filepath.Join(base, name), data), false
+		})
 	}
 	c.mw.streamed()
 	var skipped []string
 	err := writeTarF(c.root, rel, w, skipHeavy, tarKeep(c.scope), func(name string, data []byte) (string, []byte, bool) {
+		data = fs.outData(filepath.Join(base, name), data) // a disguised repository's files go forged (git_disguise.go)
 		n, d, skip := c.mask.tarFile(name, data)
 		if skip {
 			skipped = append(skipped, n)

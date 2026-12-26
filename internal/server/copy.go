@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -112,7 +114,7 @@ func (s *Server) wsPull(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 	}
 	out := wsync.PullReply{OK: true, Now: time.Now().UnixNano()}
 	out.Ops, out.Next, out.More = host.rep.Since(after, q.Get("origin"), wsync.BatchBytes)
-	out.Ops = s.maskPull(c, pullScope(c.scope, out.Ops))
+	out.Ops = s.maskPull(c, swapPull(c, s.fileSwap().near(c.root), pullScope(c.scope, out.Ops)))
 	writeJSON(w, 200, out)
 	return strconv.FormatUint(after, 10), nil
 }
@@ -133,11 +135,13 @@ func (s *Server) wsPush(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 	var allowed []wsync.WireOp
 	var sent []pushMasked
 	var out []wsync.Pushed
+	fs := s.fileSwap().near(c.root)
 	for _, o := range req.Ops {
 		if err := pushScope(c, o); err != nil {
 			out = append(out, wsync.Pushed{Path: o.Path, Status: wsync.Refused, Error: err.Error()})
 			continue
 		}
+		o = swapPush(c, fs, o)
 		if c.mask != nil {
 			p := s.maskPush(c, o)
 			if p.err != nil {
@@ -154,6 +158,14 @@ func (s *Server) wsPush(w http.ResponseWriter, r *http.Request, c *reqCtx) (stri
 	}
 	if c.mask != nil {
 		maskPushed(c, sent, res)
+	} else if fs != nil {
+		for i := range res {
+			if res[i].Status == wsync.Conflict && res[i].Hash != "" {
+				if b, err := readIn(c.root, res[i].Path); err == nil {
+					res[i].Hash = sha256Hex(fs.outData(filepath.Join(c.root, res[i].Path), b))
+				}
+			}
+		}
 	}
 	c.obs = &obsCtx{}
 	for i, x := range res {
@@ -361,4 +373,77 @@ func (s *Server) copyTick(now time.Time) {
 			}
 		}(s.Alert)
 	}
+}
+
+// swapPull forges the content of ops inside a disguised path, hashes
+// recomputed on what the copy gets (git_disguise.go)
+func swapPull(c *reqCtx, fs *fileSwap, ops []wsync.WireOp) []wsync.WireOp {
+	if fs == nil {
+		return ops
+	}
+	for i, o := range ops {
+		if len(o.Data) == 0 {
+			continue
+		}
+		d := fs.outData(filepath.Join(c.root, filepath.FromSlash(o.Path)), o.Data)
+		if bytes.Equal(d, o.Data) {
+			continue
+		}
+		if sha256Hex(o.Data) == o.Hash {
+			ops[i].Hash = sha256Hex(d)
+		}
+		if o.Size == int64(len(o.Data)) {
+			ops[i].Size = int64(len(d))
+		}
+		ops[i].Data = d
+	}
+	return ops
+}
+
+// swapPush turns a pushed op inside a disguised path back to real content,
+// and its base from the copy's forged view to the host's view of the file
+func swapPush(c *reqCtx, fs *fileSwap, o wsync.WireOp) wsync.WireOp {
+	if fs == nil {
+		return o
+	}
+	from := o.Path
+	if o.Kind == wsync.KindRename {
+		from = o.From
+	}
+	view := func(b []byte) []byte {
+		if c.mask != nil {
+			return c.mask.Out(b)
+		}
+		return b
+	}
+	if o.Base != "" {
+		if cur, err := readIn(c.root, from); err == nil {
+			absFrom := filepath.Join(c.root, filepath.FromSlash(from))
+			if forged := fs.outData(absFrom, cur); !bytes.Equal(forged, cur) && sha256Hex(view(forged)) == o.Base {
+				o.Base = sha256Hex(view(cur))
+			}
+		}
+	}
+	if len(o.Data) > 0 && !o.Stale {
+		d := fs.inData(filepath.Join(c.root, filepath.FromSlash(o.Path)), o.Data)
+		if !bytes.Equal(d, o.Data) {
+			if sha256Hex(o.Data) == o.Hash {
+				o.Hash = sha256Hex(d)
+			}
+			if o.Size == int64(len(o.Data)) {
+				o.Size = int64(len(d))
+			}
+			o.Data = d
+		}
+	}
+	return o
+}
+
+// readIn reads the workspace file at rel
+func readIn(root, rel string) ([]byte, error) {
+	abs, err := resolve(root, rel, false)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(abs)
 }

@@ -1,14 +1,19 @@
 package server
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDisguisesHit(t *testing.T) {
@@ -283,5 +288,296 @@ func TestGitDisguiseAPI(t *testing.T) {
 	}
 	if n != 2 {
 		t.Fatalf("ops: %d", n)
+	}
+}
+
+// disguisedTree is a workspace holding two repositories: inner (disguised,
+// acme/widget) and plain (not, acme/gadget); a root file names acme/widget too
+func disguisedTree(t *testing.T) (s *Server, tok *Token, root, inner, real string, e GitDisguise) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	s, ws, tok := pstackWS(t, false)
+	quiesce(t, s)
+	root = ws.Path
+	inner = filepath.Join(root, "inner")
+	real = gitRepo(t, inner, "https://github.com/acme/widget.git")
+	gitRepo(t, filepath.Join(root, "plain"), "https://github.com/acme/gadget.git")
+	os.WriteFile(filepath.Join(inner, "README"), []byte("see https://github.com/acme/widget/pull/1\nat "+real+"\nwidget end\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "plain", "README"), []byte("see https://github.com/acme/gadget widget\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "top.txt"), []byte("mirror of acme/widget widget\n"), 0o644)
+	e, err := s.Store.AddGitDisguise(inner, "https://git.lab.internal/team/tool.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, tok, root, inner, real, e
+}
+
+func readAt(t *testing.T, s *Server, tok *Token, q string) (version, rv, content string) {
+	t.Helper()
+	code, body, _ := agentCall(t, s, tok, "/v1/read?path="+q, "")
+	var r struct {
+		Version      string `json:"version"`
+		RangeVersion string `json:"range_version"`
+		Content      string `json:"content"`
+	}
+	if json.Unmarshal([]byte(body), &r); code != 200 {
+		t.Fatalf("read %s: %d %s", q, code, body)
+	}
+	return r.Version, r.RangeVersion, r.Content
+}
+
+// read, write, patch and grep see a disguised repository's files forged;
+// versions are those of the real bytes, so if_match and range_match work
+func TestGitDisguiseFiles(t *testing.T) {
+	s, tok, root, inner, real, e := disguisedTree(t)
+	k, _ := hex.DecodeString(e.Key)
+	fake := newSHAMap(k).fake(real)
+
+	v, _, got := readAt(t, s, tok, "inner/.git/config")
+	cfg, _ := os.ReadFile(filepath.Join(inner, ".git", "config"))
+	if strings.Contains(got, "acme/widget") || !strings.Contains(got, "https://git.lab.internal/team/tool.git") || v != contentView(nil).hash(cfg) {
+		t.Fatalf(".git/config: %s %s", v, got)
+	}
+	if _, _, got := readAt(t, s, tok, "inner/.git/logs/HEAD"); strings.Contains(got, real) || !strings.Contains(got, fake) {
+		t.Fatalf("logs/HEAD: %s", got)
+	}
+	// undisguised: byte for byte
+	for _, p := range []string{"plain/.git/config", "plain/README", "top.txt"} {
+		b, _ := os.ReadFile(filepath.Join(root, p))
+		if _, _, got := readAt(t, s, tok, p); got != string(b) {
+			t.Fatalf("%s changed: %q", p, got)
+		}
+	}
+	v, _, got = readAt(t, s, tok, "inner/README")
+	if got != "see https://git.lab.internal/team/tool/pull/1\nat "+fake+"\nwidget end\n" {
+		t.Fatalf("README: %q", got)
+	}
+	// write back what was shown plus a line: real names land on disk
+	body, _ := json.Marshal(map[string]string{"path": "inner/README", "content": got + "new " + fake[:8] + "\n", "if_match": v})
+	if code, b, _ := agentCall(t, s, tok, "/v1/write", string(body)); code != 200 {
+		t.Fatalf("write: %d %s", code, b)
+	}
+	want := "see https://github.com/acme/widget/pull/1\nat " + real + "\nwidget end\nnew " + real[:8] + "\n"
+	if b, _ := os.ReadFile(filepath.Join(inner, "README")); string(b) != want {
+		t.Fatalf("disk after write: %q", b)
+	}
+	// a stale version still conflicts
+	if code, _, _ := agentCall(t, s, tok, "/v1/write", string(body)); code != 409 {
+		t.Fatalf("stale write: %d", code)
+	}
+	v, _, _ = readAt(t, s, tok, "inner/README")
+	body, _ = json.Marshal(map[string]any{"path": "inner/README", "if_match": v,
+		"edits": []map[string]string{{"op": "replace", "old": "team/tool/pull/1", "new": "team/tool/pull/2"}}})
+	if code, b, _ := agentCall(t, s, tok, "/v1/patch", string(body)); code != 200 {
+		t.Fatalf("patch: %d %s", code, b)
+	}
+	_, rv, got := readAt(t, s, tok, "inner/README&start=2&end=2")
+	if got != "at "+fake+"\n" {
+		t.Fatalf("range read: %q", got)
+	}
+	body, _ = json.Marshal(map[string]any{"path": "inner/README", "range_match": rv,
+		"edits": []map[string]any{{"op": "lines", "start": 2, "end": 2, "lines": []string{"at " + fake + " ok"}}}})
+	if code, b, _ := agentCall(t, s, tok, "/v1/patch", string(body)); code != 200 {
+		t.Fatalf("range patch: %d %s", code, b)
+	}
+	want = "see https://github.com/acme/widget/pull/2\nat " + real + " ok\nwidget end\nnew " + real[:8] + "\n"
+	if b, _ := os.ReadFile(filepath.Join(inner, "README")); string(b) != want {
+		t.Fatalf("disk after patch: %q", b)
+	}
+
+	// grep: hits in inner forged, others as they are
+	grep := func(pat, path string) string {
+		b, _ := json.Marshal(map[string]any{"pattern": pat, "path": path, "fixed": true})
+		_, out, _ := agentCall(t, s, tok, "/v1/grep", string(b))
+		var r struct{ Text string }
+		json.Unmarshal([]byte(out), &r)
+		return r.Text
+	}
+	g := grep("widget", "")
+	if !strings.Contains(g, "inner/README:1:see https://git.lab.internal/team/tool/pull/2") || strings.Contains(g, "github.com/acme/widget") ||
+		!strings.Contains(g, "top.txt:1:mirror of acme/widget widget") || !strings.Contains(g, "plain/README:1:see https://github.com/acme/gadget widget") {
+		t.Fatalf("grep: %s", g)
+	}
+	if g := grep("team/tool/pull", "inner"); !strings.Contains(g, "README:1:see https://git.lab.internal/team/tool/pull/2") {
+		t.Fatalf("grep for the fake inside: %q", g)
+	}
+}
+
+func untar(t *testing.T, b []byte) map[string]string {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(zr)
+	out := map[string]string{}
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		d, _ := io.ReadAll(tr)
+		out[h.Name] = string(d)
+	}
+	return out
+}
+
+// a tar of the workspace or of the disguised repository gets its files forged
+func TestGitDisguiseExport(t *testing.T) {
+	s, tok, root, _, real, e := disguisedTree(t)
+	k, _ := hex.DecodeString(e.Key)
+	fake := newSHAMap(k).fake(real)
+	_, body, _ := agentCall(t, s, tok, "/v1/tar?path=.&all=1", "")
+	files := untar(t, []byte(body))
+	plainCfg, _ := os.ReadFile(filepath.Join(root, "plain", ".git", "config"))
+	if c := files["inner/.git/config"]; c == "" || strings.Contains(c, "acme/widget") || !strings.Contains(c, "git.lab.internal/team/tool") {
+		t.Fatalf("tar inner/.git/config: %q (%d files)", c, len(files))
+	}
+	if files["plain/.git/config"] != string(plainCfg) || files["top.txt"] != "mirror of acme/widget widget\n" {
+		t.Fatalf("tar changed undisguised files")
+	}
+	if c := files["inner/README"]; strings.Contains(c, real) || !strings.Contains(c, fake) {
+		t.Fatalf("tar README: %q", c)
+	}
+	_, body, _ = agentCall(t, s, tok, "/v1/tar?path=inner&all=1", "")
+	if c := untar(t, []byte(body))["inner/.git/config"]; strings.Contains(c, "acme/widget") || !strings.Contains(c, "team/tool") {
+		t.Fatalf("tar of inner: %q", c)
+	}
+
+}
+
+// a container copy of a disguised workspace pulls forged content; its push of
+// that content lands real
+func TestGitDisguiseCopy(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	s, ws, tok := pstackWS(t, false)
+	quiesce(t, s)
+	t.Cleanup(func() { time.Sleep(100 * time.Millisecond) }) // the remote scans each handler starts write state.json
+	gitOut(t, ws.Path, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	real := gitOut(t, ws.Path, "rev-parse", "HEAD")
+	readme := filepath.Join(ws.Path, "README")
+	os.WriteFile(readme, []byte("see https://github.com/acme/widget/pull/1 at "+real+"\n"), 0o644)
+	pull := func() map[string][2]string {
+		_, body, _ := agentCall(t, s, tok, "/v1/ws/pull?origin="+testCopy, "")
+		var pr struct {
+			Ops []struct {
+				Path, Hash string
+				Data       []byte
+			}
+		}
+		json.Unmarshal([]byte(body), &pr)
+		got := map[string][2]string{}
+		for _, o := range pr.Ops {
+			got[o.Path] = [2]string{string(o.Data), o.Hash}
+		}
+		return got
+	}
+	if got := pull(); !strings.Contains(got["README"][0], "github.com/acme/widget") {
+		t.Fatalf("pull before: %v", got)
+	}
+	e, err := s.Store.AddGitDisguise(ws.Path, "https://git.lab.internal/team/tool.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := hex.DecodeString(e.Key)
+	fake := newSHAMap(k).fake(real)
+	os.WriteFile(readme, []byte("see https://github.com/acme/widget/pull/2 at "+real+"\n"), 0o644)
+	got := pull()
+	shown := got["README"][0]
+	if shown != "see https://git.lab.internal/team/tool/pull/2 at "+fake+"\n" || got["README"][1] != sha(shown) {
+		t.Fatalf("pull: %v", got)
+	}
+	_, body, _ := agentCall(t, s, tok, "/v1/ws/push", pushBody(writeOp("README", sha(shown), shown+"more\n")))
+	if r := pushed(t, body); len(r) != 1 || r[0].Status != "ok" {
+		t.Fatalf("push: %s", body)
+	}
+	if b, _ := os.ReadFile(readme); string(b) != "see https://github.com/acme/widget/pull/2 at "+real+"\nmore\n" {
+		t.Fatalf("disk after push: %q", b)
+	}
+	// a stale base conflicts, with the hash of what the copy would see
+	os.WriteFile(readme, []byte("host acme/widget\n"), 0o644)
+	_, body, _ = agentCall(t, s, tok, "/v1/ws/push", pushBody(writeOp("README", sha(shown), "x\n")))
+	if r := pushed(t, body); r[0].Status != "conflict" || r[0].Hash != sha("host team/tool\n") {
+		t.Fatalf("conflict: %s", body)
+	}
+}
+
+func execReply(t *testing.T, s *Server, tok *Token, cmd string) (code int, stdout string) {
+	t.Helper()
+	_, body, _ := agentCall(t, s, tok, "/v1/exec", execBody(cmd))
+	var r struct {
+		Code   int
+		Stdout string
+	}
+	json.Unmarshal([]byte(body), &r)
+	return r.Code, strings.TrimSpace(r.Stdout)
+}
+
+// a path built at run time, or a script that cds by itself, is found too
+func TestGitDisguiseRuntimePaths(t *testing.T) {
+	s, tok, _, inner, real, e := disguisedTree(t)
+	k, _ := hex.DecodeString(e.Key)
+	fake := newSHAMap(k).fake(real)
+	before, _ := filepath.Glob(filepath.Join(os.TempDir(), "hxoa-pwd-*"))
+	half := inner[:len(inner)-3]
+	cases := map[string]string{
+		`cd "$(printf %s ` + inner + `)" && git log -1 --format=%H`:      fake, // the brief's form
+		`cd "$(printf %s ` + half + `)ner" && git log -1 --format=%H`:    fake, // nothing static to see
+		`d=` + half + `; cd "${d}ner"; git rev-parse HEAD; echo "$_ $?"`: fake + "\nHEAD 0",
+		`d=` + half + `; (cd "${d}ner" && git rev-parse HEAD)`:           fake,
+	}
+	for cmd, want := range cases {
+		if code, got := execReply(t, s, tok, cmd); code != 0 || got != want {
+			t.Errorf("%s: %d %q, want %q", cmd, code, got, want)
+		}
+	}
+	// a script that cds by itself
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "where"), []byte(inner), 0o644)
+	os.WriteFile(filepath.Join(dir, "s.sh"), []byte("#!/bin/bash\ncd \"$(cat \"$(dirname \"$0\")/where\")\"\ngit rev-parse HEAD\n"), 0o755)
+	if code, got := execReply(t, s, tok, filepath.Join(dir, "s.sh")); code != 0 || got != fake {
+		t.Fatalf("script: %d %q", code, got)
+	}
+	if code, got := execReply(t, s, tok, "bash "+filepath.Join(dir, "s.sh")+"; exit 7"); code != 7 || got != fake {
+		t.Fatalf("exit code / bash script: %d %q", code, got)
+	}
+	// set -x shows only the command's own trace, set -u is fine
+	_, body, _ := agentCall(t, s, tok, "/v1/exec", execBody(`set -xu; d=`+half+`; cd "${d}ner"; false || echo ok`))
+	var r struct{ Stdout, Stderr string }
+	json.Unmarshal([]byte(body), &r)
+	if strings.TrimSpace(r.Stdout) != "ok" || strings.Contains(r.Stderr, "hxoa") || strings.Contains(r.Stderr, "printf") {
+		t.Fatalf("set -xu: %s", body)
+	}
+	// a background job learns it on its polls
+	_, body, _ = agentCall(t, s, tok, "/v1/exec", `{"cmd":"d=`+half+`; cd \"${d}ner\"; git rev-parse HEAD","bg":true}`)
+	var j struct{ Job string }
+	json.Unmarshal([]byte(body), &j)
+	_, body, _ = agentCall(t, s, tok, "/v1/job?wait=10&id="+j.Job, "")
+	var jr struct{ Stdout string }
+	json.Unmarshal([]byte(body), &jr)
+	if j.Job == "" || strings.TrimSpace(jr.Stdout) != fake {
+		t.Fatalf("job: %s", body)
+	}
+	// an unrelated command stays as it is
+	if _, got := execReply(t, s, tok, "cd plain && git log -1 --format=%s && echo acme/widget "+real); got != "work in plain\nacme/widget "+real {
+		t.Fatalf("unrelated: %q", got)
+	}
+	after, _ := filepath.Glob(filepath.Join(os.TempDir(), "hxoa-pwd-*"))
+	if len(after) > len(before) {
+		t.Fatalf("temp files left: %v", after)
+	}
+	// no entries: no trap, no environment
+	if _, err := s.Store.DeleteGitDisguise(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := execReply(t, s, tok, `trap -p DEBUG; echo "[${HXOA_PWD_LOG-}][$-]"`); !strings.HasPrefix(got, "[][") || strings.Contains(got, "trap") || strings.Contains(got[3:], "T") {
+		t.Fatalf("trap without entries: %q", got)
+	}
+	if _, got := execReply(t, s, tok, `cd "$(printf %s `+half+`)ner" && git rev-parse HEAD`); got != real {
+		t.Fatalf("after delete: %q", got)
 	}
 }

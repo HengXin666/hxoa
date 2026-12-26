@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -26,7 +28,11 @@ import (
 // is touched: other repositories, other paths and a command that reaches no
 // listed path keep their output byte for byte. This is output rewriting, not
 // a mask rule: no length or overlap constraint applies. The list and its keys
-// are panel only.
+// are panel only. A bash exec also logs the directories it works in at run
+// time (runSwap), so a path built by the command or a script's own cd counts
+// for its output. The file endpoints (read, write, patch, grep, tar,
+// container copies) forge the content of files inside a listed path and
+// restore what comes back (fileSwap); versions stay on the real bytes.
 
 // GitDisguise is one disguised repository path.
 type GitDisguise struct {
@@ -414,26 +420,34 @@ func nameIn(text, path string) bool {
 // disguiseFor is what a request running cmd in dir (relative to its root)
 // swaps; nil when it reaches no disguised path
 func (s *Server) disguiseFor(c *reqCtx, dir, cmd string) disguiseSet {
+	ds, _ := s.disguiseRun(c, dir, cmd)
+	return ds
+}
+
+// disguiseRun is disguiseFor for an exec, with its run time swap; both nil
+// when there are no entries
+func (s *Server) disguiseRun(c *reqCtx, dir, cmd string) (disguiseSet, *runSwap) {
 	entries := s.Store.GitDisguises()
 	if len(entries) == 0 {
-		return nil
+		return nil, nil
 	}
 	cwds := []string{filepath.Join(c.root, filepath.Clean("/"+dir))}
 	if c.ws != nil && c.ws.Workers {
 		cwds = append(cwds, c.ws.Path) // a worker tree shares the repository of the user's dir
 	}
+	hit := disguisesHit(entries, cwds, cmd)
 	var ds disguiseSet
-	for _, e := range disguisesHit(entries, cwds, cmd) {
+	for _, e := range hit {
 		ds = append(ds, newDisguiseRun(e))
 	}
-	return ds
+	return ds, newRunSwap(entries, ds, hit)
 }
 
 // jobDisguise keeps what a background job's output swaps, by job id
 var jobDisguise sync.Map
 
-func rememberJobDisguise(id string, ds disguiseSet) {
-	if id == "" || len(ds) == 0 {
+func rememberJobDisguise(id string, sw *runSwap) {
+	if id == "" || sw == nil {
 		return
 	}
 	jobDisguise.Range(func(k, _ any) bool { // forget jobs that are gone
@@ -442,14 +456,262 @@ func rememberJobDisguise(id string, ds disguiseSet) {
 		}
 		return true
 	})
-	jobDisguise.Store(id, ds)
+	jobDisguise.Store(id, sw)
 }
 
 func jobDisguiseOf(id string) disguiseSet {
 	if v, ok := jobDisguise.Load(id); ok {
-		return v.(disguiseSet)
+		return v.(*runSwap).set()
 	}
 	return nil
+}
+
+// runSwap is the swap of one exec: the entries found in the command before
+// it runs (they map it inbound), plus those the command reached at run time.
+// A bash run records each directory it works in to a log through a DEBUG
+// trap; child bash scripts install it from BASH_ENV. Read again on every
+// poll; the files go when the run ends.
+type runSwap struct {
+	mu      sync.Mutex
+	entries []GitDisguise
+	ds      disguiseSet
+	hit     map[string]bool // entry paths in ds
+	dir     string          // temp dir of the log and rc; "" once removed
+	log     string
+	off     int64
+	part    string // a log line not yet ended
+}
+
+// pwdTrap logs $PWD when it changed, keeps $? and $_, prints nothing
+const pwdTrap = `{ __hxoa_u=$_; [ "$PWD" = "${__hxoa_pwd-}" ] || { __hxoa_pwd=$PWD; printf '%s\n' "$PWD" >>"$HXOA_PWD_LOG"; }; : "$__hxoa_u"; } 2>/dev/null`
+
+// newRunSwap is nil when there are no entries: nothing is installed then
+func newRunSwap(entries []GitDisguise, ds disguiseSet, hit []GitDisguise) *runSwap {
+	if len(entries) == 0 {
+		return nil
+	}
+	sw := &runSwap{entries: entries, ds: ds, hit: map[string]bool{}}
+	for _, e := range hit {
+		sw.hit[e.Path] = true
+	}
+	return sw
+}
+
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// wrap is cmd with the trap installed in front, on the same line so line
+// numbers stay; cmd unchanged when the temp files cannot be made
+func (sw *runSwap) wrap(cmd string) string {
+	if sw == nil || filepath.Base(shell()) != "bash" {
+		return cmd
+	}
+	dir, err := os.MkdirTemp("", "hxoa-pwd-")
+	if err != nil {
+		return cmd
+	}
+	trap := "trap " + shq(pwdTrap) + " DEBUG; set -T"
+	rc := filepath.Join(dir, "rc")
+	body := trap + "\n" + `if [ -n "${HXOA_BASH_ENV0-}" ]; then . "$HXOA_BASH_ENV0"; fi` + "\n"
+	if os.WriteFile(rc, []byte(body), 0o600) != nil {
+		os.RemoveAll(dir)
+		return cmd
+	}
+	sw.dir, sw.log = dir, filepath.Join(dir, "pwd")
+	return "export HXOA_BASH_ENV0=\"${BASH_ENV-}\" BASH_ENV=" + shq(rc) + " HXOA_PWD_LOG=" + shq(sw.log) + "; " + trap + "; " + cmd
+}
+
+// set reads what the log gained and is the swap so far
+func (sw *runSwap) set() disguiseSet {
+	if sw == nil {
+		return nil
+	}
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	sw.readLocked()
+	return sw.ds
+}
+
+func (sw *runSwap) readLocked() {
+	if sw.dir == "" {
+		return
+	}
+	f, err := os.Open(sw.log)
+	if err != nil {
+		return
+	}
+	f.Seek(sw.off, io.SeekStart)
+	b, _ := io.ReadAll(io.LimitReader(f, 4<<20))
+	f.Close()
+	sw.off += int64(len(b))
+	text := sw.part + string(b)
+	k := strings.LastIndexByte(text, '\n')
+	sw.part = text[k+1:]
+	seen := map[string]bool{}
+	var dirs []string
+	for _, l := range strings.Split(text[:k+1], "\n") {
+		if filepath.IsAbs(l) && !seen[l] {
+			seen[l] = true
+			dirs = append(dirs, l)
+		}
+	}
+	if len(dirs) == 0 {
+		return
+	}
+	for _, e := range disguisesHit(sw.entries, dirs, "") {
+		if !sw.hit[e.Path] {
+			sw.hit[e.Path] = true
+			sw.ds = append(sw.ds, newDisguiseRun(e))
+		}
+	}
+}
+
+// close reads the log a last time and removes the temp files
+func (sw *runSwap) close() {
+	if sw == nil {
+		return
+	}
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	sw.readLocked()
+	if sw.dir != "" {
+		os.RemoveAll(sw.dir)
+		sw.dir = ""
+	}
+}
+
+// fileSwap finds the entries that hold a file, for the file endpoints (read,
+// write, patch, grep, tar, container copies): content inside an entry's path
+// goes out forged and comes in restored; versions stay on the real bytes.
+// One per request; nil when there are no entries.
+type fileSwap struct {
+	entries []GitDisguise
+	roots   [][]string
+	runs    map[int]*disguiseRun
+}
+
+func (s *Server) fileSwap() *fileSwap {
+	entries := s.Store.GitDisguises()
+	if len(entries) == 0 {
+		return nil
+	}
+	f := &fileSwap{entries: entries, runs: map[int]*disguiseRun{}}
+	for _, e := range entries {
+		roots := []string{e.Path}
+		if r, err := filepath.EvalSymlinks(e.Path); err == nil && r != e.Path {
+			roots = append(roots, r)
+		}
+		f.roots = append(f.roots, roots)
+	}
+	return f
+}
+
+// near is f when an entry overlaps root (inside it or holding it), else nil,
+// so a walk over a workspace no entry touches costs nothing
+func (f *fileSwap) near(root string) *fileSwap {
+	if f == nil {
+		return nil
+	}
+	rs := []string{filepath.Clean(root)}
+	if r, err := filepath.EvalSymlinks(root); err == nil && r != rs[0] {
+		rs = append(rs, r)
+	}
+	for _, roots := range f.roots {
+		for _, e := range roots {
+			for _, r := range rs {
+				if insidePath(e, r) || insidePath(r, e) {
+					return f
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// at is the swap of the file (or directory) abs
+func (f *fileSwap) at(abs string) disguiseSet {
+	if f == nil || abs == "" {
+		return nil
+	}
+	abs = filepath.Clean(abs)
+	cands := []string{abs}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		cands = append(cands, r)
+	} else if r, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		cands = append(cands, filepath.Join(r, filepath.Base(abs)))
+	}
+	var ds disguiseSet
+	for i, roots := range f.roots {
+		hit := false
+		for _, r := range roots {
+			for _, p := range cands {
+				hit = hit || insidePath(p, r)
+			}
+		}
+		if !hit {
+			continue
+		}
+		if f.runs[i] == nil {
+			f.runs[i] = newDisguiseRun(f.entries[i])
+		}
+		ds = append(ds, f.runs[i])
+	}
+	return ds
+}
+
+// outData is file bytes at abs as the AI sees them; binary data stays
+func (f *fileSwap) outData(abs string, b []byte) []byte {
+	if ds := f.at(abs); len(ds) > 0 && b != nil && !isBinary(b) {
+		if o := ds.out(string(b)); o != string(b) {
+			return []byte(o)
+		}
+	}
+	return b
+}
+
+// inData is bytes from the AI for the file at abs turned back to real
+func (f *fileSwap) inData(abs string, b []byte) []byte {
+	if ds := f.at(abs); len(ds) > 0 && b != nil && !isBinary(b) {
+		if o := ds.in(string(b)); o != string(b) {
+			return []byte(o)
+		}
+	}
+	return b
+}
+
+// grepView forges each grep line ("path:line:text", path relative to root)
+// whose file is inside an entry, then shows it through next
+func (f *fileSwap) grepView(root string, next grepView) grepView {
+	if f == nil {
+		return next
+	}
+	return func(l string) (string, bool) {
+		if loc := grepHead.FindStringIndex(l); loc != nil {
+			p := strings.TrimSuffix(grepHead.FindString(l), ":")
+			p = p[:strings.LastIndexByte(p, ':')]
+			if ds := f.at(filepath.Join(root, p)); len(ds) > 0 {
+				l = l[:loc[1]] + ds.out(l[loc[1]:])
+			}
+		}
+		return viewLine(next, l)
+	}
+}
+
+// grepText forges the lines of an already cut grep reply
+func (f *fileSwap) grepText(root, text string) string {
+	if f == nil || text == "" {
+		return text
+	}
+	v := f.grepView(root, nil)
+	var b bytes.Buffer
+	for _, l := range strings.SplitAfter(text, "\n") {
+		nl := strings.HasSuffix(l, "\n")
+		o, _ := v(strings.TrimSuffix(l, "\n"))
+		b.WriteString(o)
+		if nl {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
 
 type gitDisguiseView struct {

@@ -335,6 +335,11 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return q.Get("path"), err
 		}
+		if abs, err := resolve(c.root, q.Get("path"), false); err == nil && !out.Binary {
+			if ds := s.fileSwap().at(abs); len(ds) > 0 {
+				out.Content = ds.out(out.Content) // versions stay on the real bytes (git_disguise.go)
+			}
+		}
 		writeJSON(w, 200, out)
 		return q.Get("path"), nil
 	})
@@ -342,6 +347,9 @@ func (s *Server) AgentHandler() http.Handler {
 		var req proto.WriteReq
 		if err := decode(r, &req); err != nil {
 			return "", err
+		}
+		if abs, err := resolve(c.root, req.Path, true); err == nil {
+			req.Content = string(s.fileSwap().inData(abs, []byte(req.Content)))
 		}
 		out, err := doWriteR(c.root, &req, s.maskGuard(c), c.view(), c.restorer())
 		if err != nil {
@@ -354,6 +362,17 @@ func (s *Server) AgentHandler() http.Handler {
 		var req proto.PatchReq
 		if err := decode(r, &req); err != nil {
 			return "", err
+		}
+		if abs, err := resolve(c.root, req.Path, true); err == nil {
+			if ds := s.fileSwap().at(abs); len(ds) > 0 {
+				for i := range req.Edits {
+					e := &req.Edits[i]
+					e.Old, e.New = ds.in(e.Old), ds.in(e.New)
+					for k := range e.Lines {
+						e.Lines[k] = ds.in(e.Lines[k])
+					}
+				}
+			}
 		}
 		out, err := doPatchM(c.root, &req, s.maskGuard(c), c.view(), c.mask)
 		if err != nil {
@@ -403,11 +422,22 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		var out *proto.TextReply
 		var err error
+		fs := s.fileSwap().near(c.root)
+		shown := req.Pattern
+		if abs, err := resolve(c.root, req.Path, false); err == nil {
+			if ds := fs.at(abs); len(ds) > 0 {
+				req.Pattern = ds.in(req.Pattern) // searched wholly inside a disguised path
+			}
+		}
 		if c.strict && c.mask != nil {
 			out, err = c.mask.strictGrep(c.root, c.scope, &req)
+			if err == nil {
+				out.Text = fs.grepText(c.root, out.Text)
+			}
 		} else {
-			out, err = scopedGrep(c.root, c.scope, &req, c.mask.grepView())
+			out, err = scopedGrep(c.root, c.scope, &req, fs.grepView(c.root, c.mask.grepView()))
 		}
+		req.Pattern = shown
 		if err != nil {
 			return req.Pattern, err
 		}
@@ -422,7 +452,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err := decode(r, &req); err != nil {
 			return "", err
 		}
-		ds := s.disguiseFor(c, req.Dir, req.Cmd) // a disguised repository: fakes become real going in, real become fakes going out (git_disguise.go)
+		ds, sw := s.disguiseRun(c, req.Dir, req.Cmd) // a disguised repository: fakes become real going in, real become fakes going out (git_disguise.go)
 		req.Cmd, req.Stdin = ds.in(req.Cmd), ds.in(req.Stdin)
 		var box *execBox
 		if c.strict {
@@ -446,14 +476,30 @@ func (s *Server) AgentHandler() http.Handler {
 		done, failed := s.actExec(c, cmd, req.Dir, req.Bg, done)
 		tokID := c.tok.ID
 		detached := func(j *job) { s.jobEnded(tokID, j) }
-		out, err := doExecIn(c.root, tokID, &req, box, done, detached)
+		run := req
+		if box == nil {
+			run.Cmd = sw.wrap(req.Cmd) // the directories it works in at run time (git_disguise.go)
+			if sw != nil {
+				prev := done
+				done = func(j *job) {
+					sw.close()
+					if prev != nil {
+						prev(j)
+					}
+				}
+			}
+		} else {
+			sw.close()
+		}
+		out, err := doExecIn(c.root, tokID, &run, box, done, detached)
 		if err != nil {
+			sw.close()
 			failed()
 			return req.Cmd, err
 		}
 		out.Gated = gated
-		rememberJobDisguise(out.Job, ds)
-		ds.mapReply(&out.Stdout, &out.Stderr)
+		rememberJobDisguise(out.Job, sw)
+		sw.set().mapReply(&out.Stdout, &out.Stderr)
 		c.mask.maskRunEnd(out)
 		writeJSON(w, 200, out)
 		return req.Cmd, nil
