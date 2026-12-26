@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -116,6 +117,12 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		if rnotes != "" {
 			w.Header().Set("X-Ctx-Read-Notes", rnotes)
 		}
+	}
+	if r.URL.Path == "/api/v1/ctx/me" {
+		// 原样字节: 顶层 head 之外还有同名嵌套键, 补新只能改顶层那个
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		fmt.Fprintf(w, `{"id":"ctx_t","scope":{"kind":"room","head":1},"head": 5,"n":%d,"cli":"0.9.54"}`, n)
+		return
 	}
 	writeJSON(w, 200, map[string]any{"path": key, "n": n})
 }
