@@ -32,7 +32,11 @@ func (u *relayUp) dropExactLocked(what, room string, x relayDirtyExact) bool {
 	case what == "room" && x.Seq > 0 && x.Topic > 0:
 		// 议题范围令牌的群尾巴页 (HX-AIOA #1794 第四片) 装着这个议题的消息: 窗口里有这条 (或引用它) 才作废
 		u.dropLocked(relayGoneDirty+"_"+what, func(_ string, c *relayCached) bool {
-			return c.topic == x.Topic || relayItemHit(c, room) || (c.model != nil && c.model.hasTopic(x.Topic) && in(c) && c.model.touches(x.Seq))
+			// 议题页有页模型时同样只在窗口里有这条 (或非快照页里引用它) 才作废 (HX-AIOA #1794)
+			if c.topic == x.Topic {
+				return c.model == nil || c.model.touches(x.Seq)
+			}
+			return relayItemHit(c, room) || (c.model != nil && c.model.hasTopic(x.Topic) && in(c) && c.model.touches(x.Seq))
 		})
 	case what == "room" && x.Seq > 0:
 		u.dropLocked(relayGoneDirty+"_"+what, func(p string, c *relayCached) bool {

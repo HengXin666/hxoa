@@ -90,3 +90,35 @@ func TestRelayExactFallbacks(t *testing.T) {
 	dirty(t, u, map[string]any{"what": "room", "room": "g1", "seq": 150, "topic": 100})
 	same(t, "开关关掉照整群", left(u), []string{"/ctx/bridges", "/ctx/messages?room=g2", "/ctx/topics?room=g1"})
 }
+
+// HX-AIOA #1794: 快照页 (Hub 给 snap) 里引用了改的那条或有合并转发不作废, 只看窗口成员; 非快照页照旧; 议题页有页模型时议题里窗口外的改动不作废
+func TestRelayExactSnapPage(t *testing.T) {
+	quote := func(snap bool) relayCached {
+		m := &ctxMsg{Seq: 160, Room: "g1"}
+		m.Quote = &struct {
+			Seq  int64  `json:"seq"`
+			From string `json:"from"`
+			Name string `json:"name"`
+			Text string `json:"text"`
+		}{Seq: 150}
+		return relayCached{room: "g1", model: &relayModel{Snap: snap, Window: []relayWin{{Seq: 155}, {Seq: 160, M: m}}}}
+	}
+	u := exactUp(map[string]relayCached{"/ctx/messages?room=g1&limit=2": quote(true), "/ctx/messages?room=g1&limit=3": quote(false)})
+	dirty(t, u, map[string]any{"what": "room", "room": "g1", "seq": 150})
+	same(t, "改了被引用的 150: 快照页留着, 非快照页作废", left(u), []string{"/ctx/messages?room=g1&limit=2"})
+	dirty(t, u, map[string]any{"what": "room", "room": "g1", "seq": 155})
+	same(t, "改了窗口里的 155: 快照页也作废", left(u), nil)
+
+	topicPage := func(seqs ...int64) relayCached {
+		var w []relayWin
+		for _, s := range seqs {
+			w = append(w, relayWin{Seq: s, M: &ctxMsg{Seq: s}})
+		}
+		return relayCached{room: "g1", topic: 100, model: &relayModel{Snap: true, Window: w}}
+	}
+	u = exactUp(map[string]relayCached{"/ctx/topics/100": topicPage(170, 180), "/ctx/topics/100?limit=1": {room: "g1", topic: 100}})
+	dirty(t, u, map[string]any{"what": "room", "room": "g1", "seq": 150, "topic": 100})
+	same(t, "议题里窗口外的 150 改了: 有页模型的议题页留着, 整份存的作废", left(u), []string{"/ctx/topics/100"})
+	dirty(t, u, map[string]any{"what": "room", "room": "g1", "seq": 180, "topic": 100})
+	same(t, "窗口里的 180 改了: 作废", left(u), nil)
+}

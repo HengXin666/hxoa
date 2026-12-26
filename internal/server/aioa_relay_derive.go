@@ -355,13 +355,14 @@ func relayFresh(c relayCached, now time.Time) bool {
 	return now.Sub(c.at) <= relayCacheAge && (c.search == nil || c.search.fresh(now)) && (c.until <= 0 || now.UnixMilli() < c.until)
 }
 
-// touches: 群里这条 (seq) 原地改了会不会改这一页: 在窗口里, 或窗口里有引用它的, 或有合并转发 (摘要可能按原消息重算) 才会。
+// touches: 群里这条 (seq) 原地改了会不会改这一页: 在窗口里, 或 (不是快照页时) 窗口里有引用它的, 或有合并转发 (摘要可能按原消息重算) 才会。
 func (m *relayModel) touches(seq int64) bool {
 	for _, w := range m.Window {
 		if w.Seq == seq {
 			return true
 		}
-		if w.M != nil && (w.M.Bundle != nil || (w.M.Quote != nil && w.M.Quote.Seq == seq)) {
+		// 快照页 (Hub 给 snap): 引用与转发摘要不随原消息变, 只看窗口成员 (改卡 / 改消息不再让引用它的页作废)
+		if !m.Snap && w.M != nil && (w.M.Bundle != nil || (w.M.Quote != nil && w.M.Quote.Seq == seq)) {
 			return true
 		}
 	}
