@@ -16,7 +16,7 @@ import (
 
 // AIOA 监听与巡检读副本 (HX-AIOA #1409, 契约 HX-AIOA docs/api/ctx-relay.md):
 // 每把在用的 hxc 令牌对已登记的 Hub 开一条 relay 流 WS, 收触发, 群消息与作废帧存在内存,
-// CLI 的 listen / stream / board / topics / topics/<n> / bridges / messages / search 从这里答, 不再每次打 CF (搜索与单个议题 HX-AIOA #21337)。
+// CLI 的 listen / stream / board / topics / topics/<n> / bridges / messages / search / me 从这里答, 不再每次打 CF (搜索与单个议题 HX-AIOA #21337)。
 // 只存 Hub 按这把令牌范围过滤后推来的东西, hxoad 自己不做权限判断。
 
 const (
@@ -500,6 +500,9 @@ func (u *relayUp) onFrame(data []byte) bool {
 			u.dropLocked(relayGuarded)
 		case "scope":
 			u.dropLocked(func(string, *relayCached) bool { return true })
+		case "me":
+			// ctx/me 取自的令牌行, 直授工作区, 映射或连接令牌写了 (HX-AIOA #1721)
+			u.dropLocked(func(p string, _ *relayCached) bool { return p == relayMePath })
 		case "row":
 			// 令牌看不到的群消息也占搜索读行
 			u.dropLocked(func(_ string, c *relayCached) bool { return c.search != nil && !c.search.row(f.Room) })

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,7 +18,8 @@ import (
 //	GET /v1/aioa/ctx/listen?cursor&wait&format   触发环里 cursor 之后第一条, 没有就挂起
 //	GET /v1/aioa/ctx/stream?cursor&wait          消息环里 cursor 之后的批 (不带过滤)
 //	GET /v1/aioa/ctx/stream?room&topic&from&kind&mention  带过滤的流: hello 说 ctx.stream.match 只有 core 时照协议 ctxStreamMatches 过滤 (#21337)
-//	GET /v1/aioa/ctx/{board,topics,topics/<n>,bridges,messages,search}  第一次去 Hub 取 (miss) 存起, 之后命中; 搜索先按令牌每分钟 10 次限速
+//	GET /v1/aioa/ctx/{board,topics,topics/<n>,bridges,messages,search,me}  第一次去 Hub 取 (miss) 存起, 之后命中; 搜索先按令牌每分钟 10 次限速
+//	ctx/me (HX-AIOA #1721) 命中时 head 补成 max(存的, 流游标, 触发游标), 其余字节原样
 //
 // 答不了就 409 (游标早于副本起点, max_chars, 切点不只 core 时的过滤参数) / 503 (上游没连上) / 401 (上游说令牌失效), CLI 当次回落 CF。
 // 去 Hub 取数时带 X-Aioa-Relay-Fallback: miss_<new|dirty|expired|scoped> 与 User-Agent hxoad-relay/<版本>, CF 计量里按原因看得到。
@@ -44,7 +46,9 @@ const (
 var relayHTTP = &http.Client{Timeout: 10 * time.Second}
 
 // 只读接口里副本从 Hub 取数后缓存的那几个
-var relayCachedReads = map[string]bool{"/ctx/board": true, "/ctx/topics": true, "/ctx/bridges": true, "/ctx/messages": true}
+var relayCachedReads = map[string]bool{"/ctx/board": true, "/ctx/topics": true, "/ctx/bridges": true, "/ctx/messages": true, relayMePath: true}
+
+const relayMePath = "/ctx/me"
 
 // 流的过滤参数 (HX-AIOA protocol parseCtxStreamFilter); agent 只收窄操作状态, 不挡消息; limit 是一批多少条
 var relayStreamKinds = map[string]bool{"text": true, "image": true, "file": true, "card": true, "feed": true, "mail": true, "bundle": true, "op_state": true, "ask_reply": true}
@@ -406,6 +410,10 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		why = relayGoneNew
 	}
 	gen := u.gen
+	head := u.evHead
+	if u.trigHead > head {
+		head = u.trigHead
+	}
 	u.mu.Unlock()
 	// 有任务群时命中要让 CF 记跨群读 (搜索, 单个议题, 议题列表, 群尾巴); 发不出去当 miss 去 Hub 取 (CF 照常记)
 	if ok && c.search != nil && len(c.search.notes) > 0 && !u.sendRead("search", c.search.q, c.search.notes) {
@@ -414,6 +422,9 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		ok, why = false, relayGoneDown
 	}
 	if ok {
+		if sub == relayMePath {
+			c.body = relayPatchHead(c.body, head)
+		}
 		w.Header().Set(relayHeader, "hit")
 		relayWriteBody(w, c)
 		return
@@ -500,4 +511,37 @@ func relayWriteBody(w http.ResponseWriter, c relayCached) {
 	}
 	w.WriteHeader(c.status)
 	w.Write(c.body)
+}
+
+// relayPatchHead 把 JSON 顶层的 head 换成更大的 head, 其余字节原样; 不是对象, 没有 head 或 head 已不小于它时原样返回。
+func relayPatchHead(body []byte, head int64) []byte {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return body
+	}
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return body
+		}
+		start := dec.InputOffset()
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return body
+		}
+		if k != "head" {
+			continue
+		}
+		old, err := strconv.ParseInt(string(v), 10, 64)
+		seg := body[start:dec.InputOffset()]
+		i := bytes.LastIndex(seg, v)
+		if err != nil || old >= head || i < 0 {
+			return body
+		}
+		at := int(start) + i
+		out := append([]byte{}, body[:at]...)
+		out = strconv.AppendInt(out, head, 10)
+		return append(out, body[at+len(v):]...)
+	}
+	return body
 }
