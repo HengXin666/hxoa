@@ -123,6 +123,7 @@ type relayUp struct {
 	searchMin int64             // 搜索限速 (同 CF ctx.allow): 当前分钟与已用次数
 	searchN   int
 	heartbeat time.Duration
+	agents    relayAgents // 人员池镜像与补读 (HX-AIOA #1803)
 	lastUse   time.Time
 	wake      chan struct{}
 	conn      *wsConn
@@ -203,6 +204,10 @@ func (u *relayUp) kill(auth bool) {
 	}
 	u.state, u.authFail = linkDead, auth
 	u.trigs, u.events, u.cache, u.gone = nil, nil, map[string]relayCached{}, map[string]string{}
+	if u.agents.timer != nil {
+		u.agents.timer.Stop()
+	}
+	u.agents = relayAgents{}
 	close(u.stop)
 	if u.conn != nil {
 		u.conn.Close()
@@ -316,7 +321,8 @@ func (u *relayUp) run(a *aioaRelay) {
 func (u *relayUp) dialURL() string {
 	ws := "ws" + strings.TrimPrefix(u.hub, "http")
 	// ro=1: 认 hello 的 listen: false, 没有 listen 的令牌也能连 (HX-AIOA #1730)
-	q := "relay=1&ro=1"
+	// agents=1: 有 dispatch 的令牌收人员池镜像 (HX-AIOA #1803), 旧 Hub 不认就不推
+	q := "relay=1&ro=1&agents=1"
 	u.mu.Lock()
 	if u.sinceSet {
 		c := u.since
@@ -418,6 +424,8 @@ type relayFrame struct {
 	Listen     *bool             `json:"listen"`
 	Event      json.RawMessage   `json:"event"`
 	Model      bool              `json:"model"`
+	Mirror     json.RawMessage   `json:"mirror"` // ctx_relay_agents (HX-AIOA #1803)
+	Gw         []relayAgentsGw   `json:"gw"`
 }
 
 type relayPacketHead struct {
@@ -467,6 +475,9 @@ func (u *relayUp) onFrame(data []byte) bool {
 		u.noListen = f.Listen != nil && !*f.Listen
 		// 断线期间漏掉的 dirty 帧不会补发, 重连时整个缓存作废
 		u.dropLocked(relayGoneHello, func(string, *relayCached) bool { return true })
+		// 镜像等 Hub 这条连接的下一帧; 断线时没交回的补读重新排
+		u.agents.got = false
+		u.armQuotaLocked()
 		u.state = linkUp
 		u.notifyLocked()
 		return true
@@ -511,6 +522,8 @@ func (u *relayUp) onFrame(data []byte) bool {
 			})
 		}
 		u.notifyLocked()
+	case "ctx_relay_agents":
+		u.onAgentsFrameLocked(f)
 	case "ctx_trigger":
 		var h relayPacketHead
 		if json.Unmarshal(f.Packet, &h) != nil || h.Cursor <= u.trigHead {
