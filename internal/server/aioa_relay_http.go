@@ -20,6 +20,7 @@ import (
 //	GET /v1/aioa/ctx/stream?room&topic&from&kind&mention  带过滤的流: hello 说 ctx.stream.match 只有 core 时照协议 ctxStreamMatches 过滤 (#21337)
 //	GET /v1/aioa/ctx/{board,topics,topics/<n>,bridges,messages,search,me}  第一次去 Hub 取 (miss) 存起, 之后命中; 搜索先按令牌每分钟 10 次限速
 //	ctx/me (HX-AIOA #1721) 命中时 head 补成 max(存的, 流游标, 触发游标), 其余字节原样
+//	GET /v1/aioa/ctx/{turn,thread,bundle}/<n> (HX-AIOA #1744) 回应头 X-Ctx-Room 给群才存 (有任务群时 Hub 不给)
 //
 // 令牌没有 listen 时 (hello 的 listen: false, HX-AIOA #1730) listen 回带副本头的 404 relay_not_found, 其余接口照答。
 // 答不了就 409 (游标早于副本起点, max_chars, 切点不只 core 时的过滤参数) / 503 (上游没连上) / 401 (上游说令牌失效), CLI 当次回落 CF。
@@ -96,7 +97,7 @@ func (s *Server) aioaRelayHTTP(w http.ResponseWriter, r *http.Request) {
 		s.relayListen(w, r, tok)
 	case sub == "/ctx/stream":
 		s.relayStream(w, r, tok)
-	case relayCachedReads[sub] || sub == relaySearchPath || relayTopicPath.MatchString(sub):
+	case relayCachedReads[sub] || sub == relaySearchPath || relayTopicPath.MatchString(sub) || relayItemPath.MatchString(sub):
 		s.relayRead(w, r, tok, sub)
 	default:
 		relayFail(w, 404, relayCodeNoPath, "这个接口没有读副本, 请读 Hub")
@@ -473,6 +474,12 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		got.room = resp.Header.Get(relayTopicRoom)
 		got.what = "topic"
 		keep = keep && got.room != "" && got.topic > 0
+	} else if m := relayItemPath.FindStringSubmatch(sub); m != nil {
+		// 单条按回应头里的群作废; 没给群 (有任务群, 或旧 Hub) 不存
+		got.item = m[1]
+		got.seq, _ = strconv.ParseInt(m[2], 10, 64)
+		got.room = resp.Header.Get(relayTopicRoom)
+		keep = keep && got.room != "" && got.seq > 0
 	} else if sub == "/ctx/topics" {
 		got.what = "topic"
 	} else if sub == relaySearchPath {
@@ -486,6 +493,7 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		if !keep {
 			u.goneLocked(key, relayGoneScoped)
 		} else if u.gen == gen && u.state != linkDead {
+			u.capLocked(now)
 			u.cache[key] = got
 			delete(u.gone, key)
 		}

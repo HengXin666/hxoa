@@ -16,7 +16,7 @@ import (
 
 // AIOA 监听与巡检读副本 (HX-AIOA #1409, 契约 HX-AIOA docs/api/ctx-relay.md):
 // 每把在用的 hxc 令牌对已登记的 Hub 开一条 relay 流 WS, 收触发, 群消息与作废帧存在内存,
-// CLI 的 listen / stream / board / topics / topics/<n> / bridges / messages / search / me 从这里答, 不再每次打 CF (搜索与单个议题 HX-AIOA #21337)。
+// CLI 的 listen / stream / board / topics / topics/<n> / bridges / messages / search / me / turn/<n> / thread/<n> / bundle/<n> 从这里答, 不再每次打 CF (搜索与单个议题 HX-AIOA #21337, 后三样 #1744)。
 // 只存 Hub 按这把令牌范围过滤后推来的东西, hxoad 自己不做权限判断。
 
 const (
@@ -24,6 +24,7 @@ const (
 	relayEventCap   = 2000
 	relayCacheAge   = 10 * time.Minute
 	relayGoneCap    = 1000
+	relayCacheCap   = 1000   // 一把令牌最多存几条回应: 满了先清过期的, 还满整份清 (单条回合 / 引用链各占一条)
 	relayPingText   = "ping" // HX-AIOA protocol PING_TEXT
 	relayHeartbeat  = 30 * time.Second
 	relayBackoffMin = time.Second
@@ -74,11 +75,13 @@ type relayCached struct {
 	until  int64        // 有任务群时最早一个任务群到期的毫秒 (HX-AIOA #1557), 到了作废
 	notes  []string     // 命中时要让 CF 记跨群读的群
 	what   string       // 跨群读记成什么: search | topic | messages
+	item   string       // 按 seq 读的单条 (HX-AIOA #1744): turn | thread | bundle, room 取回应头
+	seq    int64        // 单条: 路径里的 seq
 }
 
 // relayGuarded: 结果随读防护 (任务群) 变的缓存, 任务群变了作废 (HX-AIOA #1557)。
 func relayGuarded(p string, c *relayCached) bool {
-	return c.search != nil || c.topic > 0 || p == "/ctx/messages" || p == "/ctx/topics" || c.until > 0
+	return c.search != nil || c.topic > 0 || p == "/ctx/messages" || p == "/ctx/topics" || c.until > 0 || c.item != ""
 }
 
 // aioaRelay 是 Server 上所有令牌的副本; 零值可用。
@@ -395,6 +398,7 @@ type relayFrame struct {
 	Room       string            `json:"room"`
 	MatchCore  bool              `json:"matchCore"`
 	Listen     *bool             `json:"listen"`
+	Event      json.RawMessage   `json:"event"`
 }
 
 type relayPacketHead struct {
@@ -486,7 +490,14 @@ func (u *relayUp) onFrame(data []byte) bool {
 		u.trigHead = h.Cursor
 		u.notifyLocked()
 	case "ctx_op":
-		u.dropLocked(func(p string, _ *relayCached) bool { return p == "/ctx/bridges" })
+		// 操作状态变了: 桥接监控, 与那个群的回合结果 (接入行与送达随它变, HX-AIOA #1744); 读不出群就作废全部回合结果
+		var op struct {
+			Room string `json:"room"`
+		}
+		_ = json.Unmarshal(f.Event, &op)
+		u.dropLocked(func(p string, c *relayCached) bool {
+			return p == "/ctx/bridges" || (c.item == relayTurn && (op.Room == "" || c.room == op.Room))
+		})
 	case "ctx_relay_dirty":
 		in := func(c *relayCached) bool { return f.Room == "" || c.room == f.Room }
 		if x, ok := relayExact(data); ok && u.dropExactLocked(f.What, f.Room, x) {
@@ -500,7 +511,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 		case "room":
 			// 改, 表情, 投票, 钉: 群尾巴, 议题页, 搜索命中的正文都可能变
 			u.dropLocked(func(p string, c *relayCached) bool {
-				return ((p == "/ctx/messages" || c.topic > 0) && in(c)) || c.search != nil
+				return ((p == "/ctx/messages" || c.topic > 0) && in(c)) || c.search != nil || relayItemHit(c, f.Room)
 			})
 		case "tasks":
 			// 任务群变了, 读防护跟着变 (HX-AIOA #1529, #1557): 搜索, 单个议题, 议题列表, 群尾巴作废
@@ -509,10 +520,21 @@ func (u *relayUp) onFrame(data []byte) bool {
 			u.dropLocked(func(string, *relayCached) bool { return true })
 		case "me":
 			// ctx/me 取自的令牌行, 直授工作区, 映射或连接令牌写了 (HX-AIOA #1721)
-			u.dropLocked(func(p string, _ *relayCached) bool { return p == relayMePath })
+			// 单条回应也过令牌的过滤器, 一并作废 (HX-AIOA #1744)
+			u.dropLocked(func(p string, c *relayCached) bool { return p == relayMePath || c.item != "" })
 		case "row":
 			// 令牌看不到的群消息也占搜索读行
-			u.dropLocked(func(_ string, c *relayCached) bool { return c.search != nil && !c.search.row(f.Room) })
+			// 引用链的前后窗口也数这些行 (HX-AIOA #1744)
+			u.dropLocked(func(_ string, c *relayCached) bool {
+				return (c.search != nil && !c.search.row(f.Room)) || (c.item == relayThread && c.room == f.Room)
+			})
+		case "turn":
+			// 群里多了一条回复 (HX-AIOA #1744), seq 是它回复的那条: 那一回合的结果与那条的引用链; seq 读不出作废这个群的
+			var x relayDirtyExact
+			_ = json.Unmarshal(data, &x)
+			u.dropLocked(func(_ string, c *relayCached) bool {
+				return (c.item == relayTurn || c.item == relayThread) && (f.Room == "" || c.room == f.Room) && (x.Seq == 0 || c.seq == x.Seq)
+			})
 		}
 	}
 	return false
@@ -527,6 +549,8 @@ func relayEventDrops(p string, c *relayCached, e relayEvent) bool {
 		return e.TopicID != nil && *e.TopicID == c.topic
 	case p == "/ctx/topics" || p == "/ctx/messages":
 		return c.room == "" || c.room == e.Room
+	case c.item == relayThread:
+		return c.room == e.Room
 	}
 	return false
 }
