@@ -172,7 +172,7 @@ func TestRelayDeriveParse(t *testing.T) {
 	}
 	// Hub 忽略最新一页的 after, before 是条数: 换成给页模型的形状
 	mq, ok := relayModelQuery("/ctx/messages", map[string][]string{"room": {"1"}, "before": {"20"}, "after": {"9"}, "limit": {"5"}, "format": {"text"}})
-	if !ok || mq != "format=json&limit=20&relay_model=1&room=1" {
+	if !ok || mq != "format=json&limit=20&relay_model=2&room=1" {
 		t.Fatalf("before/after 换形状: %v %s", ok, mq)
 	}
 	if _, ok := relayModelQuery("/ctx/messages", map[string][]string{"room": {"1"}, "before": {"0"}}); ok {
@@ -248,11 +248,11 @@ func TestRelayDeriveWithoutHub(t *testing.T) {
 	}
 	// 窗口满了要更多: 回 Hub, 记 new_wide; 别的 task: 记 new_task
 	k.get("/v1/aioa/ctx/messages?room=" + fx.Room + "&limit=10")
-	if why := k.hub.whyOf("/api/v1/ctx/messages?format=json&limit=10&relay_model=1&room=" + fx.Room); why != "miss_new_wide" {
+	if why := k.hub.whyOf("/api/v1/ctx/messages?format=json&limit=10&relay_model=2&room=" + fx.Room); why != "miss_new_wide" {
 		t.Fatalf("窗口不够应记 miss_new_wide: %q %v", why, k.hub.why)
 	}
 	k.get("/v1/aioa/ctx/messages?room=" + fx.Room + "&limit=3&task=9")
-	if why := k.hub.whyOf("/api/v1/ctx/messages?format=json&limit=3&relay_model=1&room=" + fx.Room + "&task=9"); why != "miss_new_task" {
+	if why := k.hub.whyOf("/api/v1/ctx/messages?format=json&limit=3&relay_model=2&room=" + fx.Room + "&task=9"); why != "miss_new_task" {
 		t.Fatalf("别的 task 应记 miss_new_task: %q %v", why, k.hub.why)
 	}
 	// 群里窗口外的旧条原地改 (议题卡等): 不作废; 窗口里的: 作废

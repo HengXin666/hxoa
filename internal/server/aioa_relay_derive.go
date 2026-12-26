@@ -108,6 +108,7 @@ type relayPageReq struct {
 	n        int   // 最新一页要几条 (群尾巴 before ?? limit, 议题 limit)
 	anchor   int64 // 群尾巴 anchor=<seq>
 	b, f     int   // 群尾巴 anchor 前后各几条
+	tn       int   // 议题范围令牌的群尾巴 anchor 读: anchor 及之前最近几条 (Hub topicsBefore 的 before ?? limit)
 	before   int64 // 议题 before=<seq> (更早的一页)
 	maxChars int
 }
@@ -219,6 +220,10 @@ func parseRelayPageReq(sub string, q url.Values) (relayPageReq, bool) {
 		return r, false
 	}
 	r.anchor = a
+	r.tn = int(limit)
+	if before != nil {
+		r.tn = int(*before)
+	}
 	if before == nil && after == nil {
 		half := limit / 2
 		r.b, r.f = int(half), int(limit-half-1)
@@ -249,6 +254,20 @@ func (m *relayModel) slice(r relayPageReq) ([]relayWin, bool) {
 	}
 	// 群尾巴的窗口比 limit 短说明群里只有这些 (groupBefore 读满 limit 才停), 要多少都切得出
 	whole := m.Limit > 0 && len(w) < m.Limit
+	if len(m.Topics) > 0 && !r.newest {
+		// 议题范围令牌 (HX-AIOA #1794 第四片): Hub 读的是这些议题里 seq <= anchor 最近 tn 条 (不要求 anchor 在窗口, 不判可见)
+		if r.tn <= 0 {
+			return nil, false
+		}
+		end := 0
+		for end < len(w) && w[end].Seq <= r.anchor {
+			end++
+		}
+		if end >= r.tn {
+			return w[end-r.tn : end], true
+		}
+		return w[:end], whole
+	}
 	if r.newest {
 		if len(w) >= r.n {
 			return w[len(w)-r.n:], true
@@ -282,6 +301,9 @@ func (m *relayModel) slice(r relayPageReq) ([]relayWin, bool) {
 
 // deriveLocked: 缓存里同一把令牌同一页 (同群或同议题, 同 task) 的页模型能切出这次读就给回应 (不存); why 是切不出时细分的回落原因。
 func (u *relayUp) deriveLocked(sub string, q url.Values, now time.Time) (relayCached, string, bool) {
+	if q.Get("format") == "json" && relayTopicPath.MatchString(sub) {
+		return u.deriveTopicJSONLocked(sub, q, now)
+	}
 	r, ok := parseRelayPageReq(sub, q)
 	if !ok {
 		return relayCached{}, "", false
@@ -344,4 +366,44 @@ func (m *relayModel) touches(seq int64) bool {
 		}
 	}
 	return false
+}
+
+// deriveTopicJSONLocked: 议题详情的 json 读 (HX-AIOA #1794 第四片) 从同一议题, 同 task, 同 limit 同 max_chars 的最新一页答: 那一页取回后没补过页
+// (议题里没来新消息) 时 Hub 的 json 回应就是它取回时去掉 relay 的那份; 补过页或形状不同切不了 (json 里的条数与参与者副本算不了)。
+func (u *relayUp) deriveTopicJSONLocked(sub string, q url.Values, now time.Time) (relayCached, string, bool) {
+	tq := url.Values{}
+	for k, v := range q {
+		if k != "format" {
+			tq[k] = v
+		}
+	}
+	if len(q["format"]) != 1 {
+		return relayCached{}, "", false
+	}
+	r, ok := parseRelayPageReq(sub, tq)
+	if !ok || !r.newest {
+		return relayCached{}, "", false
+	}
+	why := ""
+	for k, c := range u.cache {
+		m := c.model
+		if m == nil || m.topic != r.topic || c.status != http.StatusOK || !relayFresh(c, now) {
+			continue
+		}
+		if p, _, _ := strings.Cut(k, "?"); p != sub {
+			continue
+		}
+		if c.task != r.task {
+			if why == "" {
+				why = relayGoneTask
+			}
+			continue
+		}
+		if c.json == nil || m.Limit != r.n || m.MaxChars != r.maxChars {
+			why = relayGoneWide
+			continue
+		}
+		return relayCached{status: http.StatusOK, at: c.at, room: c.room, topic: c.topic, until: c.until, notes: c.notes, what: c.what, task: c.task, hdr: c.jsonHdr.Clone(), body: c.json, ctype: c.jsonType}, "", true
+	}
+	return relayCached{}, why, false
 }

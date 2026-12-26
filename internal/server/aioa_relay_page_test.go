@@ -124,7 +124,7 @@ func TestRelayPageModelPatchesWithoutHub(t *testing.T) {
 	if w.Header().Get(relayHeader) != "miss" || w.Body.String() != m.Text || w.Header().Get("Content-Type") != relayTextPlain {
 		t.Fatalf("第一次应 miss 且按文本回: %v %q", w.Header(), w.Body.String())
 	}
-	if why := k.hub.whyOf("/api/v1/ctx/messages?format=json&limit=4&relay_model=1&room=" + fx.Room); why == "" {
+	if why := k.hub.whyOf("/api/v1/ctx/messages?format=json&limit=4&relay_model=2&room=" + fx.Room); why == "" {
 		t.Fatalf("应向 Hub 要页模型: %v", k.hub.why)
 	}
 	base := k.hub.getCount()
