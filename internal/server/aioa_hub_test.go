@@ -73,6 +73,7 @@ type fakeHub struct {
 	status      int               // 非 0 时读接口回这个状态码
 	model       bool              // hello 带 model (HX-AIOA #1794)
 	pages       map[string]string // 带 relay_model=2 时按路径回的 json 页模型
+	helloExtra  map[string]any    // hello 多带的键 (HX-AIOA #1837 ops / opCore)
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -155,7 +156,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	rej, cur, hb, mc, nl, md := h.reject, h.helloCursor, h.heartbeatS, h.matchCore, h.noListen, h.model
+	rej, cur, hb, mc, nl, md, ex := h.reject, h.helloCursor, h.heartbeatS, h.matchCore, h.noListen, h.model, h.helloExtra
 	h.mu.Unlock()
 	if rej != 0 {
 		w.WriteHeader(rej)
@@ -178,6 +179,9 @@ func (h *fakeHub) upgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	if md {
 		hello["model"] = true
+	}
+	for k, v := range ex {
+		hello[k] = v
 	}
 	b, _ := json.Marshal(hello)
 	c.Write(wsEncodeFrame(true, wsOpText, b, false))

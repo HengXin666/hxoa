@@ -132,6 +132,7 @@ type relayUp struct {
 	searchN   int
 	heartbeat time.Duration
 	agents    relayAgents // 人员池镜像与补读 (HX-AIOA #1803)
+	waits     relayWaits  // 等待挂在副本上 (HX-AIOA #1837): 在跑回合表, 操作状态环, ask 回复到计数
 	lastUse   time.Time
 	wake      chan struct{}
 	conn      *wsConn
@@ -491,6 +492,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 		u.matchCore = f.MatchCore
 		u.model = f.Model
 		u.noListen = f.Listen != nil && !*f.Listen
+		u.waits.helloLocked(data)
 		// 断线期间漏掉的 dirty 帧不会补发, 重连时整个缓存作废
 		u.dropLocked(relayGoneHello, func(string, *relayCached) bool { return true })
 		// 镜像等 Hub 这条连接的下一帧; 断线时没交回的补读重新排
@@ -542,6 +544,10 @@ func (u *relayUp) onFrame(data []byte) bool {
 		u.notifyLocked()
 	case "ctx_relay_agents":
 		u.onAgentsFrameLocked(f)
+	case "ctx_op_snap", "ctx_ask":
+		if u.waits.frameLocked(f.T, data) {
+			u.notifyLocked()
+		}
 	case "ctx_trigger":
 		var h relayPacketHead
 		if json.Unmarshal(f.Packet, &h) != nil || h.Cursor <= u.trigHead {
@@ -560,6 +566,9 @@ func (u *relayUp) onFrame(data []byte) bool {
 			Room string `json:"room"`
 		}
 		_ = json.Unmarshal(f.Event, &op)
+		if u.waits.frameLocked(f.T, data) {
+			u.notifyLocked()
+		}
 		u.dropLocked(relayGoneOp, func(p string, c *relayCached) bool {
 			return p == "/ctx/bridges" || (c.item == relayTurn && (op.Room == "" || c.room == op.Room))
 		})

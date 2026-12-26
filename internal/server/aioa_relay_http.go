@@ -21,6 +21,7 @@ import (
 //	GET /v1/aioa/ctx/{board,topics,topics/<n>,bridges,messages,search,me}  第一次去 Hub 取 (miss) 存起, 之后命中; 搜索先按令牌每分钟 10 次限速
 //	ctx/me (HX-AIOA #1721) 命中时 head 补成 max(存的, 流游标, 触发游标), 其余字节原样
 //	GET /v1/aioa/ctx/agents/{src,fill} (HX-AIOA #1803) 人员池副本包与补读, 见 aioa_relay_agents.go
+//	GET /v1/aioa/ctx/{ops,dispatch/<id>} (HX-AIOA #1837) 等待挂在副本上, 见 aioa_relay_wait.go
 //	GET /v1/aioa/ctx/{turn,thread,bundle}/<n> (HX-AIOA #1744) 回应头 X-Ctx-Room 给群才存 (有任务群时 Hub 不给)
 //
 // 令牌没有 listen 时 (hello 的 listen: false, HX-AIOA #1730) listen 回带副本头的 404 relay_not_found, 其余接口照答。
@@ -95,6 +96,9 @@ func (s *Server) aioaRelayHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := strings.TrimPrefix(r.URL.Path, "/v1/aioa")
+	if s.relayWaitRoute(w, r, tok, sub) {
+		return
+	}
 	switch {
 	case sub == "/ctx/listen":
 		s.relayListen(w, r, tok)
