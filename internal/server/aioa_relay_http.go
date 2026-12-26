@@ -410,9 +410,10 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 	}
 	c, ok := u.cache[key]
 	why := u.gone[key]
+	var entryAge time.Duration
 	if ok && (now.Sub(c.at) > relayCacheAge || (c.search != nil && !c.search.fresh(now)) || (c.until > 0 && now.UnixMilli() >= c.until)) {
 		delete(u.cache, key)
-		ok, why = false, relayGoneExpired
+		ok, why, entryAge = false, relayGoneExpired, now.Sub(c.at)
 	}
 	if why == "" {
 		why = relayGoneNew
@@ -439,6 +440,7 @@ func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub stri
 		relayWriteBody(w, c)
 		return
 	}
+	s.relayDiagMiss(u, key, sub, r.URL.Query(), why, now, entryAge)
 	u.mu.Lock()
 	since := u.fetchBeginLocked()
 	u.mu.Unlock()
