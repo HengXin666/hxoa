@@ -142,7 +142,9 @@ func relayWait(q url.Values) time.Duration {
 	return time.Duration(n) * time.Second
 }
 
-// relayPark 在持锁状态下反复调用 find, 找到或超时为止; 等的时候放锁, 上游断了或丢了就返回错误。
+// park 在持锁状态下反复调用 find, 找到或到 wait 为止; 等的时候放锁。令牌失效回错; 上游在重连 (连上过) 就接着等,
+// hello 后 find 照旧判 (触发与流事件按 cursor 续上, 等待代号变了照原逻辑回); 到点还没连上才回 errRelayDown,
+// 免得一次 Hub 部署就让命令行把副本 skip 10 分钟全走 CF (HX-AIOA #1867)。没连上过的上游照旧立刻回错。
 func (u *relayUp) park(r *http.Request, wait time.Duration, find func() bool) (bool, error) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
@@ -155,7 +157,9 @@ func (u *relayUp) park(r *http.Request, wait time.Duration, find func() bool) (b
 			return false, u.deadErr()
 		case linkUp:
 		default:
-			return false, errRelayDown
+			if !u.wasUp {
+				return false, errRelayDown
+			}
 		}
 		ch := u.wake
 		u.mu.Unlock()
@@ -164,6 +168,15 @@ func (u *relayUp) park(r *http.Request, wait time.Duration, find func() bool) (b
 			u.mu.Lock()
 		case <-t.C:
 			u.mu.Lock()
+			if find() {
+				return true, nil
+			}
+			if u.state == linkDead {
+				return false, u.deadErr()
+			}
+			if u.state != linkUp {
+				return false, errRelayDown
+			}
 			return false, nil
 		case <-r.Context().Done():
 			u.mu.Lock()
@@ -183,7 +196,8 @@ func (s *Server) relayListen(w http.ResponseWriter, r *http.Request, tok string)
 		relayFail(w, 400, "bad_request", "cursor 要是非负整数")
 		return
 	}
-	u, err := s.relayEnsure(r.Context(), tok, cur)
+	deadline := time.Now().Add(relayWait(q))
+	u, err := s.relayEnsure(r.Context(), tok, cur, deadline)
 	if err != nil {
 		relayErr(w, err)
 		return
@@ -203,7 +217,7 @@ func (s *Server) relayListen(w http.ResponseWriter, r *http.Request, tok string)
 		c = *cur
 	}
 	var hit relayTrig
-	found, err := u.park(r, relayWait(q), func() bool {
+	found, err := u.park(r, time.Until(deadline), func() bool {
 		for _, t := range u.trigs {
 			if t.cursor > c {
 				hit = t
@@ -344,7 +358,8 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, tok string)
 		relayFail(w, 400, "bad_request", "cursor 要是非负整数")
 		return
 	}
-	u, err := s.relayEnsure(r.Context(), tok, cur)
+	deadline := time.Now().Add(relayWait(q))
+	u, err := s.relayEnsure(r.Context(), tok, cur, deadline)
 	if err != nil {
 		relayErr(w, err)
 		return
@@ -366,7 +381,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, tok string)
 	var evs []json.RawMessage
 	more := false
 	next := c
-	_, err = u.park(r, relayWait(q), func() bool {
+	_, err = u.park(r, time.Until(deadline), func() bool {
 		for _, e := range u.events {
 			if e.Cursor <= c {
 				continue
@@ -402,7 +417,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, tok string)
 }
 
 func (s *Server) relayRead(w http.ResponseWriter, r *http.Request, tok, sub string) {
-	u, err := s.relayEnsure(r.Context(), tok, nil)
+	u, err := s.relayEnsure(r.Context(), tok, nil, time.Time{})
 	if err != nil {
 		relayErr(w, err)
 		return

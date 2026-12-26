@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 等待挂在读副本上 (HX-AIOA #1837, 契约 HX-AIOA docs/api/ctx-relay.md "等待挂在副本上"):
@@ -176,14 +177,19 @@ func relayOpsOf(list []relayOp, f relayOpFilter) []json.RawMessage {
 }
 
 // relayWaitReady: 解析令牌的上游, 等到这次连接的快照; 答不了已写好回应, 返回 nil。持锁返回。
-func (s *Server) relayWaitReady(w http.ResponseWriter, r *http.Request, tok string, filtered bool) *relayUp {
-	u, err := s.relayEnsure(r.Context(), tok, nil)
+func (s *Server) relayWaitReady(w http.ResponseWriter, r *http.Request, tok string, filtered bool, deadline time.Time) *relayUp {
+	u, err := s.relayEnsure(r.Context(), tok, nil, deadline)
 	if err != nil {
 		relayErr(w, err)
 		return nil
 	}
 	u.mu.Lock()
-	ok, err := u.park(r, relayConnectWait, func() bool { return u.waits.synced || (u.state == linkUp && !u.waits.ops) })
+	// 连着的话快照紧跟 hello, 照旧最多等 relayConnectWait; 正在重连就等到这次请求的窗口 (HX-AIOA #1867)
+	snapWait := relayConnectWait
+	if u.state != linkUp {
+		snapWait = u.upWaitLocked(deadline)
+	}
+	ok, err := u.park(r, snapWait, func() bool { return u.waits.synced || (u.state == linkUp && !u.waits.ops) })
 	if err == nil && !ok {
 		err = errRelayDown
 	}
@@ -224,7 +230,8 @@ func (s *Server) relayOps(w http.ResponseWriter, r *http.Request, tok string) {
 			return
 		}
 	}
-	u := s.relayWaitReady(w, r, tok, f.any())
+	deadline := time.Now().Add(relayWait(q))
+	u := s.relayWaitReady(w, r, tok, f.any(), deadline)
 	if u == nil {
 		return
 	}
@@ -257,7 +264,7 @@ func (s *Server) relayOps(w http.ResponseWriter, r *http.Request, tok string) {
 	}
 	var hit []relayOp
 	next := from
-	_, err := u.park(r, relayWait(q), func() bool {
+	_, err := u.park(r, time.Until(deadline), func() bool {
 		if wt.gen != gen {
 			return true
 		}
@@ -298,14 +305,15 @@ func (s *Server) relayAsk(w http.ResponseWriter, r *http.Request, tok, sub strin
 		relayFail(w, 400, "bad_request", "要 messageId, n 与 gen 是整数")
 		return
 	}
-	u := s.relayWaitReady(w, r, tok, true)
+	deadline := time.Now().Add(relayWait(q))
+	u := s.relayWaitReady(w, r, tok, true, deadline)
 	if u == nil {
 		return
 	}
 	defer u.mu.Unlock()
 	wt := &u.waits
 	got := func() bool { return wt.asks[id] > n || (hasGen && wt.gen != gen) }
-	ok, err := u.park(r, relayWait(q), got)
+	ok, err := u.park(r, time.Until(deadline), got)
 	if err != nil {
 		relayErr(w, err)
 		return
