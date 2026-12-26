@@ -108,6 +108,7 @@ type relayUp struct {
 	gone      map[string]string // 缓存为什么不在: dirty / scoped, 去 Hub 取数时带给 CF 计量
 	gen       uint64            // 每次作废加一; 取数期间作废过就不存
 	matchCore bool              // hello 说 ctx.stream.match 只有 core: 带过滤的流可以照协议在这里答
+	noListen  bool              // hello 说 listen: false (HX-AIOA #1730): 令牌没有 listen, 这条连接不收触发, listen 回落 Hub
 	searchMin int64             // 搜索限速 (同 CF ctx.allow): 当前分钟与已用次数
 	searchN   int
 	heartbeat time.Duration
@@ -293,7 +294,8 @@ func (u *relayUp) run(a *aioaRelay) {
 
 func (u *relayUp) dialURL() string {
 	ws := "ws" + strings.TrimPrefix(u.hub, "http")
-	q := "relay=1"
+	// ro=1: 认 hello 的 listen: false, 没有 listen 的令牌也能连 (HX-AIOA #1730)
+	q := "relay=1&ro=1"
 	u.mu.Lock()
 	if u.sinceSet {
 		c := u.since
@@ -392,6 +394,7 @@ type relayFrame struct {
 	What       string            `json:"what"`
 	Room       string            `json:"room"`
 	MatchCore  bool              `json:"matchCore"`
+	Listen     *bool             `json:"listen"`
 }
 
 type relayPacketHead struct {
@@ -436,6 +439,7 @@ func (u *relayUp) onFrame(data []byte) bool {
 			u.heartbeat = time.Duration(f.HeartbeatS) * time.Second
 		}
 		u.matchCore = f.MatchCore
+		u.noListen = f.Listen != nil && !*f.Listen
 		// 断线期间漏掉的 dirty 帧不会补发, 重连时整个缓存作废
 		u.dropLocked(func(string, *relayCached) bool { return true })
 		u.state = linkUp
