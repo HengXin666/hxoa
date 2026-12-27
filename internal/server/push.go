@@ -21,8 +21,14 @@ import (
 // happen. Each body is signed with HMAC-SHA256 over the raw body in
 // X-Hxoa-Signature: sha256=<hex>. Sending is best effort on its own
 // goroutines behind a bounded queue: a full queue drops the message and a
-// failed POST is not retried (the next heartbeat carries the state again),
+// failed POST is retried once (the next heartbeat carries the state again),
 // so a request is never slowed down by it.
+//
+// With Batch set (HX-AIOA #1994) the sender folds what is queued within a few
+// seconds into one POST of type "batch": a token event waits up to Batch
+// seconds for what follows, a heartbeat never waits and closes the batch.
+// Order is the queue's. A receiver that refuses a batch (400/404) gets the
+// messages one by one, and batching stays off until the next registration.
 
 const (
 	pushQueue      = 256
@@ -30,6 +36,9 @@ const (
 	pushEveryDef   = 60
 	pushEveryMin   = 10
 	pushEveryMax   = 3600
+	pushBatchMax   = 10 // seconds a token event may wait for company
+	pushBatchLen   = 64 // messages in one batch, as the receiver allows
+	pushTypeBatch  = "batch"
 	PushSigHeader  = "X-Hxoa-Signature"
 	PushTypeHeader = "X-Hxoa-Event"
 )
@@ -42,6 +51,8 @@ type PushConfig struct {
 	Secret    string `json:"secret,omitempty"`
 	Every     int    `json:"every,omitempty"`
 	Keepalive int    `json:"keepalive,omitempty"`
+	// Batch: seconds to fold queued pushes into one POST (0 sends each alone)
+	Batch int `json:"batch,omitempty"`
 	// Overview: the receiver's Ed25519 public key (base64) that signs read-only
 	// overview tokens, the browser origins allowed to read /v1/overview, and
 	// revoked token ids (HX-AIOA #1115). Empty fields keep the saved ones for
@@ -108,21 +119,28 @@ func (s *Store) SetPush(c PushConfig) (PushConfig, error) {
 	if lo := max(pushEveryMin, int(c.every()/time.Second)); c.Keepalive != 0 && (c.Keepalive < lo || c.Keepalive > pushEveryMax) {
 		return s.push, errors.New("保活间隔要不小于心跳间隔且不超过 3600 秒")
 	}
+	if c.Batch < 0 || c.Batch > pushBatchMax {
+		return s.push, errors.New("合批秒数要在 0 到 10 之间")
+	}
 	s.push = c
 	s.dirty = true
 	return s.push, s.saveLocked()
 }
 
 // PushMsg is one pushed body. Type "heartbeat" fills Reach, Workspaces and
-// Activity; type "token" fills Event, Token and Workspace.
+// Activity; type "token" fills Event, Token and Workspace; type "batch" fills
+// Msgs, in queue order.
 type PushMsg struct {
-	Type      string    `json:"type"` // heartbeat | token
+	Type      string    `json:"type"` // heartbeat | token | batch
 	At        time.Time `json:"at"`
 	Server    string    `json:"server"`
 	PublicURL string    `json:"public_url"`
 	// Keepalive: the sender's keepalive seconds, so the receiver judges
 	// offline by the same number (heartbeat only)
 	Keepalive int `json:"keepalive,omitempty"`
+	// Batch: the sender folds pushes this many seconds (heartbeat only), so
+	// the receiver can tell its registration took
+	Batch int `json:"batch,omitempty"`
 
 	Reach      map[string]any `json:"reach,omitempty"`
 	Workspaces []PushWS       `json:"workspaces,omitempty"`
@@ -131,6 +149,8 @@ type PushMsg struct {
 	Event     string       `json:"event,omitempty"` // created | deleted | connected | bye | offline
 	Token     *TokenPublic `json:"token,omitempty"`
 	Workspace *PushWSRef   `json:"workspace,omitempty"`
+
+	Msgs []PushMsg `json:"msgs,omitempty"`
 }
 
 type PushWSRef struct {
@@ -175,17 +195,19 @@ type PushActivity1 struct {
 
 // PushStatus is what the panel shows about pushing.
 type PushStatus struct {
-	URL       string    `json:"url"`
-	Every     int       `json:"every"`
-	Keepalive int       `json:"keepalive,omitempty"`
-	HasSecret bool      `json:"has_secret"`
+	URL       string `json:"url"`
+	Every     int    `json:"every"`
+	Keepalive int    `json:"keepalive,omitempty"`
+	HasSecret bool   `json:"has_secret"`
 	// HasOverviewKey: a key to verify overview tokens is set (#1115)
-	HasOverviewKey bool `json:"has_overview_key"`
-	LastAt    time.Time `json:"last_at,omitempty"`
-	LastOK    bool      `json:"last_ok"`
-	LastErr   string    `json:"last_error,omitempty"`
-	Sent      int64     `json:"sent"`
-	Dropped   int64     `json:"dropped"`
+	HasOverviewKey bool      `json:"has_overview_key"`
+	LastAt         time.Time `json:"last_at,omitempty"`
+	LastOK         bool      `json:"last_ok"`
+	LastErr        string    `json:"last_error,omitempty"`
+	Sent           int64     `json:"sent"`
+	Dropped        int64     `json:"dropped"`
+	// Posts: requests that carried them (a batch is one)
+	Posts int64 `json:"posts"`
 }
 
 type pusher struct {
@@ -201,6 +223,8 @@ type pusher struct {
 	lastErr string
 	sent    int64
 	dropped int64
+	posts   int64
+	noBatch bool      // the receiver refused a batch: one by one until re-registered
 	fp      string    // last queued heartbeat without its volatile fields
 	fpAt    time.Time // when it was queued
 	force   bool      // send the next heartbeat even if unchanged
@@ -341,6 +365,9 @@ func (s *Server) pushTick(now time.Time) {
 	cfg := s.Store.Push()
 	m := s.heartbeat(now, wss, ts)
 	m.Keepalive = cfg.Keepalive
+	if s.pushWindow() > 0 {
+		m.Batch = cfg.Batch
+	}
 	fp := pushFingerprint(m)
 	s.push.mu.Lock()
 	same := cfg.Keepalive > 0 && len(on)+len(off) == 0 && !s.push.force && fp == s.push.fp &&
@@ -372,10 +399,11 @@ func pushFingerprint(m PushMsg) string {
 	return string(b)
 }
 
-// pushForce makes the next heartbeat go out even if unchanged, now.
+// pushForce makes the next heartbeat go out even if unchanged, now. It
+// follows every registration, which also lets batching try again.
 func (s *Server) pushForce() {
 	s.push.mu.Lock()
-	s.push.force = true
+	s.push.force, s.push.noBatch = true, false
 	s.push.mu.Unlock()
 	if s.push.poke != nil {
 		select {
@@ -438,23 +466,126 @@ func (s *Server) heartbeat(now time.Time, wss []Workspace, ts []Token) PushMsg {
 
 func (s *Server) pushSend() {
 	for m := range s.push.q {
+		ms := s.pushGather(m)
 		cfg := s.Store.Push()
 		if cfg.URL == "" {
 			continue
 		}
-		err := s.pushPost(cfg, m)
-		s.push.mu.Lock()
-		s.push.lastAt, s.push.lastOK, s.push.lastErr = time.Now(), err == nil, ""
-		if err != nil {
-			s.push.lastErr = err.Error()
-			if m.Type == "heartbeat" {
-				s.push.fp = "" // resend on the next tick
+		err := s.pushPost(cfg, ms)
+		if refused(err) && len(ms) > 1 {
+			s.push.mu.Lock()
+			s.push.noBatch = true
+			s.push.mu.Unlock()
+			for _, m := range ms {
+				s.pushDone([]PushMsg{m}, s.pushRetry(cfg, []PushMsg{m}, s.pushPost(cfg, []PushMsg{m})))
 			}
-		} else {
-			s.push.sent++
+			continue
 		}
-		s.push.mu.Unlock()
+		s.pushDone(ms, s.pushRetry(cfg, ms, err))
 	}
+}
+
+// pushWindow is how long a token event may wait for company; 0 when
+// batching is off.
+func (s *Server) pushWindow() time.Duration {
+	n := s.Store.Push().Batch
+	s.push.mu.Lock()
+	off := s.push.noBatch
+	s.push.mu.Unlock()
+	if n <= 0 || off {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
+
+// pushGather takes m and, when batching, what follows it in the queue: up to
+// the window after a token event, and only what is already queued once a
+// heartbeat is in (a heartbeat ends its tick and never waits).
+func (s *Server) pushGather(m PushMsg) []PushMsg {
+	out := []PushMsg{m}
+	w := s.pushWindow()
+	if w <= 0 {
+		return out
+	}
+	t := time.NewTimer(w)
+	defer t.Stop()
+	beat := m.Type == "heartbeat"
+	for len(out) < pushBatchLen {
+		if beat {
+			select {
+			case n, ok := <-s.push.q:
+				if !ok {
+					return out
+				}
+				out = append(out, n)
+				continue
+			default:
+				return out
+			}
+		}
+		select {
+		case n, ok := <-s.push.q:
+			if !ok {
+				return out
+			}
+			out = append(out, n)
+			beat = n.Type == "heartbeat"
+		case <-t.C:
+			return out
+		}
+	}
+	return out
+}
+
+// pushRetryAfter: how long before the one retry of a POST that did not get
+// through (a variable so tests need not wait).
+var pushRetryAfter = 2 * time.Second
+
+// pushRetry sends ms once more after a network error or a 5xx; the receiver
+// drops replays (heartbeat at, token event key), so a retry never counts
+// twice. A 4xx, the receiver's deliberate answer (429 holds a heartbeat), is
+// not retried.
+func (s *Server) pushRetry(cfg PushConfig, ms []PushMsg, err error) error {
+	var he *pushHTTPError
+	if err == nil || (errors.As(err, &he) && he.code < 500) {
+		return err
+	}
+	time.Sleep(pushRetryAfter)
+	return s.pushPost(cfg, ms)
+}
+
+// pushDone records how sending ms went; a heartbeat that did not get
+// through goes out again on the next tick even if unchanged.
+func (s *Server) pushDone(ms []PushMsg, err error) {
+	s.push.mu.Lock()
+	defer s.push.mu.Unlock()
+	s.push.lastAt, s.push.lastOK, s.push.lastErr = time.Now(), err == nil, ""
+	if err == nil {
+		s.push.sent += int64(len(ms))
+		s.push.posts++
+		return
+	}
+	s.push.lastErr = err.Error()
+	for _, m := range ms {
+		if m.Type == "heartbeat" {
+			s.push.fp = "" // resend on the next tick
+		}
+	}
+}
+
+// pushHTTPError is a receiver's non-2xx answer.
+type pushHTTPError struct {
+	code   int
+	status string
+}
+
+func (e *pushHTTPError) Error() string { return "推送对方返回 " + e.status }
+
+// refused: the receiver does not take this body (an older one without
+// batches answers 400 or 404).
+func refused(err error) bool {
+	var he *pushHTTPError
+	return errors.As(err, &he) && (he.code == http.StatusBadRequest || he.code == http.StatusNotFound)
 }
 
 // PushSign is the signature header value for body.
@@ -464,7 +595,14 @@ func PushSign(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(h.Sum(nil))
 }
 
-func (s *Server) pushPost(cfg PushConfig, m PushMsg) error {
+// pushPost sends ms as one signed body: the message itself when alone, a
+// batch otherwise.
+func (s *Server) pushPost(cfg PushConfig, ms []PushMsg) error {
+	m := ms[0]
+	if len(ms) > 1 {
+		m = s.pushBase(pushTypeBatch)
+		m.Msgs = ms
+	}
 	body, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -488,7 +626,7 @@ func (s *Server) pushPost(cfg PushConfig, m PushMsg) error {
 	}
 	resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return errors.New("推送对方返回 " + resp.Status)
+		return &pushHTTPError{code: resp.StatusCode, status: resp.Status}
 	}
 	return nil
 }
@@ -502,7 +640,7 @@ func (s *Server) pushStatus() PushStatus {
 		every = pushEveryDef
 	}
 	return PushStatus{URL: cfg.URL, Every: every, Keepalive: cfg.Keepalive, HasSecret: cfg.Secret != "", HasOverviewKey: cfg.OverviewKey != "", LastAt: s.push.lastAt, LastOK: s.push.lastOK,
-		LastErr: s.push.lastErr, Sent: s.push.sent, Dropped: s.push.dropped}
+		LastErr: s.push.lastErr, Sent: s.push.sent, Dropped: s.push.dropped, Posts: s.push.posts}
 }
 
 // pushRoutes: GET / PUT /api/push, shared by the panel and remote admin so
