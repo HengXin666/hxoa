@@ -39,6 +39,8 @@
 | POST `/v1/ws/push` | 容器副本按基线推回改动, 是一次写入 |
 | POST `/v1/ws/run` | 上报容器副本里跑完的一条命令 |
 | POST `/v1/ws/beat` | 容器副本的心跳和未推改动数 |
+| POST `/v1/desk/shot` | 只在 KDE Plasma 机器上: 截图, 见「桌面」 |
+| POST `/v1/desk/act` | 只在 KDE Plasma 机器上: 无障碍元素, 窗口; 显式开启时鼠标键盘, 见「桌面」 |
 
 任何响应都可能带 `X-Hxoa-Notice`: base64 的 JSON 字符串数组, 客户端逐行以 `# ` 打到 stderr。内容只有服务端观察到的事实:
 - 你读过或改过的文件被同工作区的别的连接改了 (direct 模式: 对方写入时; worker 模式: 有提交进了用户当前分支或 `origin/<同名分支>`, 每 10 秒看一次; 自己分支已包含该提交的连接不提示), 带文件、新版行号、提交号。
@@ -57,6 +59,33 @@
 - 经 `-H` 用配对的 home 令牌时: `ro` 取登录令牌和 home 令牌的并集; `paths` 不继承 (home 库是另一棵目录树), 只看 home 令牌自己的; 但登录令牌有 `paths` 时 exec 仍关闭。
 
 `hello` 返回生效的 `ro` 与 `paths`, 连接提示也写明。
+
+### 桌面 (`desk`, 只有 KDE Plasma)
+
+hxoad 在 Linux 上探测用户的 KDE Plasma (Wayland) 会话, 用来截图和经无障碍接口操作元素: 会话运行目录 (`XDG_RUNTIME_DIR`, 缺省 `/run/user/<uid>`) 里有 Wayland 套接字和 DBus `bus`, PATH (加 `/usr/bin`, `/usr/lib/qt6/bin`) 里有 spectacle, qdbus6 (或 qdbus), kscreen-doctor, wl-copy, wl-paste, journalctl, KWin 在会话 DBus 上应答。`/dev/uinput` 可写 (用户在 `input` 组) 只是 `--real-input` 要的, 不算探测条件。hxoad 自己的环境常常没有会话变量 (可能比桌面先起), 所以全部按 uid 推出来。探测结果缓存: 没找到 30 秒后再试, 找到了 5 分钟复查一次。
+
+没找到时 `/v1/desk/*` 的回复与未知路径逐字节相同 (`404 {"ok":false,"error":"hxoad agent API; 用 hxoa 客户端连接","code":"not_found"}`), `hello` 没有 `desk` 字段, 客户端的 `hxoa desk` 报「未知命令 desk」, guide 也不出桌面段落。找到时, 只有能 exec 的连接可以用: 工作区关了 exec, `ro`, 设了 `paths` (登录令牌或在用的令牌), 严格模式都返回 `denied`; `hello` 的 `desk: true` 说明这个连接能用。机器检查在连接检查之前, 所以别的机器上只读令牌也看不出区别。
+
+坐标是 KDE 逻辑像素, 整个桌面一个坐标系 (kscreen 的排布, 多屏多缩放), 布局是 `{screens:[{name, rect:{x,y,w,h}, scale}], box}`, 屏幕逻辑尺寸 = 当前模式尺寸 / 缩放 (转 90° 的对调宽高)。
+
+- `shot` `{screen, region:{x,y,w,h}, window, scale, pointer}` → `{id, jpeg, w, h, crop, scale, layout}`。spectacle `-b -n -f` 拍整个桌面 (图像对布局包围盒是统一倍数, 两块屏 1.5x / 1.7x 时是 2 倍), 按 `screen` (名字或从 1 起的序号) / `window` (活动窗口的外框) / `region` 裁剪, 缩放到 `scale` (每逻辑像素的图像像素; 缺省让最长边不超过 1920, 不超过截图原始分辨率), 面积平均缩小后编 JPEG (`jpeg` 在 JSON 里是 base64, 不受 exec 64K 输出上限影响)。拍的时候虚拟光标先隐藏。hxoad 为每个令牌记最近 32 张图的 `{crop, scale}`: 逻辑坐标 = crop 起点 + 图上像素 / scale。
+- `act` `{op, ...}` → `{at, note, windows, layout, elems, window, more}`。用户可能同时在用电脑, 所以默认的动作不碰用户的鼠标, 键盘和焦点:
+
+| op | 读的字段 | 做什么 |
+|---|---|---|
+| `tree` | `window` (id 或标题片段, 缺省活动窗口) | 经 AT-SPI 读那个窗口的元素 (只列显示中的, 最多 600 个), 每个给 `{id: e<序号>, path, role, name, rect, states, can, text, value, depth}`; `rect` 是桌面逻辑坐标 (KWin 的窗口客户区起点 + 元素的窗口内坐标, Wayland 下程序给的屏幕坐标不可信); `can` 是 press / set / select / value |
+| `find` | `query`, `window` | 同 tree, 只留名字, 角色或文字含 `query` 的 |
+| `elem` | `elem` (最近一次 tree/find 的 `e<序号>`, 或路径 `pid:frame/i/j`), `action`, `text` / `index` / `value` | `press`: Action 接口里的 press/click/activate/jump/toggle/open; `set`: EditableText.setTextContents (整段替换, 中文直接写); `select`: Selection.selectChild; `value`: Value.setCurrentValue; `scroll`: Component.scrollTo。都不动指针, 不抢焦点, 不经剪贴板 |
+| `windows` | | KWin 的普通窗口: `{id, title, app, pid, rect, client, active, minimized}` |
+| `layout` | | 只回 `layout` |
+
+AT-SPI 由内嵌的 `atspi.py` 做 (python3 + python-gobject 的 Atspi, 来自 at-spi2-core), hxoad 每次请求起一次。第一次读树时若会话的无障碍开关 (`org.a11y.Status IsEnabled`) 是关的就打开 (`note` 写明): 之后启动的 Qt / KDE 程序会接入; 已经开着的程序有的会接入, Firefox / Chrome 要带无障碍启动才会接入, 读不到时报错说明。已知缺口: Qt Quick 的 ComboBox 不提供 Selection。
+
+会占用用户输入的动作要请求里带 `real: true` (客户端 `--real-input`), 否则返回 `denied`: `move` `at`; `click` `at, button, count`; `drag` `at, to`; `scroll` `dy, dx, at`; `key` `keys` (组合键, US 键位); `type` `text, paste_key` (wl-copy 放进文字, 按粘贴键, 350ms 后还原原剪贴板); `focus` `window`。`shot` 有值时 `at` / `to` 是那张图上的像素, 换算后不在任何屏幕上就拒绝。指针和键盘是 hxoad 用 `/dev/uinput` 建的两个虚拟设备 (`EV_ABS` 0..32767 的绝对指针映射到整个逻辑包围盒, 没有加速; 键盘), 只在第一次真实输入时建, 闲 10 分钟删掉。窗口列表和切换是临时加载的 KWin 脚本 (qdbus `org.kde.KWin /Scripting loadScript`, 脚本 `print` 带随机标记的 JSON, 从 `journalctl --user` 读回, 再卸载)。
+
+虚拟光标只是示意, 不碰真指针: 第一个带位置或标签的动作时, hxoad 起 Qt 6 的 `qml` (qt6-declarative) 跑内嵌的 `overlay.qml`, 每块屏一个 layer-shell (layer-shell-qt) 的 Overlay 层, 输入穿透, 不要键盘, 不抢焦点。它每 40ms 读一次 `<运行目录>/hxoa-desk/overlay.json` (原子替换): 蓝色圆环滑到元素中心 (或真实输入的坐标), 按下时一圈水波纹, 旁边标签写「AI · 按下」「AI · 填入 8 字」等; 5 秒没动作淡出, 2 分钟没动作或任一会话 `bye` 时退出; 截图时先隐藏。没有 `qml` 或 layer-shell 模块时照常操作, 只是没有光标。
+
+每个 `act` / `shot` 记进操作记录和实时活动 (`desk-act` / `desk-shot`, 目标写动作, 元素或坐标, 真实输入标 `[真实输入]`, 不写输入的文字), 归到当前会话进行中的计划项。
 
 ### gh/attach
 

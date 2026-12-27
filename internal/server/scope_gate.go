@@ -16,7 +16,8 @@ import (
 //     of a directory above the prefixes are let through and their output
 //     keeps only what lies inside them;
 //   - exec is off while paths is set, since a shell is not held to a folder;
-//     so is gh-attach, which acts as the owner on github.com.
+//     so is gh-attach, which acts as the owner on github.com, and so is
+//     hxoa desk, which drives the whole desktop (desk.go).
 //
 // Through -H the request runs as the paired home token. ro and the exec
 // switch come from the login as well as that token, so a read-only login
@@ -33,12 +34,14 @@ var (
 func (s *Server) scopeGate(c *reqCtx, login *Token, op string, paths []string) error {
 	c.ro = login.RO || c.tok.RO
 	c.scope = c.tok.Paths
+	c.limited = len(login.Paths) > 0 || len(c.tok.Paths) > 0
 	if c.ro && roRefused[op] {
 		return errf(proto.CodeDenied, "这个连接是只读的, 不能 "+op)
 	}
 	if op == "exec" && (len(login.Paths) > 0 || len(c.tok.Paths) > 0) {
 		return errf(proto.CodeDenied, "这个连接只开放了部分目录, 不能执行命令")
 	}
+
 	if len(c.scope) == 0 || !scopedOps[op] {
 		return nil
 	}

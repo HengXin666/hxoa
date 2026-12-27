@@ -68,6 +68,8 @@ type Hello struct {
 	Paths []string `json:"paths,omitempty"`
 	// HomeSync is the -H checkout's sync with origin main, for hxoa -H status
 	HomeSync string `json:"home_sync,omitempty"`
+	// Desk: hxoad drives a KDE Plasma desktop for this connection (hxoa desk)
+	Desk bool `json:"desk,omitempty"`
 }
 
 type Entry struct {

@@ -161,6 +161,18 @@ AI 经 `hxoa exec` 跑的命令都是 hxoad 的子进程。一棵 Gradle 截图�
   - `off`: 不拦也不限
 - 限额: `HXOA_EXEC_MEMORY_MAX` (默认内存的 1/4), `HXOA_EXEC_SWAP_MAX` (256M), `HXOA_EXEC_CPUS` (核数一半), `HXOA_EXEC_PIDS` (1024); 启动日志打一行 `exec 限额已开: ...` 或没开的原因
 
+## 桌面操作 (只有 KDE Plasma)
+
+hxoad 所在机器是 KDE Plasma (Wayland) 时, 远端 AI 可以 `hxoa desk shot` 截图, `hxoa desk tree / find` 读窗口的元素, `hxoa desk elem e12 press | set "文字"` 经无障碍接口 (AT-SPI) 操作: 不动你的鼠标, 不抢键盘焦点, 你可以照常用电脑。你能看到一个蓝色虚拟光标飘到 AI 操作的元素上 (按下有水波纹, 旁边写着在做什么), 它只是示意。别的机器上这组命令不存在: 路由的回复和未知路径一样, 连接提示和 guide 里都不出现。
+
+- 要求: spectacle, qdbus6, kscreen-doctor, wl-clipboard, python-gobject + at-spi2-core (Plasma 6 一般都有); 虚拟光标用 qt6-declarative 的 `qml` 和 layer-shell-qt, 没有也能操作
+- 第一次读元素时会打开会话的无障碍开关; 已经开着的 Firefox / Chrome 读不到, 要带无障碍重新启动
+- 真实鼠标键盘 (move, click, drag, scroll, key, type, focus) 只在请求带 `--real-input` 时可用, 会占用你的鼠标和键盘焦点; 跑 hxoad 的用户要在 `input` 组 (`/dev/uinput` 可写)
+- 只给能 exec 的连接: 只读, 限目录, 关了 exec 或严格模式的连接看不到也用不了
+- 截图走专门的端点, 返回 JPEG 和坐标映射
+
+细节见 [docs/PROTOCOL.md](docs/PROTOCOL.md) 的「桌面」。
+
 ## 防止编辑冲突
 
 - 每次读取都返回文件的 `version` (内容哈希); 按行读取还会返回这几行的 `range_version`。
