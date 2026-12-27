@@ -34,7 +34,7 @@ const (
 	relayPrefix     = "/v1/aioa/ctx"
 	relayHeader     = "X-Aioa-Relay"
 	relayBatch      = 200
-	relayWaitDef    = 25
+	relayWaitDef    = 55 // HX-AIOA #2003: 同协议 CTX_DEFAULT_WAIT_S, 不给 wait 挂满上限
 	relayWaitMax    = 55
 	relayCodeStale  = "relay_stale"
 	relayCodeDown   = "relay_down"
@@ -145,9 +145,17 @@ func relayWait(q url.Values) time.Duration {
 // park 在持锁状态下反复调用 find, 找到或到 wait 为止; 等的时候放锁。令牌失效回错; 上游在重连 (连上过) 就接着等,
 // hello 后 find 照旧判 (触发与流事件按 cursor 续上, 等待代号变了照原逻辑回); 到点还没连上才回 errRelayDown,
 // 免得一次 Hub 部署就让命令行把副本 skip 10 分钟全走 CF (HX-AIOA #1867)。没连上过的上游照旧立刻回错。
+// 断着等重连最多 relayDownWait (从这次看到断开算), 不随 wait 拉到 55 秒 (HX-AIOA #2003): 命令行发现副本不通的时延同改前。
 func (u *relayUp) park(r *http.Request, wait time.Duration, find func() bool) (bool, error) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
+	var down *time.Timer
+	var downC <-chan time.Time
+	defer func() {
+		if down != nil {
+			down.Stop()
+		}
+	}()
 	for {
 		if find() {
 			return true, nil
@@ -160,12 +168,28 @@ func (u *relayUp) park(r *http.Request, wait time.Duration, find func() bool) (b
 			if !u.wasUp {
 				return false, errRelayDown
 			}
+			if down == nil {
+				down = time.NewTimer(relayDownWait)
+				downC = down.C
+			}
 		}
 		ch := u.wake
 		u.mu.Unlock()
 		select {
 		case <-ch:
 			u.mu.Lock()
+		case <-downC:
+			u.mu.Lock()
+			if find() {
+				return true, nil
+			}
+			if u.state == linkDead {
+				return false, u.deadErr()
+			}
+			if u.state != linkUp {
+				return false, errRelayDown
+			}
+			downC = nil // 已连回: 之后再断不再给一次窗口, 只剩 wait
 		case <-t.C:
 			u.mu.Lock()
 			if find() {
