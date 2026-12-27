@@ -40,14 +40,18 @@ const (
 	// latest messages, and the receiver's Durable Object gets quiet spells
 	// long enough to sleep. The first change after a quiet spell still goes
 	// at once; lost and the receiver's stop are never held.
-	watchMergeDef   = 10
-	watchMergeMax   = 10
-	watchMaxSpan    = 6 * time.Hour
-	watchMaxFails   = 5
-	watchIDMax      = 200
-	watchSecretMin  = 16
-	watchBodyMax    = 8 << 20
-	watchHookRespMx = 64 << 10
+	watchMergeDef = 10
+	watchMergeMax = 10
+	// watchProgressMerge (HX-AIOA #23111): a change that only moves tool
+	// calls (no new message, status, error or attachment) waits this long
+	// after the last callback; it only refreshes the turn card's live line
+	watchProgressMerge = 60
+	watchMaxSpan       = 6 * time.Hour
+	watchMaxFails      = 5
+	watchIDMax         = 200
+	watchSecretMin     = 16
+	watchBodyMax       = 8 << 20
+	watchHookRespMx    = 64 << 10
 	// watchCarryMax caps the messages a callback carries (HX-AIOA #1427):
 	// a bigger page is left out and the receiver fetches it itself.
 	watchCarryMax = 1 << 20
@@ -79,6 +83,8 @@ type WatchSpec struct {
 type watchEntry struct {
 	Spec       WatchSpec `json:"spec"`
 	LastFP     string    `json:"last_fp,omitempty"`
+	LastMile   string    `json:"last_mile,omitempty"`   // fingerprint without tool calls
+	Progress   bool      `json:"progress,omitempty"`    // what is pending only moved tool calls
 	LastChange int64     `json:"last_change,omitempty"` // unix ms of the last fingerprint change (or first poll)
 	QuietSent  bool      `json:"quiet_sent,omitempty"`
 	Pending    bool      `json:"pending,omitempty"`
@@ -303,7 +309,8 @@ func (w *turnWatch) tick(now time.Time) {
 	wg.Wait()
 }
 
-// mergeDue is when the next callback may go: the last one plus merge_s.
+// mergeDue is when the next callback may go: the last one plus merge_s, or
+// plus watchProgressMerge when what is pending only moved tool calls.
 func (w *turnWatch) mergeDue(e *watchEntry) time.Time {
 	m := watchMergeDef
 	if e.Spec.Merge != nil {
@@ -311,6 +318,9 @@ func (w *turnWatch) mergeDue(e *watchEntry) time.Time {
 	}
 	if e.LastSent == 0 || m <= 0 {
 		return time.Time{}
+	}
+	if e.Progress && m < watchProgressMerge {
+		m = watchProgressMerge
 	}
 	return time.UnixMilli(e.LastSent).Add(time.Duration(m) * w.unit)
 }
@@ -320,7 +330,7 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 	w.mu.Lock()
 	sp := e.Spec
 	w.mu.Unlock()
-	fp, msgs, perr := w.poll(sp)
+	fp, mile, msgs, perr := w.poll(sp)
 
 	w.mu.Lock()
 	if w.m[sp.ID] != e { // deleted or replaced meanwhile
@@ -341,11 +351,12 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 		}
 		switch {
 		case e.LastFP == "": // first look only records
-			e.LastFP, e.LastChange, e.QuietSent, dirty = fp, now.UnixMilli(), false, true
+			e.LastFP, e.LastMile, e.LastChange, e.QuietSent, dirty = fp, mile, now.UnixMilli(), false, true
 		case fp != e.LastFP:
-			e.LastFP, e.LastChange, e.QuietSent, e.Pending, dirty = fp, now.UnixMilli(), false, true, true
+			e.Progress = mile == e.LastMile && (!e.Pending || e.Progress)
+			e.LastFP, e.LastMile, e.LastChange, e.QuietSent, e.Pending, dirty = fp, mile, now.UnixMilli(), false, true, true
 		case *sp.Quiet > 0 && !e.QuietSent && now.Sub(time.UnixMilli(e.LastChange)) >= time.Duration(*sp.Quiet)*w.unit:
-			e.QuietSent, e.Pending, dirty = true, true, true
+			e.QuietSent, e.Pending, e.Progress, dirty = true, true, false, true
 		}
 	}
 	send := e.Pending || lost
@@ -386,7 +397,7 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 	if cerr != nil { // stays pending, the next poll tries again
 		return
 	}
-	e.Pending = false
+	e.Pending, e.Progress = false, false
 	e.LastSent = now.UnixMilli()
 	if stop {
 		delete(w.m, sp.ID)
@@ -394,12 +405,12 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 	w.saveLocked()
 }
 
-// poll GETs the messages and returns their fingerprint and the messages
+// poll GETs the messages and returns their fingerprints and the messages
 // array as polled, which the callback carries (HX-AIOA #1427).
-func (w *turnWatch) poll(sp WatchSpec) (string, json.RawMessage, error) {
+func (w *turnWatch) poll(sp WatchSpec) (string, string, json.RawMessage, error) {
 	req, err := http.NewRequest("GET", sp.URL, nil)
 	if err != nil {
-		return "", nil, errors.New("bad url")
+		return "", "", nil, errors.New("bad url")
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", ServerVersion)
@@ -408,17 +419,21 @@ func (w *turnWatch) poll(sp WatchSpec) (string, json.RawMessage, error) {
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return "", nil, errors.New("poll failed") // the error text carries the URL
+		return "", "", nil, errors.New("poll failed") // the error text carries the URL
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return "", nil, errors.New("poll status " + strconv.Itoa(resp.StatusCode))
+		return "", "", nil, errors.New("poll status " + strconv.Itoa(resp.StatusCode))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, watchBodyMax))
 	if err != nil {
-		return "", nil, errors.New("poll read failed")
+		return "", "", nil, errors.New("poll read failed")
 	}
-	return watchFingerprint(raw)
+	fp, msgs, err := watchFingerprint(raw)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return fp, mileFingerprint(msgs), msgs, nil
 }
 
 // watchFingerprint hashes what marks a turn's progress in each message: id,
