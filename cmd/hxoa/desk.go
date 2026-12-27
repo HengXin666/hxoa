@@ -23,39 +23,6 @@ type deskCmd struct {
 }
 
 var deskCmds = map[string]deskCmd{
-	"tree": {"tree [--window id|标题片段]", []string{"window"}, func(f *flags) (*proto.DeskActReq, error) {
-		return &proto.DeskActReq{Op: "tree", Window: f.str("window")}, nil
-	}},
-	"find": {"find <名字/角色/文字片段> [--window id|标题片段]", []string{"window"}, func(f *flags) (*proto.DeskActReq, error) {
-		if len(f.pos) == 0 {
-			return nil, errors.New("要给要找的名字, 角色或文字")
-		}
-		return &proto.DeskActReq{Op: "find", Query: strings.Join(f.pos, " "), Window: f.str("window")}, nil
-	}},
-	"elem": {"elem <e12|路径> press | set \"文字\" | select <序号> | value <数> | scroll", nil, func(f *flags) (*proto.DeskActReq, error) {
-		if len(f.pos) < 2 {
-			return nil, errors.New("要元素和动作")
-		}
-		r := &proto.DeskActReq{Op: "elem", Elem: f.pos[0], Action: f.pos[1]}
-		arg := strings.Join(f.pos[2:], " ")
-		switch r.Action {
-		case "set":
-			r.Text = arg
-		case "select":
-			n, err := strconv.Atoi(arg)
-			if err != nil {
-				return nil, errors.New("select 要给子项序号")
-			}
-			r.Index = n
-		case "value":
-			v, err := strconv.ParseFloat(arg, 64)
-			if err != nil {
-				return nil, errors.New("value 要给数")
-			}
-			r.Value = v
-		}
-		return r, nil
-	}},
 	"move": {"move X,Y [--in s3]", []string{"in"}, func(f *flags) (*proto.DeskActReq, error) {
 		at, err := onePoint(f)
 		return &proto.DeskActReq{Op: "move", At: at}, err
@@ -212,7 +179,6 @@ func cmdDesk(c *config, args []string) error {
 		return usage("desk " + dc.use + ": " + err.Error())
 	}
 	req.Shot = f.str("in")
-	req.Real = f.has("real-input")
 	var r proto.DeskActReply
 	if err := deskCall(c, "/v1/desk/act", req, &r); err != nil {
 		return err
@@ -222,21 +188,6 @@ func cmdDesk(c *config, args []string) error {
 }
 
 func printDeskAct(req *proto.DeskActReq, r *proto.DeskActReply) {
-	if req.Op == "tree" || req.Op == "find" || req.Op == "elem" {
-		for _, e := range r.Elems {
-			fmt.Println(elemLine(e, req.Op == "tree"))
-		}
-		if r.Window != nil {
-			meta("窗口 %s %s; %d 个元素; hxoa desk elem <id> press|set|select|value|scroll 经无障碍接口操作, 不动用户的鼠标键盘", r.Window.ID, r.Window.Title, len(r.Elems))
-		}
-		if r.More {
-			meta("元素太多只列了前面的; 用 desk find 缩小范围")
-		}
-		if r.Note != "" {
-			meta("%s", r.Note)
-		}
-		return
-	}
 	if req.Op == "windows" {
 		for _, w := range r.Windows {
 			state := ""
@@ -262,34 +213,6 @@ func printDeskAct(req *proto.DeskActReq, r *proto.DeskActReply) {
 		line += "; " + r.Note
 	}
 	fmt.Println(line)
-}
-
-// elemLine is one element: id, role, name, where, what it can do, its text.
-func elemLine(e proto.DeskElem, indent bool) string {
-	b := e.ID + " "
-	if indent {
-		b += strings.Repeat("  ", max(e.Depth-1, 0))
-	}
-	b += e.Role
-	if e.Name != "" {
-		b += " " + strconv.Quote(e.Name)
-	}
-	if e.Rect != nil {
-		b += fmt.Sprintf(" @%.0f,%.0f %.0fx%.0f", e.Rect.X, e.Rect.Y, e.Rect.W, e.Rect.H)
-	}
-	if len(e.Can) > 0 {
-		b += " [" + strings.Join(e.Can, ",") + "]"
-	}
-	if len(e.States) > 0 {
-		b += " (" + strings.Join(e.States, ",") + ")"
-	}
-	if e.Value != nil {
-		b += fmt.Sprintf(" 值=%g", *e.Value)
-	}
-	if e.Text != "" {
-		b += " 文字=" + strconv.Quote(e.Text)
-	}
-	return b + " | " + e.Path
 }
 
 func cmdDeskShot(c *config, args []string) error {

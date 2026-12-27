@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -14,16 +15,17 @@ import (
 //go:embed overlay.qml
 var overlayQML []byte
 
-// overlay runs the virtual cursor: the qml runtime of qt6-declarative with
-// layer-shell-qt, both part of Plasma 6, so it adds no dependency. It starts
-// on the first action, fades by itself after a few idle seconds, and quits
-// after overlayIdle or on Rest.
+// overlay runs the virtual cursor: the qml runtime of qt6-declarative, with
+// layer-shell-qt when it is there (both come with Plasma 6), so it adds no
+// dependency. Without layer-shell it is a plain frameless window that takes
+// no input. It starts on the first action, fades by itself after a few idle
+// seconds, and quits after overlayIdle or on Rest.
 type overlay struct {
 	mu     sync.Mutex
 	cmd    *exec.Cmd
 	state  overlayState
 	timer  *time.Timer
-	failed bool // the runtime or the layer-shell module is missing; desk works without it
+	failed bool // no qml runtime; desk works without the cursor
 	path   string
 }
 
@@ -39,9 +41,10 @@ type overlayState struct {
 
 const overlayIdle = 2 * time.Minute
 
-// qmlRuntime finds the Qt 6 qml tool and checks the layer-shell module is installed.
-func qmlRuntime() string {
-	bin := ""
+var qmlDirs = []string{"/usr/lib/qt6/qml", "/usr/lib64/qt6/qml", "/usr/lib/x86_64-linux-gnu/qt6/qml", "/usr/lib/aarch64-linux-gnu/qt6/qml"}
+
+// qmlRuntime finds the Qt 6 qml tool and whether the layer-shell module is installed.
+func qmlRuntime() (bin string, layer bool) {
 	for _, p := range []string{"/usr/lib/qt6/bin/qml", "/usr/lib64/qt6/bin/qml", "/usr/lib/x86_64-linux-gnu/qt6/bin/qml", "/usr/lib/aarch64-linux-gnu/qt6/bin/qml"} {
 		if _, err := os.Stat(p); err == nil {
 			bin = p
@@ -52,14 +55,29 @@ func qmlRuntime() string {
 		bin = lookIn(os.Getenv("PATH")+":/usr/bin", "qml6")
 	}
 	if bin == "" {
-		return ""
+		return "", false
 	}
-	for _, d := range []string{"/usr/lib/qt6/qml", "/usr/lib64/qt6/qml", "/usr/lib/x86_64-linux-gnu/qt6/qml", "/usr/lib/aarch64-linux-gnu/qt6/qml"} {
+	for _, d := range qmlDirs {
 		if _, err := os.Stat(filepath.Join(d, "org/kde/layershell/qmldir")); err == nil {
-			return bin
+			return bin, true
 		}
 	}
-	return ""
+	return bin, false
+}
+
+// overlaySource is the overlay's QML; without layer-shell its lines are
+// dropped and the window flags alone keep it click-through and unfocused.
+func overlaySource(layer bool) []byte {
+	if layer {
+		return overlayQML
+	}
+	var out []string
+	for _, l := range strings.Split(string(overlayQML), "\n") {
+		if !strings.Contains(l, "LayerShell") && !strings.Contains(l, "org.kde.layershell") {
+			out = append(out, l)
+		}
+	}
+	return []byte(strings.Join(out, "\n"))
 }
 
 func (o *overlay) show(k *kde, v Overlay) {
@@ -114,13 +132,13 @@ func (o *overlay) write() {
 }
 
 func (o *overlay) start(k *kde) {
-	bin := qmlRuntime()
+	bin, layer := qmlRuntime()
 	if bin == "" {
 		o.failed = true
 		return
 	}
 	qml := filepath.Join(k.dir, "overlay.qml")
-	if err := os.WriteFile(qml, overlayQML, 0o600); err != nil {
+	if err := os.WriteFile(qml, overlaySource(layer), 0o600); err != nil {
 		o.failed = true
 		return
 	}

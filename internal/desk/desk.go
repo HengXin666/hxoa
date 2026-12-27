@@ -28,11 +28,6 @@ type Dev interface {
 	Paste(text string, paste Chord) (note string, err error)
 	Windows() ([]proto.DeskWindow, error)
 	Focus(id string) error
-	// Tree reads the accessible elements of a program's window (the frame
-	// titled title, or all its frames); note says what changed on the way.
-	Tree(pid int, title string) (nodes []Node, truncated bool, note string, err error)
-	// ElemDo acts on an element through AT-SPI: no pointer, no focus.
-	ElemDo(path string, a ElemAct) (Node, error)
 	// Show moves the virtual cursor; Rest takes it away.
 	Show(o Overlay)
 	Rest()

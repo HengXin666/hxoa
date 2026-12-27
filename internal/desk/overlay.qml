@@ -1,4 +1,6 @@
-// hxoa desk virtual cursor: one click-through layer-shell overlay per screen.
+// hxoa desk virtual cursor: one click-through overlay per screen (a
+// layer-shell surface; hxoad drops the LayerShell lines when the module is
+// missing). Every LayerShell line must mention LayerShell.
 // hxoad writes the state file (atomic rename); this polls it.
 import QtQuick
 import QtQuick.Window

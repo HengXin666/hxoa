@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	"strings"
 	"testing"
@@ -49,22 +48,8 @@ func (f *fakeDesk) Windows() ([]proto.DeskWindow, error) {
 	return []proto.DeskWindow{{ID: "{a}", Title: "终端 — fish", App: "konsole", PID: 41, Active: true, Rect: proto.DeskRect{X: 1800, Y: 50, W: 1000, H: 700}, Client: proto.DeskRect{X: 1800, Y: 90, W: 1000, H: 660}}, {ID: "{b}", Title: "Firefox", App: "firefox"}}, nil
 }
 func (f *fakeDesk) Focus(id string) error { f.calls = append(f.calls, "focus "+id); return nil }
-func (f *fakeDesk) Tree(pid int, title string) ([]desk.Node, bool, string, error) {
-	f.calls = append(f.calls, fmt.Sprintf("tree %d %s", pid, title))
-	v := 30.0
-	return []desk.Node{
-		{Path: "41:0", Role: "frame", Name: title, Rect: &desk.NodeRect{W: 1000, H: 660}, Depth: 1},
-		{Path: "41:0/3", Role: "text", Name: "名字", Rect: &desk.NodeRect{X: 12, Y: 54, W: 336, H: 24}, Can: []string{"set"}, Depth: 2},
-		{Path: "41:0/4", Role: "push button", Name: "提交测试", Rect: &desk.NodeRect{X: 12, Y: 101, W: 80, H: 24}, Can: []string{"press"}, Depth: 2},
-		{Path: "41:0/6", Role: "slider", Name: "音量", Value: &v, Can: []string{"value"}, Depth: 2},
-	}, false, "", nil
-}
-func (f *fakeDesk) ElemDo(path string, a desk.ElemAct) (desk.Node, error) {
-	f.calls = append(f.calls, "elem "+path+" "+a.Op+" "+a.Text)
-	return desk.Node{Path: path, Role: "text", Text: a.Text, Rect: &desk.NodeRect{X: 12, Y: 54, W: 336, H: 24}}, nil
-}
-func (f *fakeDesk) Show(o desk.Overlay) { f.shown = append(f.shown, o) }
-func (f *fakeDesk) Rest()               { f.calls = append(f.calls, "rest") }
+func (f *fakeDesk) Show(o desk.Overlay)   { f.shown = append(f.shown, o) }
+func (f *fakeDesk) Rest()                 { f.calls = append(f.calls, "rest") }
 
 func fmtPt(p proto.DeskPoint) string {
 	b, _ := json.Marshal([]int{int(p.X + 0.5), int(p.Y + 0.5)})
@@ -103,7 +88,7 @@ func TestDeskAbsentWithoutKDE(t *testing.T) {
 	}
 	_, unknown, _ := agentCall(t, s, tok, "/v1/nothing-here", `{}`)
 	for _, p := range []string{"/v1/desk/shot", "/v1/desk/act"} {
-		code, body, _ := agentCall(t, s, tok, p, `{"real":true,"op":"click","at":{"x":10,"y":300}}`)
+		code, body, _ := agentCall(t, s, tok, p, `{"op":"click","at":{"x":10,"y":300}}`)
 		if code != 404 || body != unknown {
 			t.Fatalf("%s: %d %s, want the unknown-path answer %s", p, code, body, unknown)
 		}
@@ -125,7 +110,7 @@ func TestDeskGateFollowsExec(t *testing.T) {
 		if helloDesk(t, s, tok) {
 			t.Fatalf("%s: hello offers desk", tok.Label)
 		}
-		if code, body, _ := agentCall(t, s, tok, "/v1/desk/act", `{"real":true,"op":"move","at":{"x":10,"y":300}}`); code != 403 || !strings.Contains(body, "denied") {
+		if code, body, _ := agentCall(t, s, tok, "/v1/desk/act", `{"op":"move","at":{"x":10,"y":300}}`); code != 403 || !strings.Contains(body, "denied") {
 			t.Fatalf("%s: %d %s", tok.Label, code, body)
 		}
 	}
@@ -133,7 +118,7 @@ func TestDeskGateFollowsExec(t *testing.T) {
 	if helloDesk(t, s, full) {
 		t.Fatal("exec off hides desk")
 	}
-	if code, _, _ := agentCall(t, s, full, "/v1/desk/act", `{"real":true,"op":"move","at":{"x":10,"y":300}}`); code != 403 {
+	if code, _, _ := agentCall(t, s, full, "/v1/desk/act", `{"op":"move","at":{"x":10,"y":300}}`); code != 403 {
 		t.Fatal("exec off refuses desk", code)
 	}
 }
@@ -157,7 +142,7 @@ func TestDeskClickInShot(t *testing.T) {
 	if json.Unmarshal([]byte(raw), &sh); code != 200 || sh.ID == "" || sh.W != 2259 || len(sh.JPEG) == 0 || len(sh.Layout.Screens) != 2 {
 		t.Fatalf("shot: %d %+v", code, sh.ID)
 	}
-	code, r, raw2 := act(t, s, tok, `{"real":true,"op":"click","count":2,"shot":"`+sh.ID+`","at":{"x":510,"y":360}}`)
+	code, r, raw2 := act(t, s, tok, `{"op":"click","count":2,"shot":"`+sh.ID+`","at":{"x":510,"y":360}}`)
 	if code != 200 || r.At == nil || fmtPt(*r.At) != "[2217,360]" {
 		t.Fatalf("click: %d %s", code, raw2)
 	}
@@ -175,7 +160,7 @@ func TestDeskClickInShot(t *testing.T) {
 		t.Fatal("the click is not in the op log")
 	}
 	other := scopedToken(t, s, ws, "b", nil, false)
-	if code, _, raw := act(t, s, other, `{"real":true,"op":"click","shot":"`+sh.ID+`","at":{"x":10,"y":10}}`); code != 400 || !strings.Contains(raw, "没有截图") {
+	if code, _, raw := act(t, s, other, `{"op":"click","shot":"`+sh.ID+`","at":{"x":10,"y":10}}`); code != 400 || !strings.Contains(raw, "没有截图") {
 		t.Fatalf("another token's shot: %d %s", code, raw)
 	}
 }
@@ -187,18 +172,18 @@ func TestDeskOpTableChecks(t *testing.T) {
 	tok := scopedToken(t, s, ws, "a", nil, false)
 	for _, c := range []struct{ body, want string }{
 		{`{"op":"teleport"}`, "没有桌面动作"},
-		{`{"real":true,"op":"click"}`, "要给坐标"},
-		{`{"real":true,"op":"click","at":{"x":100,"y":100}}`, "不在任何屏幕上"},
-		{`{"real":true,"op":"click","button":"side","at":{"x":10,"y":300}}`, "按钮"},
-		{`{"real":true,"op":"drag","at":{"x":10,"y":300}}`, "要给坐标"},
-		{`{"real":true,"op":"scroll"}`, "格数"},
-		{`{"real":true,"op":"key","keys":"hyper+x"}`, "不认识的键"},
-		{`{"real":true,"op":"type"}`, "没有给要输入的文字"},
-		{`{"real":true,"op":"focus","window":"fire"}`, ""},
-		{`{"real":true,"op":"focus","window":"zzz"}`, "没有标题含"},
-		{`{"real":true,"op":"click","shot":"s99","at":{"x":10,"y":300}}`, "没有截图"},
-		{`{"real":true,"op":"scroll","dy":3,"at":{"x":2000,"y":600}}`, ""},
-		{`{"real":true,"op":"type","text":"你好, hxoa","paste_key":"ctrl+shift+v"}`, ""},
+		{`{"op":"click"}`, "要给坐标"},
+		{`{"op":"click","at":{"x":100,"y":100}}`, "不在任何屏幕上"},
+		{`{"op":"click","button":"side","at":{"x":10,"y":300}}`, "按钮"},
+		{`{"op":"drag","at":{"x":10,"y":300}}`, "要给坐标"},
+		{`{"op":"scroll"}`, "格数"},
+		{`{"op":"key","keys":"hyper+x"}`, "不认识的键"},
+		{`{"op":"type"}`, "没有给要输入的文字"},
+		{`{"op":"focus","window":"fire"}`, ""},
+		{`{"op":"focus","window":"zzz"}`, "没有标题含"},
+		{`{"op":"click","shot":"s99","at":{"x":10,"y":300}}`, "没有截图"},
+		{`{"op":"scroll","dy":3,"at":{"x":2000,"y":600}}`, ""},
+		{`{"op":"type","text":"你好, hxoa","paste_key":"ctrl+shift+v"}`, ""},
 	} {
 		body, want := c.body, c.want
 		code, _, raw := act(t, s, tok, body)
@@ -231,58 +216,44 @@ func TestDeskByeRests(t *testing.T) {
 	dev := &fakeDesk{}
 	s, ws := deskServer(t, dev)
 	tok := scopedToken(t, s, ws, "a", nil, false)
-	act(t, s, tok, `{"real":true,"op":"move","at":{"x":10,"y":300}}`)
+	act(t, s, tok, `{"op":"move","at":{"x":10,"y":300}}`)
 	agentCall(t, s, tok, "/v1/bye", `{}`)
 	if dev.calls[len(dev.calls)-1] != "rest" {
 		t.Fatalf("calls %v", dev.calls)
 	}
 }
 
-// By default nothing takes over the user's pointer or keyboard: real-input
-// ops are refused without real, and element ops go through AT-SPI with the
-// virtual cursor shown at the element.
-func TestDeskElementsNotRealInput(t *testing.T) {
+// Real input is the default: no flag, no switch. The virtual cursor names
+// each action and follows the pointer, a drag from its start to its end.
+func TestDeskRealInputByDefault(t *testing.T) {
 	dev := &fakeDesk{}
 	s, ws := deskServer(t, dev)
 	tok := scopedToken(t, s, ws, "a", nil, false)
-	for _, body := range []string{`{"op":"click","at":{"x":10,"y":300}}`, `{"op":"type","text":"x"}`, `{"op":"key","keys":"ctrl+v"}`, `{"op":"focus","window":"fire"}`} {
-		if code, _, raw := act(t, s, tok, body); code != 403 || !strings.Contains(raw, "--real-input") {
-			t.Fatalf("%s: %d %s", body, code, raw)
-		}
-	}
-	code, r, raw := act(t, s, tok, `{"op":"tree"}`)
-	if code != 200 || len(r.Elems) != 4 || r.Window == nil || r.Window.ID != "{a}" {
-		t.Fatalf("tree: %d %s", code, raw)
-	}
-	if e := r.Elems[2]; e.ID != "e3" || e.Rect == nil || e.Rect.X != 1812 || e.Rect.Y != 191 {
-		t.Fatalf("element rects are on the desktop: %+v", r.Elems[2])
-	}
-	code, r, raw = act(t, s, tok, `{"op":"find","query":"提交"}`)
-	if code != 200 || len(r.Elems) != 1 || r.Elems[0].ID != "e1" || r.Elems[0].Path != "41:0/4" {
-		t.Fatalf("find: %d %s", code, raw)
-	}
-	if code, _, raw := act(t, s, tok, `{"op":"elem","elem":"e1","action":"press"}`); code != 200 {
-		t.Fatalf("press: %d %s", code, raw)
-	}
-	last := dev.shown[len(dev.shown)-1]
-	if last.At == nil || last.At.X != 1852 || last.At.Y != 203 || !last.Click || last.Label != "按下" {
-		t.Fatalf("overlay at the element's centre: %+v", last)
-	}
-	if code, r, raw := act(t, s, tok, `{"op":"elem","elem":"41:0/3","action":"set","text":"你好"}`); code != 200 || r.Elems[0].Text != "你好" || r.Elems[0].Rect != nil {
-		t.Fatalf("set by path: %d %s", code, raw)
-	}
-	for body, want := range map[string]string{
-		`{"op":"elem","elem":"e9","action":"press"}`: "没有元素",
-		`{"op":"elem","elem":"e1","action":"shake"}`: "元素动作只有",
-		`{"op":"find"}`: "要给名字",
+	for _, body := range []string{
+		`{"op":"click","at":{"x":10,"y":300}}`,
+		`{"op":"type","text":"你好 hxoa"}`,
+		`{"op":"key","keys":"ctrl+a"}`,
+		`{"op":"drag","at":{"x":10,"y":300},"to":{"x":200,"y":400}}`,
 	} {
-		if code, _, raw := act(t, s, tok, body); code != 400 || !strings.Contains(raw, want) {
+		if code, _, raw := act(t, s, tok, body); code != 200 {
 			t.Fatalf("%s: %d %s", body, code, raw)
 		}
 	}
-	for _, c := range dev.calls {
-		if strings.HasPrefix(c, "move") || c == "down" || c == "chord" || strings.HasPrefix(c, "paste") {
-			t.Fatalf("real input used: %v", dev.calls)
+	calls := strings.Join(dev.calls, ",")
+	for _, want := range []string{"move [10,300],down,up", "paste 你好 hxoa", "chord", "move [200,400]"} {
+		if !strings.Contains(calls, want) {
+			t.Fatalf("calls %s, want %s", calls, want)
 		}
+	}
+	var labels []string
+	for _, o := range dev.shown {
+		l := o.Label
+		if o.At != nil {
+			l += " " + fmtPt(*o.At)
+		}
+		labels = append(labels, l)
+	}
+	if got := strings.Join(labels, ","); got != "点击 [10,300],输入 7 字,按键 ctrl+a,拖动 [10,300],拖动 [200,400]" {
+		t.Fatalf("overlay %s", got)
 	}
 }

@@ -68,42 +68,9 @@ func Probe() (Dev, error) {
 }
 
 func newKDE() (*kde, error) {
-	rt := os.Getenv("XDG_RUNTIME_DIR")
-	if rt == "" {
-		rt = fmt.Sprintf("/run/user/%d", os.Getuid())
-	}
-	if fi, err := os.Stat(rt); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("没有会话运行目录 %s", rt)
-	}
-	wl := os.Getenv("WAYLAND_DISPLAY")
-	if wl == "" || !isSocket(filepath.Join(rt, wl)) {
-		wl = ""
-		socks, _ := filepath.Glob(filepath.Join(rt, "wayland-*"))
-		for _, s := range socks {
-			if !strings.HasSuffix(s, ".lock") && isSocket(s) {
-				wl = filepath.Base(s)
-				break
-			}
-		}
-	}
-	if wl == "" {
-		return nil, errors.New("没有 Wayland 会话")
-	}
-	bus := os.Getenv("DBUS_SESSION_BUS_ADDRESS")
-	if bus == "" {
-		if !isSocket(filepath.Join(rt, "bus")) {
-			return nil, errors.New("没有会话 DBus")
-		}
-		bus = "unix:path=" + filepath.Join(rt, "bus")
-	}
-	env := []string{"XDG_RUNTIME_DIR=" + rt, "WAYLAND_DISPLAY=" + wl, "DBUS_SESSION_BUS_ADDRESS=" + bus, "QT_QPA_PLATFORM=wayland", "XDG_SESSION_TYPE=wayland"}
-	for _, kv := range os.Environ() {
-		k, _, _ := strings.Cut(kv, "=")
-		switch k {
-		case "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "QT_QPA_PLATFORM", "XDG_SESSION_TYPE", "DISPLAY":
-			continue
-		}
-		env = append(env, kv)
+	env, rt, err := sessionEnv(os.Environ(), os.Getuid())
+	if err != nil {
+		return nil, err
 	}
 	k := &kde{dir: filepath.Join(rt, "hxoa-desk"), env: env, tool: map[string]string{}}
 	path := os.Getenv("PATH") + ":/usr/bin:/usr/local/bin:/usr/lib/qt6/bin"
@@ -124,9 +91,69 @@ func newKDE() (*kde, error) {
 	return k, nil
 }
 
-// Check confirms the session is still there: KWin answers on the bus and the
-// layout reads. uinput is only needed for real input and is checked then.
+// sessionEnv is the environment every desktop tool hxoad starts gets: the
+// session's XDG_RUNTIME_DIR, WAYLAND_DISPLAY and DBUS_SESSION_BUS_ADDRESS,
+// taken from hxoad's own environment when they point at something live and
+// derived from the uid otherwise. Qt tools started without them crash, and
+// anything that wakes a portal over DBus makes xdg-desktop-portal-kde
+// core-dump, so no tool runs without all three.
+func sessionEnv(environ []string, uid int) (env []string, rt string, err error) {
+	get := func(key string) string {
+		for _, kv := range environ {
+			if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+				return v
+			}
+		}
+		return ""
+	}
+	rt = get("XDG_RUNTIME_DIR")
+	if fi, err := os.Stat(rt); rt == "" || err != nil || !fi.IsDir() {
+		rt = fmt.Sprintf("/run/user/%d", uid)
+	}
+	if fi, err := os.Stat(rt); err != nil || !fi.IsDir() {
+		return nil, "", fmt.Errorf("没有会话运行目录 %s", rt)
+	}
+	wl := get("WAYLAND_DISPLAY")
+	if wl == "" || !isSocket(filepath.Join(rt, wl)) {
+		wl = ""
+		socks, _ := filepath.Glob(filepath.Join(rt, "wayland-*"))
+		for _, s := range socks {
+			if !strings.HasSuffix(s, ".lock") && isSocket(s) {
+				wl = filepath.Base(s)
+				break
+			}
+		}
+	}
+	if wl == "" {
+		return nil, "", errors.New("没有 Wayland 会话")
+	}
+	bus := get("DBUS_SESSION_BUS_ADDRESS")
+	if p, ok := strings.CutPrefix(bus, "unix:path="); bus == "" || ok && !isSocket(strings.SplitN(p, ",", 2)[0]) {
+		if !isSocket(filepath.Join(rt, "bus")) {
+			return nil, "", errors.New("没有会话 DBus")
+		}
+		bus = "unix:path=" + filepath.Join(rt, "bus")
+	}
+	env = []string{"XDG_RUNTIME_DIR=" + rt, "WAYLAND_DISPLAY=" + wl, "DBUS_SESSION_BUS_ADDRESS=" + bus, "QT_QPA_PLATFORM=wayland", "XDG_SESSION_TYPE=wayland"}
+	for _, kv := range environ {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "QT_QPA_PLATFORM", "XDG_SESSION_TYPE", "DISPLAY":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env, rt, nil
+}
+
+// Check confirms the session is still there: KWin answers on the bus, the
+// layout reads, and /dev/uinput takes a new device.
 func (k *kde) Check() error {
+	f, err := os.OpenFile("/dev/uinput", os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("打不开 /dev/uinput (跑 hxoad 的用户要在 input 组): %v", err)
+	}
+	f.Close()
 	if _, err := k.run(3*time.Second, nil, k.tool["qdbus"], "org.kde.KWin", "/KWin"); err != nil {
 		return fmt.Errorf("会话 DBus 上没有 KWin: %v", err)
 	}

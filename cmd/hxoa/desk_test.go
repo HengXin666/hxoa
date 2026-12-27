@@ -27,11 +27,6 @@ func TestDeskCommandTable(t *testing.T) {
 		{[]string{"type", "你好", "世界", "--paste-key", "ctrl+shift+v"}, proto.DeskActReq{Op: "type", Text: "你好 世界", PasteKey: "ctrl+shift+v"}},
 		{[]string{"focus", "Firefox"}, proto.DeskActReq{Op: "focus", Window: "Firefox"}},
 		{[]string{"windows"}, proto.DeskActReq{Op: "windows"}},
-		{[]string{"tree", "--window", "Firefox"}, proto.DeskActReq{Op: "tree", Window: "Firefox"}},
-		{[]string{"find", "提交"}, proto.DeskActReq{Op: "find", Query: "提交"}},
-		{[]string{"elem", "e3", "set", "你好", "世界"}, proto.DeskActReq{Op: "elem", Elem: "e3", Action: "set", Text: "你好 世界"}},
-		{[]string{"elem", "41:0/2", "select", "1"}, proto.DeskActReq{Op: "elem", Elem: "41:0/2", Action: "select", Index: 1}},
-		{[]string{"elem", "e5", "value", "42.5"}, proto.DeskActReq{Op: "elem", Elem: "e5", Action: "value", Value: 42.5}},
 	} {
 		dc := deskCmds[c.args[0]]
 		f := parse(c.args[1:], dc.vals...)
@@ -46,7 +41,7 @@ func TestDeskCommandTable(t *testing.T) {
 			t.Fatalf("%v:\n got %s\nwant %s", c.args, a, b)
 		}
 	}
-	for _, bad := range [][]string{{"move"}, {"move", "10"}, {"click", "a,b"}, {"drag", "1,2"}, {"scroll", "x"}, {"key"}, {"type"}, {"focus"}, {"elem", "e1"}, {"elem", "e1", "select", "x"}, {"find"}} {
+	for _, bad := range [][]string{{"move"}, {"move", "10"}, {"click", "a,b"}, {"drag", "1,2"}, {"scroll", "x"}, {"key"}, {"type"}, {"focus"}} {
 		dc := deskCmds[bad[0]]
 		if _, err := dc.build(parse(bad[1:], dc.vals...)); err == nil {
 			t.Fatalf("%v should be refused", bad)

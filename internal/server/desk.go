@@ -12,11 +12,9 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// hxoa desk drives the user's KDE Plasma desktop (internal/desk), by default
-// without touching the user's pointer, keyboard or focus: elements are found
-// and acted on through AT-SPI, and the virtual cursor only shows where. The
-// ops that do take over real input need Real in the request. On any
-// other machine the desk routes answer exactly as an unknown path does and
+// hxoa desk drives the user's KDE Plasma desktop (internal/desk) with a real
+// pointer and keyboard of hxoad's own, and the virtual cursor shows the user
+// each action as it happens. On any other machine the desk routes answer exactly as an unknown path does and
 // Hello carries no desk, so nothing about it shows. Where there is a desktop,
 // a connection that may not run commands (exec off, read only, limited
 // paths, strict) is refused, checked here rather than in scopeGate so that
@@ -32,8 +30,7 @@ type deskState struct {
 
 	act   sync.Mutex // one action on the one desktop at a time
 	n     int
-	shots []deskShot            // newest last, at most deskShotsKept
-	elems map[string]*deskElems // by token: the last tree's ids
+	shots []deskShot // newest last, at most deskShotsKept
 }
 
 type deskShot struct {
@@ -206,19 +203,6 @@ func (d *deskState) remember(tok string, sh desk.Shot) string {
 	return id
 }
 
-// elemsOf is the element ids a token's last tree gave out.
-func (d *deskState) elemsOf(tok string) *deskElems {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.elems == nil {
-		d.elems = map[string]*deskElems{}
-	}
-	if d.elems[tok] == nil {
-		d.elems[tok] = &deskElems{}
-	}
-	return d.elems[tok]
-}
-
 func (d *deskState) shot(tok, id string) (desk.Shot, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -231,59 +215,23 @@ func (d *deskState) shot(tok, id string) (desk.Shot, bool) {
 }
 
 // deskOp is one action: what the virtual cursor and the activity feed call
-// it, which points it takes, whether it takes over the user's input, and how
-// it runs. check sees the request before anything moves.
+// it, which points it takes, and how it runs. check sees the request before
+// anything moves.
 type deskOp struct {
 	label  func(r *proto.DeskActReq) string
-	points int  // 0, 1 (At) or 2 (At and To); scroll's At is optional
-	real   bool // uses the user's real pointer, keyboard or focus: only with Real
+	points int // 0, 1 (At) or 2 (At and To); scroll's At is optional
 	check  func(r *proto.DeskActReq) error
 	run    func(x deskDo) error
 }
 
-// deskDo is one action on its way: the desktop, the request, the reply, and
-// the elements the token's last tree named.
+// deskDo is one action on its way: the desktop, the request and the reply.
 type deskDo struct {
-	dev   desk.Dev
-	r     *proto.DeskActReq
-	out   *proto.DeskActReply
-	elems *deskElems
+	dev desk.Dev
+	r   *proto.DeskActReq
+	out *proto.DeskActReply
 }
 
 var deskOps = map[string]deskOp{
-	"tree": {
-		label: func(*proto.DeskActReq) string { return "" },
-		run:   func(x deskDo) error { return deskTree(x, "") },
-	},
-	"find": {
-		label: func(*proto.DeskActReq) string { return "" },
-		check: func(r *proto.DeskActReq) error {
-			if strings.TrimSpace(r.Query) == "" {
-				return fmt.Errorf("要给名字, 角色或文字里的一段")
-			}
-			return nil
-		},
-		run: func(x deskDo) error { return deskTree(x, x.r.Query) },
-	},
-	"elem": {
-		label: func(r *proto.DeskActReq) string {
-			l := desk.ElemOps[r.Action]
-			if r.Action == "set" {
-				l += fmt.Sprintf(" %d 字", utf8.RuneCountInString(r.Text))
-			}
-			return l
-		},
-		check: func(r *proto.DeskActReq) error {
-			if r.Elem == "" {
-				return fmt.Errorf("要给元素 id (desk tree 里的 e12) 或路径")
-			}
-			if _, ok := desk.ElemOps[r.Action]; !ok {
-				return fmt.Errorf("元素动作只有 press, set, select, value, scroll")
-			}
-			return nil
-		},
-		run: deskElem,
-	},
 	"windows": {
 		label: func(*proto.DeskActReq) string { return "" },
 		run: func(x deskDo) error {
@@ -305,8 +253,8 @@ var deskOps = map[string]deskOp{
 	},
 	"move": {
 		label:  func(*proto.DeskActReq) string { return "移动" },
-		points: 1, real: true,
-		run: func(x deskDo) error { return x.dev.Move(*x.r.At) },
+		points: 1,
+		run:    func(x deskDo) error { return x.dev.Move(*x.r.At) },
 	},
 	"click": {
 		label: func(r *proto.DeskActReq) string {
@@ -318,7 +266,7 @@ var deskOps = map[string]deskOp{
 			}
 			return map[string]string{"": "点击", "left": "点击", "right": "右键", "middle": "中键"}[r.Button]
 		},
-		points: 1, real: true,
+		points: 1,
 		check: func(r *proto.DeskActReq) error {
 			if _, ok := desk.Buttons[r.Button]; !ok {
 				return fmt.Errorf("按钮只有 left, right, middle")
@@ -349,7 +297,7 @@ var deskOps = map[string]deskOp{
 	},
 	"drag": {
 		label:  func(*proto.DeskActReq) string { return "拖动" },
-		points: 2, real: true,
+		points: 2,
 		run: func(x deskDo) error {
 			dev, r := x.dev, x.r
 			if err := dev.Move(*r.At); err != nil {
@@ -375,7 +323,6 @@ var deskOps = map[string]deskOp{
 	},
 	"scroll": {
 		label: func(*proto.DeskActReq) string { return "滚动" },
-		real:  true,
 		check: func(r *proto.DeskActReq) error {
 			if r.DX == 0 && r.DY == 0 {
 				return fmt.Errorf("滚动要给格数, 正数向下 / 向右")
@@ -403,7 +350,6 @@ var deskOps = map[string]deskOp{
 	},
 	"key": {
 		label: func(r *proto.DeskActReq) string { return "按键 " + strings.ToLower(r.Keys) },
-		real:  true,
 		check: func(r *proto.DeskActReq) error { _, err := desk.ParseChord(r.Keys); return err },
 		run: func(x deskDo) error {
 			c, _ := desk.ParseChord(x.r.Keys)
@@ -412,7 +358,6 @@ var deskOps = map[string]deskOp{
 	},
 	"type": {
 		label: func(r *proto.DeskActReq) string { return fmt.Sprintf("输入 %d 字", utf8.RuneCountInString(r.Text)) },
-		real:  true,
 		check: func(r *proto.DeskActReq) error {
 			if r.Text == "" {
 				return fmt.Errorf("没有给要输入的文字")
@@ -432,7 +377,6 @@ var deskOps = map[string]deskOp{
 	},
 	"focus": {
 		label: func(*proto.DeskActReq) string { return "切换窗口" },
-		real:  true,
 		check: func(r *proto.DeskActReq) error {
 			if strings.TrimSpace(r.Window) == "" {
 				return fmt.Errorf("要给窗口 id 或标题里的一段")
@@ -452,102 +396,6 @@ var deskOps = map[string]deskOp{
 			return x.dev.Focus(w.ID)
 		},
 	},
-}
-
-// deskElems are the elements of a token's last tree, by id.
-type deskElems struct {
-	byID map[string]deskElemRef
-}
-
-// deskElemRef is where an element is: its path, and the client origin of its
-// window to turn the helper's window-relative rects into desktop ones.
-type deskElemRef struct {
-	path   string
-	origin proto.DeskPoint
-	rect   *proto.DeskRect
-}
-
-// deskTree reads the window's elements; query keeps those whose name, role
-// or text contains it, and the ids name only what was returned.
-func deskTree(x deskDo, query string) error {
-	ws, err := x.dev.Windows()
-	if err != nil {
-		return err
-	}
-	var w proto.DeskWindow
-	if x.r.Window == "" {
-		found := false
-		for _, c := range ws {
-			if c.Active {
-				w, found = c, true
-			}
-		}
-		if !found {
-			return fmt.Errorf("现在没有活动窗口, 用 --window 指定")
-		}
-	} else if w, err = pickWindow(ws, x.r.Window); err != nil {
-		return err
-	}
-	if w.PID == 0 {
-		return fmt.Errorf("KWin 没给出窗口 %s 的进程", w.ID)
-	}
-	nodes, more, note, err := x.dev.Tree(w.PID, w.Title)
-	if err != nil {
-		return err
-	}
-	origin := proto.DeskPoint{X: w.Client.X, Y: w.Client.Y}
-	q := strings.ToLower(query)
-	x.elems.byID = map[string]deskElemRef{}
-	x.out.Elems = []proto.DeskElem{}
-	for _, n := range nodes {
-		if q != "" && !strings.Contains(strings.ToLower(n.Name+"\n"+n.Role+"\n"+n.Text), q) {
-			continue
-		}
-		e := deskElemOf(n, origin)
-		e.ID = fmt.Sprintf("e%d", len(x.out.Elems)+1)
-		x.elems.byID[e.ID] = deskElemRef{path: n.Path, origin: origin, rect: e.Rect}
-		x.out.Elems = append(x.out.Elems, e)
-	}
-	x.out.Window, x.out.More, x.out.Note = &w, more, note
-	return nil
-}
-
-func deskElemOf(n desk.Node, origin proto.DeskPoint) proto.DeskElem {
-	e := proto.DeskElem{Path: n.Path, Role: n.Role, Name: n.Name, States: n.States, Can: n.Can, Text: n.Text, Value: n.Value, Depth: n.Depth}
-	if n.Rect != nil && n.Rect.W > 0 && n.Rect.H > 0 {
-		e.Rect = &proto.DeskRect{X: origin.X + n.Rect.X, Y: origin.Y + n.Rect.Y, W: n.Rect.W, H: n.Rect.H}
-	}
-	return e
-}
-
-// deskElemPath is an element reference resolved: an id from the last tree,
-// or a path given as is (then its desktop rect is unknown).
-func deskElemPath(elems *deskElems, ref string) (deskElemRef, error) {
-	if e, ok := elems.byID[ref]; ok {
-		return e, nil
-	}
-	if strings.Contains(ref, ":") {
-		return deskElemRef{path: ref}, nil
-	}
-	return deskElemRef{}, fmt.Errorf("没有元素 %s (只认最近一次 desk tree / find 给的 id), 或写路径 pid:frame/i/j", ref)
-}
-
-func deskElem(x deskDo) error {
-	ref, err := deskElemPath(x.elems, x.r.Elem)
-	if err != nil {
-		return err
-	}
-	n, err := x.dev.ElemDo(ref.path, desk.ElemAct{Op: x.r.Action, Text: x.r.Text, Index: x.r.Index, Value: x.r.Value})
-	if err != nil {
-		return err
-	}
-	e := deskElemOf(n, ref.origin)
-	if ref.rect == nil {
-		e.Rect = nil
-	}
-	e.ID = x.r.Elem
-	x.out.Elems = []proto.DeskElem{e}
-	return nil
 }
 
 func pasteKey(r *proto.DeskActReq) string {
@@ -602,9 +450,6 @@ func (s *Server) deskAct(w http.ResponseWriter, r *http.Request, c *reqCtx) (str
 	if !ok {
 		return req.Op, errf(proto.CodeBadRequest, "没有桌面动作 "+req.Op)
 	}
-	if op.real && !req.Real {
-		return req.Op, errf(proto.CodeDenied, req.Op+" 会占用用户的鼠标和键盘焦点 (用户可能正在用电脑); 先用 desk tree / find / elem 经无障碍接口操作, 用户同意后才加 --real-input")
-	}
 	if err := s.deskPoints(dev, c, &req, op.points); err != nil {
 		return req.Op, err
 	}
@@ -616,21 +461,17 @@ func (s *Server) deskAct(w http.ResponseWriter, r *http.Request, c *reqCtx) (str
 	d := &s.desk
 	d.act.Lock()
 	defer d.act.Unlock()
-	elems := d.elemsOf(c.tok.ID)
 	label := op.label(&req)
 	if label != "" {
-		at := req.At
-		if req.To != nil {
-			at = req.To
-		}
-		if ref, err := deskElemPath(elems, req.Elem); req.Op == "elem" && err == nil && ref.rect != nil {
-			at = &proto.DeskPoint{X: ref.rect.X + ref.rect.W/2, Y: ref.rect.Y + ref.rect.H/2}
-		}
-		dev.Show(desk.Overlay{At: at, Label: label, Click: req.Op == "click" || req.Action == "press"})
+		// the cursor goes where the pointer goes: a drag shows its start, then its end
+		dev.Show(desk.Overlay{At: req.At, Label: label, Click: req.Op == "click"})
 	}
 	out := proto.DeskActReply{OK: true}
-	if err := op.run(deskDo{dev: dev, r: &req, out: &out, elems: elems}); err != nil {
+	if err := op.run(deskDo{dev: dev, r: &req, out: &out}); err != nil {
 		return deskTarget(&req, label), errf(proto.CodeBadRequest, err.Error())
+	}
+	if label != "" && req.To != nil {
+		dev.Show(desk.Overlay{At: req.To, Label: label})
 	}
 	if req.To != nil {
 		out.At = req.To
@@ -707,12 +548,6 @@ func deskTarget(r *proto.DeskActReq, label string) string {
 	}
 	if r.Shot != "" {
 		t += " (按 " + r.Shot + ")"
-	}
-	if r.Elem != "" {
-		t += " " + r.Elem
-	}
-	if r.Real {
-		t += " [真实输入]"
 	}
 	return t
 }

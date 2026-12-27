@@ -17,16 +17,16 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// formQML is a throwaway window of the test's own: a layer-shell surface that
-// takes no keyboard focus, with one control of each kind AT-SPI acts on.
+// formQML is a throwaway window of the test's own: a layer-shell surface at a
+// known place that takes keyboard focus only when clicked, with a text field
+// and a button that log what they get.
 const formQML = `import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
-import QtQuick.Layouts
 import org.kde.layershell 1.0 as LayerShell
 Window {
-    title: "hxoa-a11y-test"
-    width: 360; height: 220; visible: true; color: "#ff00ff"
+    title: "hxoa-desk-test"
+    width: 360; height: 160; visible: true; color: "#ff00ff"
     Rectangle { anchors.fill: parent; anchors.margins: 4; color: "#2b2b2b" }
     screen: { var l = Qt.application.screens; for (var i = 0; i < l.length; i++) if (l[i].name === %q) return l[i]; return l[0]; }
     LayerShell.Window.layer: LayerShell.Window.LayerTop
@@ -34,25 +34,22 @@ Window {
     LayerShell.Window.margins.left: %d
     LayerShell.Window.margins.top: %d
     LayerShell.Window.exclusionZone: -1
-    LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityNone
+    LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityOnDemand
     LayerShell.Window.activateOnShow: false
-    LayerShell.Window.scope: "hxoa-a11y-test"
-    ColumnLayout {
-        anchors.fill: parent; anchors.margins: 12
-        Label { text: "hxoa desk AT-SPI 测试窗口"; color: "white" }
-        TextField { Accessible.name: "名字"; Layout.fillWidth: true; onTextChanged: console.warn("TEXT", text) }
-        Button { text: "提交测试"; Accessible.name: "提交测试"; onClicked: console.warn("CLICKED") }
-        ComboBox { model: ["苹果", "香蕉", "橙子"]; Accessible.name: "水果"; onCurrentIndexChanged: console.warn("COMBO", currentText) }
-        Slider { from: 0; to: 100; Accessible.name: "音量"; onValueChanged: console.warn("SLIDER", Math.round(value)) }
-    }
-    Timer { interval: 30000; running: true; onTriggered: Qt.quit() }
+    LayerShell.Window.scope: "hxoa-desk-test"
+    onActiveChanged: console.warn("ACTIVE", active)
+    Label { x: 12; y: 10; text: "hxoa desk 测试窗口"; color: "white" }
+    TextField { x: 12; y: 40; width: 336; height: 40; focus: true; onTextChanged: console.warn("TEXT", text) }
+    Button { x: 12; y: 100; width: 336; height: 44; text: "测试按钮"; onClicked: console.warn("CLICKED") }
+    Timer { interval: 20000; running: true; onTriggered: Qt.quit() }
 }
 `
 
-// TestRealKDE runs on the user's live desktop, only with HXOA_DESK_REAL=1.
-// It never moves the user's pointer or sends keys: a read-only screenshot, a
-// read of the active window's elements, and AT-SPI actions on a window of
-// its own that takes no focus, with the virtual cursor shown over it.
+// TestRealKDE runs on the user's live desktop, only with HXOA_DESK_REAL=1,
+// and takes a few seconds: absolute moves on every screen checked against
+// KWin's cursorPos with the virtual cursor following, then a click and a
+// paste into a window of its own, which it closes. The pointer and the
+// clipboard are put back.
 func TestRealKDE(t *testing.T) {
 	if os.Getenv("HXOA_DESK_REAL") != "1" {
 		t.Skip("HXOA_DESK_REAL=1 runs this on a live KDE desktop")
@@ -66,40 +63,45 @@ func TestRealKDE(t *testing.T) {
 		t.Fatal("probe: ", err)
 	}
 	k := dev.(*kde)
+	defer k.dropDevices()
 	defer k.Rest()
+	for _, kv := range k.env[:3] {
+		t.Logf("env %s", kv)
+	}
 	l, _ := k.Layout()
 	t.Logf("layout %s, box %.0fx%.0f", ScreenNames(l), l.Box.W, l.Box.H)
-
-	start := time.Now()
-	img, err := k.Capture(false)
+	clipBefore, err := k.clipSave()
 	if err != nil {
 		t.Fatal(err)
 	}
-	jpg, w, h, err := Render(img, l.Box, l.Box, PickScale(l.Box, 0, float64(img.Bounds().Dx())/l.Box.W))
+	home, err := k.cursor()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("shot: capture %dx%d, jpeg %dx%d %d KB in %v", img.Bounds().Dx(), img.Bounds().Dy(), w, h, len(jpg)>>10, time.Since(start).Round(time.Millisecond))
-
-	ws, err := k.Windows()
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer func() { k.Move(home) }()
+	ws, _ := k.Windows()
 	active := activeOf(ws)
-	turned, err := k.a11yEnable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if turned {
-		defer k.run(3*time.Second, nil, lookIn(pathOf(k.env)+":/usr/bin", "busctl"), "--user", "set-property", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled", "b", "false")
-		time.Sleep(1500 * time.Millisecond)
-	}
-	for _, win := range ws {
-		if win.Active {
-			start = time.Now()
-			nodes, _, _, err := k.Tree(win.PID, win.Title)
-			t.Logf("active window (%s): %d elements in %v, err=%v", win.App, len(nodes), time.Since(start).Round(time.Millisecond), err)
+
+	worst := 0.0
+	for _, s := range l.Screens {
+		r := s.Rect
+		for _, p := range []proto.DeskPoint{{X: r.X + r.W/2, Y: r.Y + r.H/2}, {X: r.X + 8, Y: r.Y + 8}, {X: r.X + r.W - 9, Y: r.Y + r.H - 9}} {
+			k.Show(Overlay{At: &p, Label: "移动"})
+			if err := k.Move(p); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(60 * time.Millisecond)
+			got, err := k.cursor()
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := math.Max(math.Abs(got.X-math.Floor(p.X)), math.Abs(got.Y-math.Floor(p.Y)))
+			worst = math.Max(worst, d)
+			t.Logf("move %s %.1f,%.1f -> KWin %.1f,%.1f (off %.1f)", s.Name, p.X, p.Y, got.X, got.Y, d)
 		}
+	}
+	if worst > 1 {
+		t.Errorf("absolute move off by %.1f px", worst)
 	}
 
 	// a throwaway window of our own on the largest screen
@@ -109,95 +111,90 @@ func TestRealKDE(t *testing.T) {
 			scr = s
 		}
 	}
-	mx, my := 400.0, 300.0
+	mx, my := 400, 300
 	qml := filepath.Join(k.dir, "form.qml")
-	os.WriteFile(qml, []byte(fmt.Sprintf(formQML, scr.Name, int(mx), int(my))), 0o600)
+	os.WriteFile(qml, []byte(fmt.Sprintf(formQML, scr.Name, mx, my)), 0o600)
 	defer os.Remove(qml)
-	bin := qmlRuntime()
-	if bin == "" {
-		t.Fatal("no qml runtime with layer-shell")
+	bin, layer := qmlRuntime()
+	if bin == "" || !layer {
+		t.Fatal("no qml runtime with layer-shell for the test window")
 	}
 	var log lockedLog
 	form := exec.Command(bin, qml)
 	form.Env = append(append([]string{}, k.env...), "QT_FORCE_STDERR_LOGGING=1")
+	form.Dir = k.dir
 	form.Stderr, form.Stdout = &log, &log
 	form.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	if err := form.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { form.Process.Kill(); form.Wait() }()
-	var nodes []Node
-	for i := 0; i < 20 && len(nodes) < 5; i++ {
-		time.Sleep(250 * time.Millisecond)
-		nodes, _, _, _ = k.Tree(form.Process.Pid, "hxoa-a11y-test")
-	}
-	if len(nodes) < 5 {
-		t.Fatalf("the test window did not show up on the accessibility bus: %+v", nodes)
-	}
-	// where the compositor put it: the bounding box of its magenta border
+	time.Sleep(1200 * time.Millisecond)
+	// where the compositor put it: the bounding box of its magenta border;
+	// nothing is clicked unless it is there as itself
 	found, err := k.spectacle()
 	if err != nil {
 		t.Fatal(err)
 	}
 	box, ok := magentaBox(found, l.Box)
-	if !ok || math.Abs(box.W-360) > 8 || math.Abs(box.H-220) > 8 {
-		t.Fatalf("the test window is not on screen as itself (%v %+v); no crop of the user's screen", ok, box)
+	if !ok || math.Abs(box.W-360) > 8 || math.Abs(box.H-160) > 8 {
+		t.Fatalf("the test window is not on screen as itself (%v %+v); nothing clicked", ok, box)
 	}
-	origin := proto.DeskPoint{X: box.X, Y: box.Y}
 	t.Logf("test window at %.0f,%.0f %.0fx%.0f", box.X, box.Y, box.W, box.H)
-	byRole := map[string]Node{}
-	for _, n := range nodes {
-		if _, ok := byRole[n.Role]; !ok {
-			byRole[n.Role] = n
+	click := func(p proto.DeskPoint, label string) {
+		k.Show(Overlay{At: &p, Label: label, Click: true})
+		if err := k.Move(p); err != nil {
+			t.Fatal(err)
 		}
+		time.Sleep(40 * time.Millisecond)
+		k.Button(Left, true)
+		time.Sleep(30 * time.Millisecond)
+		k.Button(Left, false)
+		time.Sleep(250 * time.Millisecond)
 	}
-	show := func(n Node, label string, click bool) {
-		if n.Rect != nil {
-			k.Show(Overlay{At: &proto.DeskPoint{X: origin.X + n.Rect.X + n.Rect.W/2, Y: origin.Y + n.Rect.Y + n.Rect.H/2}, Label: label, Click: click})
-		}
+	field := proto.DeskPoint{X: box.X + box.W/2, Y: box.Y + 60}
+	button := proto.DeskPoint{X: box.X + box.W/2, Y: box.Y + 122}
+	click(field, "点击")
+	// a paste goes wherever the keyboard focus is: only into our own window
+	if !strings.Contains(log.String(), "ACTIVE true") {
+		t.Fatalf("the test window did not take the keyboard on click; nothing typed: %q", log.String())
 	}
-	check := func(what, want string, err error) {
-		time.Sleep(300 * time.Millisecond)
-		ok := err == nil && strings.Contains(log.String(), want)
-		t.Logf("AT-SPI %s: ok=%v err=%v", what, ok, err)
-		if !ok {
-			t.Errorf("%s did not take effect", what)
-		}
+	text := "你好 hxoa 中文"
+	k.Show(Overlay{Label: fmt.Sprintf("输入 %d 字", len([]rune(text)))})
+	paste, _ := ParseChord("ctrl+v")
+	note, err := k.Paste(text, paste)
+	time.Sleep(300 * time.Millisecond)
+	if err != nil || !strings.Contains(log.String(), "TEXT "+text) {
+		t.Errorf("paste: %v %q", err, log.String())
 	}
-	field := byRole["text"]
-	show(field, "填入 8 字", false)
-	n, err := k.ElemDo(field.Path, ElemAct{Op: "set", Text: "你好 hxoa 中文"})
-	check("set text", "TEXT 你好 hxoa 中文", err)
-	if n.Text != "你好 hxoa 中文" {
-		t.Errorf("read back %q", n.Text)
+	t.Logf("paste: %s", note)
+	click(button, "点击")
+	if !strings.Contains(log.String(), "CLICKED") {
+		t.Errorf("click did not reach the button: %q", log.String())
 	}
-	slider := byRole["slider"]
-	show(slider, "设值 42", false)
-	_, err = k.ElemDo(slider.Path, ElemAct{Op: "value", Value: 42})
-	check("set value", "SLIDER 42", err)
-	button, ok := byRole["button"] // "push button" before at-spi2-core 2.52
-	if !ok {
-		button = byRole["push button"]
-	}
-	show(button, "按下", true)
-	_, err = k.ElemDo(button.Path, ElemAct{Op: "press"})
-	check("press", "CLICKED", err)
-	time.Sleep(250 * time.Millisecond)
 	shot, err := k.spectacle()
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		saveCrop(t, shot, l.Box, proto.DeskRect{X: box.X - 20, Y: box.Y - 20, W: box.W + 160, H: box.H + 60}, filepath.Join(out, "overlay.png"))
 	}
-	saveCrop(t, shot, l.Box, box, filepath.Join(out, "overlay.png"))
-	_, err = k.ElemDo(byRole["combo box"].Path, ElemAct{Op: "select", Index: 1})
-	t.Logf("AT-SPI select on a QML ComboBox: err=%v (known gap: it exposes no Selection)", err)
+	form.Process.Kill()
+	form.Wait()
+	time.Sleep(300 * time.Millisecond)
 
+	clipAfter, err := k.clipSave()
+	if err != nil || !sameClip(clipBefore, clipAfter) {
+		t.Errorf("clipboard not restored: %v", err)
+	}
 	if ws2, _ := k.Windows(); activeOf(ws2) != active {
 		t.Errorf("the active window changed")
 	}
-	if k.ptr != nil || k.kbd != nil {
-		t.Errorf("a uinput device was made")
+	t.Logf("worst move error %.1f px; clipboard restored; active window unchanged", worst)
+}
+
+func sameClip(a, b *clip) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	t.Logf("no uinput device made; active window unchanged")
+	return a.typ == b.typ && string(a.data) == string(b.data) && a.types == b.types
 }
 
 // magentaBox is the logical bounding box of the pure magenta pixels.

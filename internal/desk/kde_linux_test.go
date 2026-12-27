@@ -2,6 +2,7 @@ package desk
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +50,42 @@ func TestAbsValueRoundTrip(t *testing.T) {
 	}
 	if absValue(-50, 0, box.W) != 0 || absValue(box.W+50, 0, box.W) != absMax {
 		t.Fatal("off-desk values clamp to the range")
+	}
+}
+
+// Without layer-shell-qt the overlay is still valid QML: no layer-shell
+// line is left, and the flags that keep it click-through stay.
+func TestOverlayWithoutLayerShell(t *testing.T) {
+	src := string(overlaySource(false))
+	if strings.Contains(src, "layershell") || strings.Contains(src, "LayerShell") {
+		t.Fatalf("layer-shell left in:\n%s", src)
+	}
+	for _, want := range []string{"Qt.WindowTransparentForInput", "Qt.WindowDoesNotAcceptFocus", "import QtQuick"} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("lost %s", want)
+		}
+	}
+	if string(overlaySource(true)) != string(overlayQML) {
+		t.Fatal("with layer-shell the overlay is as written")
+	}
+}
+
+// A restore keeps the content, not a side channel: Spectacle's copied
+// screenshot comes back as its PNG, not as its suggested file name.
+func TestClipTypeKeepsContent(t *testing.T) {
+	for _, c := range []struct {
+		types []string
+		want  string
+	}{
+		{[]string{"application/x-kde-suggestedfilename", "image/png"}, "image/png"},
+		{[]string{"text/html", "text/plain", textType}, textType},
+		{[]string{"application/x-kde-cutselection", "text/uri-list", "text/plain"}, "text/plain"},
+		{[]string{"application/x-kde-onlyReplaceEmpty", "application/x-qt-image", "image/jpeg"}, "image/jpeg"},
+		{[]string{"application/x-kde-suggestedfilename", "application/x-thing"}, "application/x-thing"},
+		{[]string{"application/x-kde-suggestedfilename"}, "application/x-kde-suggestedfilename"},
+	} {
+		if got := clipType(c.types); got != c.want {
+			t.Fatalf("%v: %s, want %s", c.types, got, c.want)
+		}
 	}
 }
