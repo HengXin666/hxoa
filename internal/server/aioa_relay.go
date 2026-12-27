@@ -36,6 +36,7 @@ const (
 var (
 	relayConnectWait = 4 * time.Second
 	relayRideWait    = 10 * time.Second // 连上过又断 (Hub 部署, DO 重启) 时普通读等它重连多久; 命令行读副本超时 15 秒 (HX-AIOA #1867)
+	relayDownWait    = 25 * time.Second // 长轮询断着等重连最多多久, 不随 wait (默认 55) 拉长 (HX-AIOA #2003)
 	relayIdle        = 24 * time.Hour
 	relayBootWindow  = 2 * time.Minute // 副本建好后这段时间里第一次读的键记 miss_boot // 巡检间隔常比半小时长: 休眠连接在 Hub 不计时长, 留一天省得每轮重连补扫
 )
@@ -266,7 +267,7 @@ func (u *relayUp) upWaitLocked(deadline time.Time) time.Duration {
 	if !u.wasUp {
 		return relayConnectWait
 	}
-	return max(relayRideWait, time.Until(deadline))
+	return max(relayRideWait, min(relayDownWait, time.Until(deadline)))
 }
 
 func (u *relayUp) waitUp(ctx context.Context, deadline time.Time) error {
