@@ -388,3 +388,110 @@ func TestWatchFingerprint(t *testing.T) {
 		t.Fatal("no messages accepted")
 	}
 }
+
+// HX-AIOA #23241: changes within 10 s of the last callback merge into one
+// callback that carries the newest messages; the first change after a quiet
+// spell goes at once, and merge_s 0 turns merging off.
+func TestWatchMerge(t *testing.T) {
+	s, admin := watchServer(t)
+	b, h := newFakeBotArk(t), newFakeHook(t)
+	adminDo(s, "PUT", "/v1/admin/watch", admin, watchBody(b, h, `"merge_s":99,`))
+	s.turns.mu.Lock()
+	if m := *s.turns.m["gw:mid"].Spec.Merge; m != 10 {
+		s.turns.mu.Unlock()
+		t.Fatal("merge_s not capped at 10", m)
+	}
+	s.turns.mu.Unlock()
+	t0 := time.Now()
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	poll := func(ms int) { // a nudge-style poll at an exact time
+		s.turns.mu.Lock()
+		e := s.turns.m["gw:mid"]
+		e.busy = true
+		s.turns.mu.Unlock()
+		s.turns.step(e, at(ms))
+	}
+	s.turns.tick(at(0)) // first look only records
+	b.edit(func(m []map[string]any) { m[1]["toolCalls"] = []any{map[string]any{"name": "bash", "status": "done"}} })
+	poll(1000)
+	if h.count() != 1 {
+		t.Fatal("first change after quiet should go at once", h.count())
+	}
+	// three changes inside the window: none sent yet
+	for i, ms := range []int{3000, 6000, 9000} {
+		id := "m" + strconv.Itoa(3+i)
+		b.mu.Lock()
+		b.msgs = append(b.msgs, map[string]any{"id": id, "role": "assistant", "jobStatus": "running"})
+		b.mu.Unlock()
+		poll(ms)
+	}
+	if h.count() != 1 {
+		t.Fatal("changes inside the merge window sent", h.count())
+	}
+	s.turns.mu.Lock()
+	next := s.turns.m["gw:mid"].nextPoll
+	s.turns.mu.Unlock()
+	if next.After(at(11000)) {
+		t.Fatal("held change would wait past the window", next.Sub(t0))
+	}
+	// the final state lands in the next callback, all messages in order
+	b.mu.Lock()
+	b.msgs[len(b.msgs)-1]["jobStatus"] = "done"
+	b.mu.Unlock()
+	s.turns.tick(at(11000))
+	if h.count() != 2 {
+		t.Fatal("merged callback not sent after the window", h.count())
+	}
+	c := h.last()["messages"].([]any)
+	if len(c) != 5 || c[2].(map[string]any)["id"] != "m3" || c[4].(map[string]any)["id"] != "m5" || c[4].(map[string]any)["jobStatus"] != "done" {
+		t.Fatalf("merged callback messages %v", c)
+	}
+	// restart keeps the last send time, so the window survives it
+	s.turns.mu.Lock()
+	last := s.turns.m["gw:mid"].LastSent
+	s.turns.mu.Unlock()
+	raw, _ := os.ReadFile(s.turns.path)
+	if last != at(11000).UnixMilli() || !strings.Contains(string(raw), `"last_sent"`) || !strings.Contains(string(raw), strconv.FormatInt(last, 10)) {
+		t.Fatal("last_sent not kept", last, string(raw))
+	}
+}
+
+func TestWatchMergeOffAndLost(t *testing.T) {
+	s, admin := watchServer(t)
+	b, h := newFakeBotArk(t), newFakeHook(t)
+	adminDo(s, "PUT", "/v1/admin/watch", admin, watchBody(b, h, `"merge_s":0,"quiet_s":0,`))
+	t0 := time.Now()
+	s.turns.tick(t0)
+	b.edit(func(m []map[string]any) { m[1]["jobStatus"] = "a" })
+	s.turns.tick(t0.Add(5 * time.Second))
+	b.edit(func(m []map[string]any) { m[1]["jobStatus"] = "b" })
+	s.turns.tick(t0.Add(10 * time.Second))
+	if h.count() != 2 {
+		t.Fatal("merge_s 0 should send every change", h.count())
+	}
+	if w, _ := adminDo(s, "PUT", "/v1/admin/watch", admin, watchBody(b, h, `"merge_s":-1,`)); w.Code != 400 {
+		t.Fatal("negative merge_s accepted", w.Code)
+	}
+
+	// lost is never held by the window
+	s2, admin2 := watchServer(t)
+	b2, h2 := newFakeBotArk(t), newFakeHook(t)
+	adminDo(s2, "PUT", "/v1/admin/watch", admin2, watchBody(b2, h2, ""))
+	t1 := time.Now()
+	s2.turns.tick(t1)
+	b2.edit(func(m []map[string]any) { m[1]["jobStatus"] = "a" })
+	s2.turns.tick(t1.Add(5 * time.Second))
+	if h2.count() != 1 {
+		t.Fatal("first change", h2.count())
+	}
+	b2.mu.Lock()
+	b2.fail = true
+	b2.mu.Unlock()
+	s2.turns.mu.Lock()
+	s2.turns.m["gw:mid"].Fails = watchMaxFails - 1
+	s2.turns.mu.Unlock()
+	s2.turns.tick(t1.Add(10 * time.Second))
+	if h2.count() != 2 || h2.last()["watch"] != "lost" {
+		t.Fatal("lost held by the merge window", h2.count())
+	}
+}
