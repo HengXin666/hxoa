@@ -199,7 +199,8 @@ func (s *Server) maskAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, adminPrefix), adminPrefixOld)
 		m := s.Store.unionMask()
-		if m == nil || strings.HasPrefix(rest, "sync/") {
+		// parked mails (mailhold) go back to the Worker untouched and must flush their headers early
+		if m == nil || strings.HasPrefix(rest, "sync/") || strings.HasPrefix(rest, "mailhold") {
 			next.ServeHTTP(w, r)
 			return
 		}

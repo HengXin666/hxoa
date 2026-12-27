@@ -176,6 +176,8 @@ var remoteAllowed = []struct {
 	{"PUT", regexp.MustCompile(`^pstore/[^/]+$`)},
 	{"DELETE", regexp.MustCompile(`^pstore/[^/]+$`)},
 	{"POST", regexp.MustCompile(`^pstore/[^/]+/get$`)},
+	{"POST", regexp.MustCompile(`^mailhold$`)},
+	{"POST", regexp.MustCompile(`^mailhold/done$`)},
 	{"GET", regexp.MustCompile(`^sync$`)},
 	{"GET", regexp.MustCompile(`^recycle$`)},
 	{"PATCH", regexp.MustCompile(`^recycle$`)},
@@ -297,8 +299,8 @@ func (s *Server) RemoteAdminHandler() http.Handler {
 			writeJSON(w, 403, proto.Error{Error: "这个接口不能远程调用", Code: proto.CodeDenied})
 			return
 		}
-		// sync pushes and pstore writes are frequent machine traffic, not operations
-		if r.Method != "GET" && !strings.HasPrefix(rest, "sync/") && !strings.HasPrefix(rest, "pstore/") {
+		// sync pushes, pstore writes and parked mails are frequent machine traffic, not operations
+		if r.Method != "GET" && !strings.HasPrefix(rest, "sync/") && !strings.HasPrefix(rest, "pstore/") && !strings.HasPrefix(rest, "mailhold") {
 			s.ops.add(opEntry{At: time.Now(), Who: who, Op: "admin", Target: r.Method + " " + rest, OK: true})
 		}
 		r2 := r.Clone(context.WithValue(r.Context(), actorKey{}, who))
@@ -309,6 +311,8 @@ func (s *Server) RemoteAdminHandler() http.Handler {
 			limit = 32 << 20 // a push batch carries file contents
 		} else if strings.HasPrefix(rest, "pstore/") {
 			limit = pstoreBodyMax
+		} else if rest == "mailhold" {
+			limit = mailHoldBodyMax
 		}
 		r2.Body = http.MaxBytesReader(w, r.Body, limit)
 		api.ServeHTTP(w, r2)

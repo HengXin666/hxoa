@@ -278,7 +278,7 @@ type Attn = {
 - 其余路径等于面板 API 去掉 `/api/` 前缀, 只开放这些:
   `GET state`, `GET ops`, `GET activity`, `GET observe` (只读, 同面板的观测会话), `GET tunnel`, `GET browse?path=`, `POST mkdir`,
   `POST workspaces`, `PATCH/DELETE workspaces/{id}`, `POST workspaces/{id}/tokens`,
-  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`, `GET/PUT watch`, `DELETE watch/{id}`, `GET/PUT/DELETE pstore/{ns}`, `POST pstore/{ns}/get`,
+  `GET tokens/{id}/prompt`, `PATCH tokens/{id}`, `DELETE tokens/{id}`, `POST tokens/{id}/merge`, `GET/PUT push`, `GET/PUT watch`, `DELETE watch/{id}`, `GET/PUT/DELETE pstore/{ns}`, `POST pstore/{ns}/get`, `POST mailhold`, `POST mailhold/done`,
   `GET sync`, `POST sync/{名}/push`, `GET sync/{名}/pull`, `POST sync/offers`, `POST placeholders/{名}`, `POST workspaces/{id}/mirror` (见下面「工作区同步」)。
 - `GET state` 里的连接令牌不带 `secret` (本机面板照旧带)。新建令牌 (`POST workspaces/{id}/tokens`) 的回复仍含一次 `token.secret` 与带登录命令的 `prompt`, 交给接入的 Agent 后不必保存。
 - 不开放: 管理令牌本身, 隧道设置, 面板账号, 更新与重启 (403)。
@@ -369,6 +369,17 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 
 存在数据目录 `pstore/<ns>.json` (0600, 临时文件加改名; 文件含 `ttl_s`, `perm`, `last_rev`, `records`), 有变化后最多每 2 秒写一次, 退出与热升级前落盘; 第一次用到才读。非永久命名空间 `at < 现在 - ttl` 的记录在读入, 读取, 保存时丢掉。每个命名空间最多 20000 条, value 合计 32MiB, 非永久的超了先丢 `at` 最旧的, 永久的见上 (507)。
 远程写入频繁, 不记进操作记录; 日志里没有 key 与 value。
+
+## 收信合批 (`mailhold`)
+
+HX-AIOA 的 Worker 收到一封信先挂到这里, 几秒内的信合成一批再进它的主 Durable Object, 不再每封叫醒一次 (HX-AIOA #2021)。只经远程管理 `/v1/admin/mailhold` (管理令牌), 不脱敏, 不记操作日志。hxoad 只在内存里挂着请求, 不落盘, 不存信。
+
+- `POST mailhold` `{key, input, now, window_ms}`: `key` 1 到 128 字节 (Worker 给每封一个随机 id), `input` 是 JSON 对象 (原样转回), 请求体不超过 6MiB, `window_ms` 0 到 10000。参数不对 400 `{error}`。收下就先回 200 头 (正文还没写), 请求挂着:
+  - 没有在收的批就开一批, 窗口 `window_ms` 到点封批; `now` 为真 (验证码信), 满 32 封或 8MiB 当场封批。
+  - 同一时刻只放一批在路上: 上一批领头回报 (或 10 秒没回报) 才放下一批, 批按到达顺序。
+  - 放批时剔掉已断开的请求, 把整批交给第一个还挂着的: 它的回复是 `{lead: "<批号>", items: [{key, input}, ...]}` (按到达顺序), 其余继续挂着。
+  - 领头报 `POST mailhold/done {id, n}` (前 n 封已进): 前 n 封的请求回 `{ok: true}`, 其余回 `{fallback: true}`; 10 秒没回报全部回 `{fallback: true}`。单个请求最多挂 60 秒, 到了回 `{fallback: true}`。
+- `POST mailhold/done` `{id, n}` → `{ok}`: `ok` 为假表示这个批号不在路上 (已超时或重复回报)。
 
 ## 容器副本 (`ws`)
 

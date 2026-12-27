@@ -34,6 +34,7 @@ type Server struct {
 	turns     turnWatch  // polls BotArk for a receiver and calls its webhook on change (watch.go)
 	nudges    nudgeState // gateway callbacks the AIOA Worker forwards to poll a watch now (watch_nudge.go)
 	pstore    pstore     // plugin derived state for a receiver (pstore.go)
+	mailHold  mailHold   // mails the AIOA Worker parks here to batch (mailhold.go)
 	audit     tokenAudit // token events kept here for /v1/overview/audit (#108)
 	wsync     syncMgr    // workspace sync with a peer hxoad
 	remotes   remoteScan
