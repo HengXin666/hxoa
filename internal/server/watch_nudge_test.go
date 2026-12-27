@@ -79,12 +79,23 @@ func TestWatchNudge(t *testing.T) {
 	if h.count() != 1 {
 		t.Fatal("duplicate delivery polled", h.count())
 	}
-	// a fresh delivery polls and calls back the change
+	// a fresh delivery polls, but the change lands inside the 10 s merge
+	// window (HX-AIOA #23241): held, then the first tick after the window
+	// sends it with the newest messages
 	if w := nudgeDo(s, q, body, watchKey, t0, "d2"); w.Code != 202 {
 		t.Fatal("nudge 2", w.Code)
 	}
-	if !nudgeWait(func() bool { return h.count() == 2 }) {
-		t.Fatal("nudge 2 did not call back", h.count())
+	time.Sleep(100 * time.Millisecond)
+	if h.count() != 1 {
+		t.Fatal("change inside the merge window called back at once", h.count())
+	}
+	b.edit(func(m []map[string]any) { m[1]["text"] = "later" })
+	s.turns.tick(time.Now().Add(11 * time.Second))
+	if h.count() != 2 {
+		t.Fatal("held change not sent after the window", h.count())
+	}
+	if c := h.last()["messages"].([]any); c[1].(map[string]any)["text"] != "later" {
+		t.Fatalf("held callback did not carry the newest messages %v", c)
 	}
 	// no change since the last poll: polls but sends nothing
 	if w := nudgeDo(s, q, body, watchKey, t0, "d3"); w.Code != 202 {

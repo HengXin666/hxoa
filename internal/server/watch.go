@@ -28,12 +28,20 @@ import (
 // secret or a URL.
 
 const (
-	watchFile       = "watches.json"
-	watchTimeout    = 10 * time.Second
-	watchEveryDef   = 10
-	watchEveryMin   = 5
-	watchEveryMax   = 60
-	watchQuietDef   = 120
+	watchFile     = "watches.json"
+	watchTimeout  = 10 * time.Second
+	watchEveryDef = 10
+	watchEveryMin = 5
+	watchEveryMax = 60
+	watchQuietDef = 120
+	// watchMergeDef / watchMergeMax (HX-AIOA #23241): after a callback the
+	// next one for the same watch waits at least this long, so changes that
+	// land within the window reach the receiver as one callback carrying the
+	// latest messages, and the receiver's Durable Object gets quiet spells
+	// long enough to sleep. The first change after a quiet spell still goes
+	// at once; lost and the receiver's stop are never held.
+	watchMergeDef   = 10
+	watchMergeMax   = 10
 	watchMaxSpan    = 6 * time.Hour
 	watchMaxFails   = 5
 	watchIDMax      = 200
@@ -54,11 +62,13 @@ type WatchHook struct {
 // WatchSpec is what PUT /v1/admin/watch carries. Quiet is a pointer so a
 // missing quiet_s (default 120) differs from 0 (off).
 type WatchSpec struct {
-	ID    string          `json:"id"`
-	URL   string          `json:"url"`
-	Token string          `json:"token"`
-	Every int             `json:"every_s"`
-	Quiet *int            `json:"quiet_s"`
+	ID    string `json:"id"`
+	URL   string `json:"url"`
+	Token string `json:"token"`
+	Every int    `json:"every_s"`
+	Quiet *int   `json:"quiet_s"`
+	// Merge is merge_s: nil means the default 10, 0 sends every change at once.
+	Merge *int            `json:"merge_s,omitempty"`
 	Until int64           `json:"until"` // unix ms
 	Hook  WatchHook       `json:"hook"`
 	Body  json.RawMessage `json:"body,omitempty"`
@@ -72,6 +82,7 @@ type watchEntry struct {
 	LastChange int64     `json:"last_change,omitempty"` // unix ms of the last fingerprint change (or first poll)
 	QuietSent  bool      `json:"quiet_sent,omitempty"`
 	Pending    bool      `json:"pending,omitempty"`
+	LastSent   int64     `json:"last_sent,omitempty"` // unix ms of the last delivered callback
 	Fails      int       `json:"fails,omitempty"`
 	LastPoll   int64     `json:"last_poll,omitempty"` // unix ms
 
@@ -198,6 +209,17 @@ func (sp *WatchSpec) normalize(now time.Time) error {
 		return errors.New("quiet_s 不能是负数")
 	}
 	sp.Quiet = &q
+	m := watchMergeDef
+	if sp.Merge != nil {
+		m = *sp.Merge
+	}
+	if m < 0 {
+		return errors.New("merge_s 不能是负数")
+	}
+	if m > watchMergeMax {
+		m = watchMergeMax
+	}
+	sp.Merge = &m
 	if len(bytes.TrimSpace(sp.Body)) == 0 {
 		sp.Body = json.RawMessage(`{}`)
 	}
@@ -281,6 +303,18 @@ func (w *turnWatch) tick(now time.Time) {
 	wg.Wait()
 }
 
+// mergeDue is when the next callback may go: the last one plus merge_s.
+func (w *turnWatch) mergeDue(e *watchEntry) time.Time {
+	m := watchMergeDef
+	if e.Spec.Merge != nil {
+		m = *e.Spec.Merge
+	}
+	if e.LastSent == 0 || m <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(e.LastSent).Add(time.Duration(m) * w.unit)
+}
+
 // step polls one watch and sends a callback when one is due.
 func (w *turnWatch) step(e *watchEntry, now time.Time) {
 	w.mu.Lock()
@@ -315,6 +349,16 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 		}
 	}
 	send := e.Pending || lost
+	if send && !lost {
+		// merge window (HX-AIOA #23241): hold until it ends; the poll at or
+		// after that sends the newest messages, so nothing is lost or reordered
+		if due := w.mergeDue(e); now.Before(due) {
+			send = false
+			if e.nextPoll.After(due) {
+				e.nextPoll = due
+			}
+		}
+	}
 	if lost {
 		delete(w.m, sp.ID) // one lost callback whatever it answers
 		dirty = true
@@ -343,6 +387,7 @@ func (w *turnWatch) step(e *watchEntry, now time.Time) {
 		return
 	}
 	e.Pending = false
+	e.LastSent = now.UnixMilli()
 	if stop {
 		delete(w.m, sp.ID)
 	}
