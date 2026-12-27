@@ -101,6 +101,7 @@ type aioaRelay struct {
 	mu   sync.Mutex
 	ups  map[string]*relayUp
 	died map[string]relayDied // 令牌上一份副本为什么没了 (诊断, HX-AIOA #1794)
+	disk relayDisk            // 人员池镜像与网关清单落盘 (HX-AIOA #2019)
 }
 
 // relayUp 是一把令牌的上游连接与副本 (只在内存)。
@@ -108,6 +109,7 @@ type relayUp struct {
 	key, token, hub string
 	hxoa            string // 推送地址里的连接 id, 拨号时告诉 Hub 是哪个 hxoad
 	onDown          func() // 连上过的会话断了时调 (让推送立刻补一拍心跳)
+	persist         relayPersist // 镜像帧落盘 (HX-AIOA #2019)
 
 	mu        sync.Mutex
 	state     int
@@ -188,7 +190,7 @@ func (s *Server) relayEnsure(ctx context.Context, token string, cursor *int64, d
 	}
 	born := u == nil
 	if u == nil {
-		u = &relayUp{key: key, token: token, hub: hub, hxoa: pushConn(s.Store.Push().URL), onDown: s.pushForce, cache: map[string]relayCached{}, gone: map[string]string{}, heartbeat: relayHeartbeat,
+		u = &relayUp{key: key, token: token, hub: hub, hxoa: pushConn(s.Store.Push().URL), onDown: s.pushForce, persist: s.relayDisk().put, cache: map[string]relayCached{}, gone: map[string]string{}, heartbeat: relayHeartbeat,
 			wake: make(chan struct{}), stop: make(chan struct{}), lastUse: time.Now(), born: time.Now()}
 		if cursor != nil {
 			u.sinceSet, u.since, u.trigHead, u.evHead = true, *cursor, *cursor, *cursor
@@ -216,6 +218,9 @@ func (a *aioaRelay) drop(u *relayUp, auth bool) {
 		a.relayDiagDropLocked(u.key, why, time.Now())
 	}
 	a.mu.Unlock()
+	if auth {
+		a.disk.drop(u.key)
+	}
 	u.kill(auth)
 }
 

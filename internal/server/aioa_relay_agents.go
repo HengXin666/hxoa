@@ -74,6 +74,9 @@ func (u *relayUp) onAgentsFrameLocked(f relayFrame) {
 	u.agents.got = true
 	u.agents.mirror = f.Mirror
 	u.agents.gws = f.Gw
+	if u.persist != nil {
+		u.persist(u.key, f.Mirror, f.Gw)
+	}
 }
 
 func (u *relayUp) gwOfLocked(id string) (relayAgentsGw, bool) {
@@ -88,6 +91,11 @@ func (u *relayUp) gwOfLocked(id string) (relayAgentsGw, bool) {
 func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok string) {
 	u, err := s.relayEnsure(r.Context(), tok, nil, time.Time{})
 	if err != nil {
+		// 上游没连上 (HX-AIOA #2019): 有落盘的镜像就照它直连网关答, 不让 CLI 回落 CF
+		if m, gws, at, ok := s.relayDisk().get(relayKey(tok)); ok && len(m) > 0 && string(m) != "null" {
+			s.relayAgentsWrite(w, r, nil, m, gws, []relayRead{}, at)
+			return
+		}
 		relayErr(w, err)
 		return
 	}
@@ -114,11 +122,34 @@ func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok stri
 	}
 	u.mu.Unlock()
 	if !a.got {
+		// Hub 还没推镜像 (HX-AIOA #2019): 落盘的那份没过期就照它答
+		if m, dg, at, ok := s.relayDisk().get(u.key); ok && len(m) > 0 && string(m) != "null" {
+			s.relayAgentsWrite(w, r, u, m, dg, reads, at)
+			return
+		}
 		relayFail(w, 409, relayCodeAgents, "人员池镜像还没到, 请读 Hub")
 		return
 	}
 	if len(a.mirror) == 0 || string(a.mirror) == "null" {
 		relayFail(w, 409, relayCodeNoAgents, "这把令牌不能调度, 请读 Hub")
+		return
+	}
+	s.relayAgentsWrite(w, r, u, a.mirror, gws, reads, 0)
+}
+
+// relayAgentsWrite 回副本包: ws=0 只要镜像 (桥接监控, HX-AIOA #2019) 不取网关; disk 非零是落盘镜像的时刻 (回 diskAt, 头 X-Aioa-Relay: disk); u 为 nil (上游没连上) 时取到的整份不交回。
+func (s *Server) relayAgentsWrite(w http.ResponseWriter, r *http.Request, u *relayUp, mirror json.RawMessage, gws []relayAgentsGw, reads []relayRead, disk int64) {
+	hit := "hit"
+	if disk > 0 {
+		hit = "disk"
+	}
+	body := map[string]any{"mirror": mirror, "gw": map[string]any{}, "reads": reads}
+	if disk > 0 {
+		body["diskAt"] = disk
+	}
+	if r.URL.Query().Get("ws") == "0" {
+		w.Header().Set(relayHeader, hit)
+		writeJSON(w, 200, body)
 		return
 	}
 	withQuota := r.URL.Query().Get("quota") == "1"
@@ -134,7 +165,7 @@ func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok stri
 			var whole chan map[string]any
 			if withQuota {
 				whole = make(chan map[string]any, 1)
-				go func() { whole <- u.wholeOf(g) }()
+				go func() { whole <- wholeOf(g) }()
 			}
 			body, msg, _ := relayGwGet(ctx, g, "/workspace", relayAgentsWS)
 			o := map[string]any{"ws": body}
@@ -148,7 +179,7 @@ func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok stri
 						o[k] = v
 					}
 				}
-				if s, _ := q["slot"].(*relayWholeSlot); s != nil && msg == nil {
+				if s, _ := q["slot"].(*relayWholeSlot); s != nil && msg == nil && u != nil {
 					u.handBackWhole(s, g.ID, body)
 					// 没等到的在后台取完: 同主 DO 后台取完进缓存再记读数, 交回也照常排
 					if f := s.waitOf(); f != nil && q["quotaPending"] == true {
@@ -162,8 +193,9 @@ func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok stri
 		}(g)
 	}
 	wg.Wait()
-	w.Header().Set(relayHeader, "hit")
-	writeJSON(w, 200, map[string]any{"mirror": a.mirror, "gw": out, "reads": reads})
+	body["gw"] = out
+	w.Header().Set(relayHeader, hit)
+	writeJSON(w, 200, body)
 }
 
 // relayGwGet 照 Hub 的 callWith 取一次网关: 成功给原样 JSON; 失败给与 Hub 同样的文字 (超时, 连不上, PASS 状态用网关原文, 其余 云端接口返回 <状态>), soft 同 Hub failKind。
@@ -237,10 +269,14 @@ func (s *Server) relayAgentsFill(w http.ResponseWriter, r *http.Request, tok str
 		acc string
 	}
 	var jobs []job
+	_, gws0, _, _ := s.relayDisk().get(u.key)
 	u.mu.Lock()
 	for _, id := range ids {
 		gw, acc, ok := strings.Cut(id, ":")
 		g, known := u.gwOfLocked(gw)
+		if !known && !u.agents.got {
+			g, known = diskGw(gws0, gw)
+		}
 		if !ok || acc == "" || !known {
 			u.mu.Unlock()
 			relayFail(w, 409, relayCodeAgents, "网关不在镜像里, 请读 Hub")
@@ -300,7 +336,7 @@ func (u *relayUp) noteRead(x relayRead) {
 }
 
 // wholeOf 一个网关的整份额度字段: quota (原样) 与 quotaAt, pending 时 quotaPending, 失败时 quotaError
-func (u *relayUp) wholeOf(g relayAgentsGw) map[string]any {
+func wholeOf(g relayAgentsGw) map[string]any {
 	body, at, pending, errMsg, s := relayWholeGet(g)
 	if errMsg != nil {
 		return map[string]any{"quotaError": *errMsg}
@@ -362,4 +398,13 @@ func (u *relayUp) flushQuota() {
 		}
 	}
 	u.armQuotaLocked()
+}
+
+func diskGw(gws []relayAgentsGw, id string) (relayAgentsGw, bool) {
+	for _, g := range gws {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return relayAgentsGw{}, false
 }
