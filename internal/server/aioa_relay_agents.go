@@ -16,7 +16,7 @@ import (
 // 人员池读副本 (HX-AIOA #1803, 契约 HX-AIOA docs/api/ctx-relay.md): Hub 经 relay 流推 ctx_relay_agents (颁发人调度状态与额度读数簿的镜像 + 各网关直连地址与令牌),
 // hxoad 存着, 给 CLI 两个接口; 合成在 CLI (与 Hub 同一份协议代码), 这里只取网关与记补读:
 //
-//	GET /v1/aioa/ctx/agents/src                       镜像 + 现取的各网关 /workspace (原样) + 还没交回 Hub 的补读
+//	GET /v1/aioa/ctx/agents/src[?quota=1]             镜像 + 现取的各网关 /workspace (原样) + 还没交回 Hub 的补读; quota=1 再带整份额度 (#1766, 见 aioa_relay_whole.go)
 //	GET /v1/aioa/ctx/agents/fill?wait=<ms>&id=<网关>:<账号>  照 Worker 的取法直取单账号额度, 等到 wait 为止回已到的, 晚到的记着
 //
 // 补读结果攒一批 (最多 relayQuotaDelay) 经 relay 连接上行 ctx_relay_quota 交回 Hub, Hub 照 Worker 代取送回同样读进读数簿; 不新增轮询。
@@ -64,8 +64,9 @@ type relayAgents struct {
 	got     bool            // 这条连接收到过镜像帧
 	mirror  json.RawMessage // null: 这把令牌不能调度
 	gws     []relayAgentsGw
-	reads   []relayRead // 还在副本里的补读 (给 CLI 合成)
-	pending []relayRead // 还没交回 Hub 的
+	reads   []relayRead           // 还在副本里的补读 (给 CLI 合成)
+	pending []relayRead           // 还没交回 Hub 的
+	whole   map[string]relayWhole // 还没交回 Hub 的整份额度 (每个网关留最新一份, #1766)
 	timer   *time.Timer
 }
 
@@ -120,6 +121,7 @@ func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok stri
 		relayFail(w, 409, relayCodeNoAgents, "这把令牌不能调度, 请读 Hub")
 		return
 	}
+	withQuota := r.URL.Query().Get("quota") == "1"
 	out := map[string]any{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -129,14 +131,34 @@ func (s *Server) relayAgentsSrc(w http.ResponseWriter, r *http.Request, tok stri
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(r.Context(), relayAgentsWS)
 			defer cancel()
+			var whole chan map[string]any
+			if withQuota {
+				whole = make(chan map[string]any, 1)
+				go func() { whole <- u.wholeOf(g) }()
+			}
 			body, msg, _ := relayGwGet(ctx, g, "/workspace", relayAgentsWS)
+			o := map[string]any{"ws": body}
+			if msg != nil {
+				o = map[string]any{"wsError": *msg}
+			}
+			if whole != nil {
+				q := <-whole
+				for k, v := range q {
+					if k != "slot" {
+						o[k] = v
+					}
+				}
+				if s, _ := q["slot"].(*relayWholeSlot); s != nil && msg == nil {
+					u.handBackWhole(s, g.ID, body)
+					// 没等到的在后台取完: 同主 DO 后台取完进缓存再记读数, 交回也照常排
+					if f := s.waitOf(); f != nil && q["quotaPending"] == true {
+						go func() { <-f; u.handBackWhole(s, g.ID, body) }()
+					}
+				}
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			if msg != nil {
-				out[g.ID] = map[string]any{"wsError": *msg}
-				return
-			}
-			out[g.ID] = map[string]any{"ws": body}
+			out[g.ID] = o
 		}(g)
 	}
 	wg.Wait()
@@ -277,8 +299,24 @@ func (u *relayUp) noteRead(x relayRead) {
 	u.armQuotaLocked()
 }
 
+// wholeOf 一个网关的整份额度字段: quota (原样) 与 quotaAt, pending 时 quotaPending, 失败时 quotaError
+func (u *relayUp) wholeOf(g relayAgentsGw) map[string]any {
+	body, at, pending, errMsg, s := relayWholeGet(g)
+	if errMsg != nil {
+		return map[string]any{"quotaError": *errMsg}
+	}
+	o := map[string]any{"slot": s}
+	if body != nil {
+		o["quota"], o["quotaAt"] = body, at
+	}
+	if pending {
+		o["quotaPending"] = true
+	}
+	return o
+}
+
 func (u *relayUp) armQuotaLocked() {
-	if u.agents.timer != nil || len(u.agents.pending) == 0 {
+	if u.agents.timer != nil || (len(u.agents.pending) == 0 && len(u.agents.whole) == 0) {
 		return
 	}
 	u.agents.timer = time.AfterFunc(relayQuotaDelay, u.flushQuota)
@@ -289,7 +327,7 @@ func (u *relayUp) flushQuota() {
 	u.mu.Lock()
 	u.agents.timer = nil
 	c := u.conn
-	if c == nil || u.state != linkUp || len(u.agents.pending) == 0 {
+	if c == nil || u.state != linkUp || (len(u.agents.pending) == 0 && len(u.agents.whole) == 0) {
 		u.mu.Unlock()
 		return
 	}
@@ -297,14 +335,31 @@ func (u *relayUp) flushQuota() {
 	if n > relayQuotaMax {
 		n = relayQuotaMax
 	}
-	batch := append([]relayRead(nil), u.agents.pending[:n]...)
+	batch := append([]relayRead{}, u.agents.pending[:n]...)
 	u.agents.pending = append([]relayRead(nil), u.agents.pending[n:]...)
+	wholes := []relayWhole{}
+	for _, x := range u.agents.whole {
+		wholes = append(wholes, x)
+	}
+	u.agents.whole = nil
 	u.mu.Unlock()
-	b, _ := json.Marshal(map[string]any{"t": "ctx_relay_quota", "reads": batch})
+	f := map[string]any{"t": "ctx_relay_quota", "reads": batch}
+	if len(wholes) > 0 {
+		f["whole"] = wholes
+	}
+	b, _ := json.Marshal(f)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if c.WriteText(string(b)) != nil {
 		u.agents.pending = append(batch, u.agents.pending...)
+		for _, x := range wholes {
+			if u.agents.whole == nil {
+				u.agents.whole = map[string]relayWhole{}
+			}
+			if _, newer := u.agents.whole[x.Gateway]; !newer {
+				u.agents.whole[x.Gateway] = x
+			}
+		}
 	}
 	u.armQuotaLocked()
 }
