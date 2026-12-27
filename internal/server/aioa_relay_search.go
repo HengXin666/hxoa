@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -266,15 +265,15 @@ func (u *relayUp) allowSearchLocked(now time.Time) bool {
 	return u.searchN <= relaySearchPerMin
 }
 
-// sendRead: 命中有任务群的搜索, 经 relay WS 让 CF 记跨群读 (同直接搜索的执行记录); 没连着返回 false, 调用方改去 Hub 取。
+// sendRead: 命中有任务群的读, 让 CF 照读的时刻记跨群读 (同直接读的执行记录); 没连着返回 false, 调用方改去 Hub 取。
+// HX-AIOA #2109: 不再每次发一帧 ctx_relay_read 叫醒主 DO, 攒进每令牌每分钟一帧的 ctx_relay_quota (flushQuota), 断线时留着重连后再交。
 func (u *relayUp) sendRead(what, q string, rooms []string) bool {
 	u.mu.Lock()
-	c := u.conn
-	ok := c != nil && u.state == linkUp
-	u.mu.Unlock()
-	if !ok {
+	defer u.mu.Unlock()
+	if u.conn == nil || u.state != linkUp {
 		return false
 	}
-	b, _ := json.Marshal(map[string]any{"t": "ctx_relay_read", "what": what, "q": q, "rooms": rooms})
-	return c.WriteText(string(b)) == nil
+	u.agents.notes = append(u.agents.notes, relayNote{What: what, Q: q, Rooms: append([]string(nil), rooms...), At: time.Now().UnixMilli()})
+	u.armQuotaLocked()
+	return true
 }

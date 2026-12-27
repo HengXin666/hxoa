@@ -67,7 +67,16 @@ type relayAgents struct {
 	reads   []relayRead           // 还在副本里的补读 (给 CLI 合成)
 	pending []relayRead           // 还没交回 Hub 的
 	whole   map[string]relayWhole // 还没交回 Hub 的整份额度 (每个网关留最新一份, #1766)
+	notes   []relayNote           // 还没交回 Hub 的跨群读记账 (HX-AIOA #2109), 随同一帧上行
 	timer   *time.Timer
+}
+
+// relayNote: 命中有任务群的读, 让 CF 照读的时刻记跨群读 (HX-AIOA #2109 CtxRelayNote); 原来每次一帧 ctx_relay_read, 现在攒进每令牌每分钟一帧的 ctx_relay_quota
+type relayNote struct {
+	What  string   `json:"what"`
+	Q     string   `json:"q"`
+	Rooms []string `json:"rooms"`
+	At    int64    `json:"at"`
 }
 
 func (u *relayUp) onAgentsFrameLocked(f relayFrame) {
@@ -352,7 +361,7 @@ func wholeOf(g relayAgentsGw) map[string]any {
 }
 
 func (u *relayUp) armQuotaLocked() {
-	if u.agents.timer != nil || (len(u.agents.pending) == 0 && len(u.agents.whole) == 0) {
+	if u.agents.timer != nil || (len(u.agents.pending) == 0 && len(u.agents.whole) == 0 && len(u.agents.notes) == 0) {
 		return
 	}
 	u.agents.timer = time.AfterFunc(relayQuotaDelay, u.flushQuota)
@@ -363,7 +372,7 @@ func (u *relayUp) flushQuota() {
 	u.mu.Lock()
 	u.agents.timer = nil
 	c := u.conn
-	if c == nil || u.state != linkUp || (len(u.agents.pending) == 0 && len(u.agents.whole) == 0) {
+	if c == nil || u.state != linkUp || (len(u.agents.pending) == 0 && len(u.agents.whole) == 0 && len(u.agents.notes) == 0) {
 		u.mu.Unlock()
 		return
 	}
@@ -378,16 +387,26 @@ func (u *relayUp) flushQuota() {
 		wholes = append(wholes, x)
 	}
 	u.agents.whole = nil
+	m := len(u.agents.notes)
+	if m > relayQuotaMax {
+		m = relayQuotaMax
+	}
+	notes := append([]relayNote{}, u.agents.notes[:m]...)
+	u.agents.notes = append([]relayNote(nil), u.agents.notes[m:]...)
 	u.mu.Unlock()
 	f := map[string]any{"t": "ctx_relay_quota", "reads": batch}
 	if len(wholes) > 0 {
 		f["whole"] = wholes
+	}
+	if len(notes) > 0 {
+		f["notes"] = notes
 	}
 	b, _ := json.Marshal(f)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if c.WriteText(string(b)) != nil {
 		u.agents.pending = append(batch, u.agents.pending...)
+		u.agents.notes = append(notes, u.agents.notes...)
 		for _, x := range wholes {
 			if u.agents.whole == nil {
 				u.agents.whole = map[string]relayWhole{}

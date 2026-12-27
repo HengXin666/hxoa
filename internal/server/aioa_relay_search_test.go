@@ -237,8 +237,11 @@ func TestRelayStreamFilter(t *testing.T) {
 	}
 }
 
-// 有任务群 (HX-AIOA #1529, Heng_Xin 实测的 miss_scoped): 照存; 命中经 relay WS 发 ctx_relay_read 让 CF 记跨群读; tasks 帧作废, until 到期作废; 看不到的消息 row 帧按群计
+// 有任务群 (HX-AIOA #1529, Heng_Xin 实测的 miss_scoped): 照存; 命中经 relay WS 上行读记账让 CF 记跨群读 (#2109 起攒进 ctx_relay_quota); tasks 帧作废, until 到期作废; 看不到的消息 row 帧按群计
 func TestRelaySearchWithTasks(t *testing.T) {
+	old := relayQuotaDelay
+	relayQuotaDelay = 20 * time.Millisecond // HX-AIOA #2109: 读记账攒进每分钟一帧的 ctx_relay_quota
+	t.Cleanup(func() { relayQuotaDelay = old })
 	k := newRelayKit(t)
 	until := time.Now().Add(time.Hour).UnixMilli()
 	k.hub.searchScan = "end=floor; read=1619; oldest=0; scoped=0; until=" + strconv.FormatInt(until, 10)
@@ -254,10 +257,10 @@ func TestRelaySearchWithTasks(t *testing.T) {
 	if w := k.get(p); w.Header().Get(relayHeader) != "hit" || w.Header().Get("X-Ctx-Search-Notes") != "2002" {
 		t.Fatalf("第二次应命中: %v", w.Header())
 	}
-	waitFor(t, "上行 ctx_relay_read", func() bool {
+	waitFor(t, "上行读记账 (攒进 ctx_relay_quota.notes)", func() bool {
 		k.hub.mu.Lock()
 		defer k.hub.mu.Unlock()
-		return len(k.hub.ups) == 1 && strings.Contains(k.hub.ups[0], `"t":"ctx_relay_read"`) && strings.Contains(k.hub.ups[0], `"rooms":["2002"]`) && strings.Contains(k.hub.ups[0], `"q":"Heng_Xin"`)
+		return len(k.hub.ups) == 1 && strings.Contains(k.hub.ups[0], `"t":"ctx_relay_quota"`) && strings.Contains(k.hub.ups[0], `"notes":[{"what":"search","q":"Heng_Xin","rooms":["2002"],"at":`)
 	})
 	ws.send(t, map[string]any{"t": "ctx_relay_dirty", "what": "row", "room": "2002", "ts": 1})
 	ws.send(t, streamFrame(6, relayEv(6, "1001", "别的")))
@@ -288,6 +291,9 @@ func TestRelaySearchWithTasks(t *testing.T) {
 
 // 有任务群的单个议题 (HX-AIOA #1557, 计量里的 topics/:n miss_scoped): 照存; 命中上行 ctx_relay_read what=topic; tasks 帧与 until 到期作废
 func TestRelayTopicWithTasks(t *testing.T) {
+	old := relayQuotaDelay
+	relayQuotaDelay = 20 * time.Millisecond // HX-AIOA #2109: 读记账攒进每分钟一帧的 ctx_relay_quota
+	t.Cleanup(func() { relayQuotaDelay = old })
 	k := newRelayKit(t)
 	k.hub.topicRoom = "1001"
 	k.hub.readUntil = strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
@@ -326,5 +332,53 @@ func TestRelayTopicWithTasks(t *testing.T) {
 	k.get(p)
 	if why := k.hub.whyOf("/api/v1/ctx/topics/12?format=text"); why != "miss_expired" {
 		t.Fatalf("任务群到期应 miss_expired, 实际 %q", why)
+	}
+}
+
+// HX-AIOA #2109: 一分钟内的几次命中只上行一帧 (读记账与补读同帧), 每条带读的时刻; 断线时攒着, 重连后再交, 不丢
+func TestRelayReadNotesBatched(t *testing.T) {
+	old := relayQuotaDelay
+	relayQuotaDelay = 300 * time.Millisecond
+	t.Cleanup(func() { relayQuotaDelay = old })
+	k := newRelayKit(t)
+	k.hub.topicRoom = "1001"
+	k.hub.readUntil = strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
+	k.hub.readNotes = "1001"
+	ch := k.goGet("/v1/aioa/ctx/stream?cursor=5&wait=0")
+	k.hub.nextConn(t)
+	recv(t, ch)
+	p := "/v1/aioa/ctx/topics/12?format=text"
+	k.get(p)
+	before := time.Now().UnixMilli()
+	for i := 0; i < 3; i++ {
+		if w := k.get(p); w.Header().Get(relayHeader) != "hit" {
+			t.Fatal("应命中")
+		}
+	}
+	waitFor(t, "三次命中合成一帧", func() bool {
+		k.hub.mu.Lock()
+		defer k.hub.mu.Unlock()
+		return len(k.hub.ups) == 1 && strings.Count(k.hub.ups[0], `"what":"topic"`) == 3
+	})
+	time.Sleep(2 * relayQuotaDelay)
+	k.hub.mu.Lock()
+	up := k.hub.ups[0]
+	n := len(k.hub.ups)
+	k.hub.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("不该再多帧: %d", n)
+	}
+	var f struct {
+		T     string      `json:"t"`
+		Notes []relayNote `json:"notes"`
+		Reads []relayRead `json:"reads"`
+	}
+	if err := json.Unmarshal([]byte(up), &f); err != nil || f.T != "ctx_relay_quota" || len(f.Notes) != 3 || f.Reads == nil {
+		t.Fatalf("帧不对: %s", up)
+	}
+	for _, x := range f.Notes {
+		if x.At < before || x.At > time.Now().UnixMilli() || len(x.Rooms) != 1 || x.Rooms[0] != "1001" {
+			t.Fatalf("记账不对: %+v", x)
+		}
 	}
 }
