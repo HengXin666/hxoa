@@ -289,13 +289,21 @@ type Attn = {
 ## 推送 (`push`)
 
 hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置: 面板或远程管理 `PUT push`
-`{url, secret, every}` (`url` 为 `""` 关闭; `secret` 至少 16 个字符, 同一地址再 PUT 时可省略以沿用; `every` 心跳秒数, 默认 60, 10 到 3600)。
-`GET push` → `{push: {url, every, has_secret, last_at, last_ok, last_error, sent, dropped}}`, 从不返回 secret。保存后立刻推一次心跳。
+`{url, secret, every, keepalive, batch}` (`url` 为 `""` 关闭; `secret` 至少 16 个字符, 同一地址再 PUT 时可省略以沿用; `every` 心跳秒数, 默认 60, 10 到 3600; `keepalive` 内容没变的心跳多久保活一次, 0 为每拍都推; `batch` 合批秒数, 0 到 10, 0 不合批)。
+`GET push` → `{push: {url, every, keepalive, has_secret, last_at, last_ok, last_error, sent, dropped, posts}}` (`sent` 推出的条数, `posts` 用了几个请求, 一批算一个), 从不返回 secret。保存后立刻推一次心跳。
 
 每条推送是 `POST <url>`, `Content-Type: application/json`, 头:
-`X-Hxoa-Event: heartbeat | token`, `X-Hxoa-Signature: sha256=<hex(HMAC-SHA256(secret, 原始 body))>`。
-尽力而为: 有界队列 (256), 满了丢弃并计入 `dropped`, 失败不重试 (下一次心跳带全量), 不会拖慢任何请求。
+`X-Hxoa-Event: heartbeat | token | batch`, `X-Hxoa-Signature: sha256=<hex(HMAC-SHA256(secret, 原始 body))>`。
+尽力而为: 有界队列 (256), 满了丢弃并计入 `dropped`; 连不上或 5xx 隔 2 秒重发一次 (接收方按心跳 `at` 与令牌事件去重, 重发不会生效两次), 4xx 不重发 (429 是接收方有意缓一拍), 再失败的心跳下一拍重推全量; 不会拖慢任何请求。
 2xx 以外的回复记为失败。推送里没有任何令牌密钥。
+
+合批 (`batch` > 0, HX-AIOA #1994): 发送协程拿到一条令牌事件后最多等 `batch` 秒, 把这期间排进队列的推送合成一个请求; 心跳不等, 一到就连同已排队的一起发 (同一拍的令牌事件排在心跳前面)。只有一条时照旧发单条。合批体按队列顺序, 最多 64 条, 整个体签名:
+
+```json
+{"type":"batch","at":"...","server":"hxoad/2.31.33","public_url":"https://hx.example","msgs":[{"type":"token",...},{"type":"heartbeat",...}]}
+```
+
+接收方回 400 或 404 (不认合批) 时, 这批照原样逐条重发, 之后不再合批, 直到下一次 `PUT push`。合批开着时心跳带 `"batch": <秒>`, 保活开着时带 `"keepalive": <秒>`, 接收方据此知道登记已生效。
 
 心跳:
 
