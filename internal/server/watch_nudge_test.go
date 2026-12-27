@@ -71,7 +71,7 @@ func TestWatchNudge(t *testing.T) {
 		t.Fatalf("callback %v", got)
 	}
 	// the same delivery again polls nothing
-	b.edit(func(m []map[string]any) { m[1]["toolCalls"] = []any{} })
+	b.edit(func(m []map[string]any) { m[1]["media"] = []any{"img"} })
 	if w := nudgeDo(s, q, body, watchKey, t0, "d1"); w.Code != 200 || !strings.Contains(w.Body.String(), "duplicate") {
 		t.Fatal("duplicate", w.Code, w.Body.String())
 	}
