@@ -374,7 +374,7 @@ hxoad 可以把状态推给一个接收方 (如 HX-AIOA), 省掉轮询。配置:
 
 HX-AIOA 的 Worker 收到一封信先挂到这里, 几秒内的信合成一批再进它的主 Durable Object, 不再每封叫醒一次 (HX-AIOA #2021)。只经远程管理 `/v1/admin/mailhold` (管理令牌), 不脱敏, 不记操作日志。hxoad 只在内存里挂着请求, 不落盘, 不存信。
 
-- `POST mailhold` `{key, input, now, window_ms}`: `key` 1 到 128 字节 (Worker 给每封一个随机 id), `input` 是 JSON 对象 (原样转回), 请求体不超过 6MiB, `window_ms` 0 到 10000。参数不对 400 `{error}`。收下就先回 200 头 (正文还没写), 请求挂着:
+- `POST mailhold` `{key, input, now, window_ms}`: `key` 1 到 128 字节 (Worker 给每封一个随机 id), `input` 是 JSON 对象 (原样转回), 请求体不超过 6MiB, `window_ms` 0 到 10000。参数不对 400 `{error}`。收下就先回 200 头和一个换行 (JSON 前的空白, 带 `X-Accel-Buffering: no`: 前面的 WAF / 反代只随正文转发响应头), 请求挂着:
   - 没有在收的批就开一批, 窗口 `window_ms` 到点封批; `now` 为真 (验证码信), 满 32 封或 8MiB 当场封批。
   - 同一时刻只放一批在路上: 上一批领头回报 (或 10 秒没回报) 才放下一批, 批按到达顺序。
   - 放批时剔掉已断开的请求, 把整批交给第一个还挂着的: 它的回复是 `{lead: "<批号>", items: [{key, input}, ...]}` (按到达顺序), 其余继续挂着。

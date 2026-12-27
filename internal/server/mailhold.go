@@ -161,9 +161,14 @@ func (s *Server) mailHoldRoutes(mux *http.ServeMux) {
 			writeJSON(w, 400, map[string]any{"error": "need key (1 to 128 bytes), input object and window_ms 0 to 10000"})
 			return
 		}
-		// answer the headers now: the Worker reads them as "the VPS is here", the body comes when the batch is decided
+		// answer now: the Worker reads the headers as "the VPS is here", the reply comes when the batch is decided.
+		// The WAF / reverse proxy in front (nginx-like) passes headers on only with body bytes and may buffer:
+		// send one byte of JSON whitespace with the headers and ask it not to buffer (HX-AIOA #2021).
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(200)
+		w.Write([]byte("\n"))
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,6 +138,56 @@ func TestMailHoldHeadersBeforeWindow(t *testing.T) {
 		t.Fatal("batch released before the window")
 	}
 	holdDone(t, srv, adm, r.Lead, 1)
+}
+
+// The Worker reaches hxoad through Cloudflare and the WAF on the VPS (nginx-like): it passes the
+// response headers on only together with body bytes. Headers alone (#2021 as shipped) sat there until
+// the batch closed, the Worker gave up after 3 s and every mail went the old way 3 s late.
+// holdHeadProxy forwards like that hop does, so hxoad must send a body byte right away.
+func holdHeadProxy(t *testing.T, upstream string) *httptest.Server {
+	t.Helper()
+	px := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, upstream+r.URL.Path, r.Body)
+		req.Header = r.Header.Clone()
+		res, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			w.WriteHeader(502)
+			return
+		}
+		defer res.Body.Close()
+		first := make([]byte, 1)
+		n, _ := io.ReadFull(res.Body, first) // headers wait for the first body byte
+		for k, v := range res.Header {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(res.StatusCode)
+		w.Write(first[:n])
+		w.(http.Flusher).Flush()
+		io.Copy(w, res.Body)
+	}))
+	t.Cleanup(px.Close)
+	return px
+}
+
+func TestMailHoldHeadersThroughProxy(t *testing.T) {
+	srv, adm, _ := holdSetup(t)
+	px := holdHeadProxy(t, srv.URL)
+	t0 := time.Now()
+	a := park(t, context.Background(), px, adm, "a", 1500, false)
+	if d := a.headAt.Sub(t0); d > 500*time.Millisecond {
+		t.Fatalf("headers through a proxy took %v, want them before the window closes", d)
+	}
+	r := wait(t, a, 4*time.Second)
+	if r.Lead == "" || keys(r.Items) != "a" {
+		t.Fatalf("reply %+v", r)
+	}
+	if !holdDone(t, srv, adm, r.Lead, 1) {
+		t.Fatal("done not taken")
+	}
+	b := park(t, context.Background(), px, adm, "b", 0, true)
+	if r := wait(t, b, 2*time.Second); r.Lead == "" || keys(r.Items) != "b" {
+		t.Fatalf("urgent reply through proxy %+v", r)
+	}
 }
 
 func TestMailHoldNoReportFallsBack(t *testing.T) {
