@@ -13,7 +13,7 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.31.40"
+const ServerVersion = "hxoad/2.32.0"
 
 type Server struct {
 	Store  *Store
@@ -43,6 +43,7 @@ type Server struct {
 	recycle   recycler  // reclaims agents' temp connections and worktrees (recycle.go)
 	ghd       ghDirect  // GitHub data pulled with the local gh for the browser (ghdirect.go)
 	aioa      aioaRelay // AIOA listen / patrol read replica per hxc token (aioa_relay.go)
+	desk      deskState // the KDE desktop hxoa desk drives, when there is one (desk.go)
 	// Alert receives a container copy that went quiet with unpushed edits; nil sends nothing
 	Alert Alerter
 }
@@ -98,6 +99,7 @@ type reqCtx struct {
 	obs      *obsCtx
 	ro       bool        // read only, from the login or the token in use
 	scope    []string    // paths of the token in use; empty is the whole workspace
+	limited  bool        // the login or the token in use is held to some paths
 	mask     *maskSet    // the workspace's desensitization rules; nil maps nothing
 	mw       *maskWriter // set with mask: the reply on its way out
 	op       string      // the endpoint, as the op log names it
@@ -289,7 +291,7 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		writeJSON(w, 200, proto.Hello{OK: true, Server: ServerVersion, Proto: proto.Version, Workspace: c.ws.Name,
 			Identity: c.tok.Label, Root: c.root, Mode: mode, Branch: c.branch, Base: c.base, Exec: c.ws.Exec && !strictNoExec(c), Attach: !c.ws.NoAttach, Home: s.homeName(c.ws), Pstack: pstackShown(c.pstack),
-			RO: c.ro, Paths: c.scope, HomeSync: homeSyncLine(c.homeSync)})
+			RO: c.ro, Paths: c.scope, HomeSync: homeSyncLine(c.homeSync), Desk: s.deskOn(c)})
 		return "", nil
 	})
 	// Agent 自己把 worker 分支合进用户当前分支: 与面板的合并相同, 有冲突或用户目录有未提交修改就撤销并报错
@@ -313,6 +315,7 @@ func (s *Server) AgentHandler() http.Handler {
 		} else {
 			s.Store.ByeSession(c.tok.ID, c.sess, true)
 		}
+		s.deskRest()
 		s.tokenEvent("bye", c.tok, c.ws)
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return "", nil
@@ -559,6 +562,8 @@ func (s *Server) AgentHandler() http.Handler {
 	s.aioaRelayRoutes(mux)  // AIOA listen / patrol read replica, hxc token (HX-AIOA #1409)
 	s.watchNudgeRoutes(mux) // gateway callback forwarded by the AIOA Worker, signed with the watch's hook secret (HX-AIOA #1882)
 	h("/v1/gh/attach", "gh-attach", s.ghAttach)
+	h("/v1/desk/shot", "desk-shot", s.deskShot) // KDE Plasma only; elsewhere answers as an unknown path (desk.go)
+	h("/v1/desk/act", "desk-act", s.deskAct)
 	h("/v1/ws/pull", "ws-pull", s.wsPull)
 	h("/v1/ws/push", "ws-push", s.wsPush)
 	h("/v1/ws/run", "ws-run", s.wsRun)
@@ -567,7 +572,7 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.Handle(adminPrefix, s.maskAdmin(admin))
 	mux.Handle(adminPrefixOld, s.maskAdmin(admin))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 404, proto.Error{Error: "hxoad agent API; 用 hxoa 客户端连接", Code: proto.CodeNotFound})
+		writeJSON(w, 404, unknownPath)
 	})
 	return mux
 }

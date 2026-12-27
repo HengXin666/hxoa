@@ -43,6 +43,8 @@ type config struct {
 	Remote string `json:"remote,omitempty"`
 	// Session tells this login apart from parallel ones on the same token; -H shares it
 	Session string `json:"session,omitempty"`
+	// Desk: the last Hello said hxoad drives a KDE desktop here (hxoa desk)
+	Desk bool `json:"desk,omitempty"`
 	// sess is the session this command speaks for (sessionFor), never saved
 	sess string
 }
@@ -377,6 +379,9 @@ func run(args []string) error {
 	switch cmd {
 	case "help", "guide":
 		fmt.Print(guide)
+		if c, err := loadCfg(); err == nil && c.Desk {
+			fmt.Print("\n" + deskGuide)
+		}
 		return nil
 	case "version":
 		fmt.Println("hxoa", proto.ClientVersion, "(proto", proto.Version, ")")
@@ -467,6 +472,8 @@ func run(args []string) error {
 		return cmdStart(c, rest)
 	case "shot":
 		return cmdShot(c, rest)
+	case "desk":
+		return cmdDesk(c, rest)
 	}
 	return usage("未知命令 " + cmd + ", 运行 hxoa guide 查看用法")
 }
@@ -487,6 +494,7 @@ func cmdLogin(token, base string) error {
 	if err := call(c, "GET", "/v1/hello", url.Values{"via": {"login"}}, nil, &h); err != nil {
 		return err
 	}
+	c.Desk = h.Desk
 	if err := saveCfg(c); err != nil {
 		return err
 	}
@@ -533,6 +541,9 @@ func printHello(h *proto.Hello) {
 	if h.HomeSync != "" {
 		fmt.Println(h.HomeSync)
 	}
+	if h.Desk {
+		fmt.Println("桌面操作可用 (这台机器是 KDE Plasma): hxoa desk help 看用法, 用户能看到你的虚拟光标")
+	}
 	if h.Proto != proto.Version {
 		fmt.Printf("注意: 服务端协议 %d, 客户端 %d, 请更新\n", h.Proto, proto.Version)
 	}
@@ -542,6 +553,10 @@ func cmdHello(c *config) error {
 	var h proto.Hello
 	if err := call(c, "GET", "/v1/hello", nil, nil, &h); err != nil {
 		return err
+	}
+	if c.Desk != h.Desk {
+		c.Desk = h.Desk
+		saveCfg(c)
 	}
 	printHello(&h)
 	fmt.Println(sessionLine(c))
