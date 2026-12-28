@@ -6,6 +6,7 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HengXin666/hxoa/internal/desk"
 	"github.com/HengXin666/hxoa/internal/proto"
@@ -15,6 +16,8 @@ import (
 type fakeDesk struct {
 	calls []string
 	shown []desk.Overlay
+	marks []proto.DeskMark // what Draw got, cleared by Clear
+	hold  time.Duration
 }
 
 var fakeLayout = desk.LayoutOf([]proto.DeskScreen{
@@ -24,7 +27,10 @@ var fakeLayout = desk.LayoutOf([]proto.DeskScreen{
 
 func (f *fakeDesk) Check() error                      { return nil }
 func (f *fakeDesk) Layout() (proto.DeskLayout, error) { return fakeLayout, nil }
-func (f *fakeDesk) Capture(bool) (image.Image, error) {
+func (f *fakeDesk) Capture(pointer, marks bool) (image.Image, error) {
+	if marks {
+		f.calls = append(f.calls, "shot with marks")
+	}
 	return image.NewRGBA(image.Rect(0, 0, 7932, 2541)), nil
 }
 func (f *fakeDesk) Move(p proto.DeskPoint) error {
@@ -50,6 +56,11 @@ func (f *fakeDesk) Windows() ([]proto.DeskWindow, error) {
 func (f *fakeDesk) Focus(id string) error { f.calls = append(f.calls, "focus "+id); return nil }
 func (f *fakeDesk) Show(o desk.Overlay)   { f.shown = append(f.shown, o) }
 func (f *fakeDesk) Rest()                 { f.calls = append(f.calls, "rest") }
+func (f *fakeDesk) Draw(ms []proto.DeskMark, hold time.Duration) error {
+	f.marks, f.hold = append(f.marks, ms...), hold
+	return nil
+}
+func (f *fakeDesk) Clear() int { n := len(f.marks); f.marks = nil; return n }
 
 func fmtPt(p proto.DeskPoint) string {
 	b, _ := json.Marshal([]int{int(p.X + 0.5), int(p.Y + 0.5)})

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/HengXin666/hxoa/internal/desk"
 	"github.com/HengXin666/hxoa/internal/proto"
@@ -14,7 +13,8 @@ import (
 
 // hxoa desk drives the user's KDE Plasma desktop (internal/desk) with a real
 // pointer and keyboard of hxoad's own, and the virtual cursor shows the user
-// each action as it happens. On any other machine the desk routes answer exactly as an unknown path does and
+// each action as it happens; draw only paints marks that point the user at
+// things, touching no input. On any other machine the desk routes answer exactly as an unknown path does and
 // Hello carries no desk, so nothing about it shows. Where there is a desktop,
 // a connection that may not run commands (exec off, read only, limited
 // paths, strict) is refused, checked here rather than in scopeGate so that
@@ -141,7 +141,7 @@ func (s *Server) deskShot(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	if err != nil {
 		return "", err
 	}
-	img, err := dev.Capture(req.Pointer)
+	img, err := dev.Capture(req.Pointer, req.Marks)
 	if err != nil {
 		return "", errf(proto.CodeBadRequest, "截图失败: "+err.Error())
 	}
@@ -214,229 +214,6 @@ func (d *deskState) shot(tok, id string) (desk.Shot, bool) {
 	return desk.Shot{}, false
 }
 
-// deskOp is one action: what the virtual cursor and the activity feed call
-// it, which points it takes, and how it runs. check sees the request before
-// anything moves.
-type deskOp struct {
-	label  func(r *proto.DeskActReq) string
-	points int // 0, 1 (At) or 2 (At and To); scroll's At is optional
-	check  func(r *proto.DeskActReq) error
-	run    func(x deskDo) error
-}
-
-// deskDo is one action on its way: the desktop, the request and the reply.
-type deskDo struct {
-	dev desk.Dev
-	r   *proto.DeskActReq
-	out *proto.DeskActReply
-}
-
-var deskOps = map[string]deskOp{
-	"windows": {
-		label: func(*proto.DeskActReq) string { return "" },
-		run: func(x deskDo) error {
-			ws, err := x.dev.Windows()
-			x.out.Windows = ws
-			if err == nil && ws == nil {
-				x.out.Windows = []proto.DeskWindow{}
-			}
-			return err
-		},
-	},
-	"layout": {
-		label: func(*proto.DeskActReq) string { return "" },
-		run: func(x deskDo) error {
-			l, err := x.dev.Layout()
-			x.out.Layout = &l
-			return err
-		},
-	},
-	"move": {
-		label:  func(*proto.DeskActReq) string { return "移动" },
-		points: 1,
-		run:    func(x deskDo) error { return x.dev.Move(*x.r.At) },
-	},
-	"click": {
-		label: func(r *proto.DeskActReq) string {
-			if r.Count == 2 {
-				return "双击"
-			}
-			if r.Count == 3 {
-				return "三击"
-			}
-			return map[string]string{"": "点击", "left": "点击", "right": "右键", "middle": "中键"}[r.Button]
-		},
-		points: 1,
-		check: func(r *proto.DeskActReq) error {
-			if _, ok := desk.Buttons[r.Button]; !ok {
-				return fmt.Errorf("按钮只有 left, right, middle")
-			}
-			if r.Count < 0 || r.Count > 3 {
-				return fmt.Errorf("连击次数 1 到 3")
-			}
-			return nil
-		},
-		run: func(x deskDo) error {
-			if err := x.dev.Move(*x.r.At); err != nil {
-				return err
-			}
-			time.Sleep(40 * time.Millisecond)
-			b := desk.Buttons[x.r.Button]
-			for i := 0; i < max(x.r.Count, 1); i++ {
-				if err := x.dev.Button(b, true); err != nil {
-					return err
-				}
-				time.Sleep(30 * time.Millisecond)
-				if err := x.dev.Button(b, false); err != nil {
-					return err
-				}
-				time.Sleep(60 * time.Millisecond)
-			}
-			return nil
-		},
-	},
-	"drag": {
-		label:  func(*proto.DeskActReq) string { return "拖动" },
-		points: 2,
-		run: func(x deskDo) error {
-			dev, r := x.dev, x.r
-			if err := dev.Move(*r.At); err != nil {
-				return err
-			}
-			time.Sleep(40 * time.Millisecond)
-			if err := dev.Button(desk.Left, true); err != nil {
-				return err
-			}
-			const steps = 15
-			for i := 1; i <= steps; i++ {
-				time.Sleep(20 * time.Millisecond)
-				f := float64(i) / steps
-				p := proto.DeskPoint{X: r.At.X + (r.To.X-r.At.X)*f, Y: r.At.Y + (r.To.Y-r.At.Y)*f}
-				if err := dev.Move(p); err != nil {
-					dev.Button(desk.Left, false)
-					return err
-				}
-			}
-			time.Sleep(60 * time.Millisecond)
-			return dev.Button(desk.Left, false)
-		},
-	},
-	"scroll": {
-		label: func(*proto.DeskActReq) string { return "滚动" },
-		check: func(r *proto.DeskActReq) error {
-			if r.DX == 0 && r.DY == 0 {
-				return fmt.Errorf("滚动要给格数, 正数向下 / 向右")
-			}
-			if abs(r.DX) > 50 || abs(r.DY) > 50 {
-				return fmt.Errorf("一次最多滚 50 格")
-			}
-			return nil
-		},
-		run: func(x deskDo) error {
-			if x.r.At != nil {
-				if err := x.dev.Move(*x.r.At); err != nil {
-					return err
-				}
-				time.Sleep(40 * time.Millisecond)
-			}
-			for dx, dy := x.r.DX, x.r.DY; dx != 0 || dy != 0; dx, dy = dx-sign(dx), dy-sign(dy) {
-				if err := x.dev.Wheel(sign(dx), sign(dy)); err != nil {
-					return err
-				}
-				time.Sleep(25 * time.Millisecond)
-			}
-			return nil
-		},
-	},
-	"key": {
-		label: func(r *proto.DeskActReq) string { return "按键 " + strings.ToLower(r.Keys) },
-		check: func(r *proto.DeskActReq) error { _, err := desk.ParseChord(r.Keys); return err },
-		run: func(x deskDo) error {
-			c, _ := desk.ParseChord(x.r.Keys)
-			return x.dev.Chord(c)
-		},
-	},
-	"type": {
-		label: func(r *proto.DeskActReq) string { return fmt.Sprintf("输入 %d 字", utf8.RuneCountInString(r.Text)) },
-		check: func(r *proto.DeskActReq) error {
-			if r.Text == "" {
-				return fmt.Errorf("没有给要输入的文字")
-			}
-			if len(r.Text) > 64<<10 {
-				return fmt.Errorf("一次最多输入 64KB")
-			}
-			_, err := desk.ParseChord(pasteKey(r))
-			return err
-		},
-		run: func(x deskDo) error {
-			c, _ := desk.ParseChord(pasteKey(x.r))
-			note, err := x.dev.Paste(x.r.Text, c)
-			x.out.Note = note
-			return err
-		},
-	},
-	"focus": {
-		label: func(*proto.DeskActReq) string { return "切换窗口" },
-		check: func(r *proto.DeskActReq) error {
-			if strings.TrimSpace(r.Window) == "" {
-				return fmt.Errorf("要给窗口 id 或标题里的一段")
-			}
-			return nil
-		},
-		run: func(x deskDo) error {
-			ws, err := x.dev.Windows()
-			if err != nil {
-				return err
-			}
-			w, err := pickWindow(ws, x.r.Window)
-			if err != nil {
-				return err
-			}
-			x.out.Windows = []proto.DeskWindow{w}
-			return x.dev.Focus(w.ID)
-		},
-	},
-}
-
-func pasteKey(r *proto.DeskActReq) string {
-	if r.PasteKey == "" {
-		return "ctrl+v"
-	}
-	return r.PasteKey
-}
-
-// pickWindow finds a window by its id, or by the one title that contains q.
-func pickWindow(ws []proto.DeskWindow, q string) (proto.DeskWindow, error) {
-	var hits []proto.DeskWindow
-	for _, w := range ws {
-		if w.ID == q {
-			return w, nil
-		}
-		if strings.Contains(strings.ToLower(w.Title), strings.ToLower(q)) {
-			hits = append(hits, w)
-		}
-	}
-	switch len(hits) {
-	case 1:
-		return hits[0], nil
-	case 0:
-		return proto.DeskWindow{}, fmt.Errorf("没有标题含 %q 的窗口, hxoa desk windows 看列表", q)
-	}
-	return proto.DeskWindow{}, fmt.Errorf("有 %d 个窗口标题含 %q, 用 id", len(hits), q)
-}
-
-func sign(n int) int {
-	switch {
-	case n > 0:
-		return 1
-	case n < 0:
-		return -1
-	}
-	return 0
-}
-
-func abs(n int) int { return n * sign(n) }
-
 func (s *Server) deskAct(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 	dev, err := s.deskGate(w, r, c)
 	if err != nil {
@@ -450,6 +227,9 @@ func (s *Server) deskAct(w http.ResponseWriter, r *http.Request, c *reqCtx) (str
 	if !ok {
 		return req.Op, errf(proto.CodeBadRequest, "没有桌面动作 "+req.Op)
 	}
+	if req.Op != "draw" {
+		req.Marks = nil
+	}
 	if err := s.deskPoints(dev, c, &req, op.points); err != nil {
 		return req.Op, err
 	}
@@ -462,7 +242,7 @@ func (s *Server) deskAct(w http.ResponseWriter, r *http.Request, c *reqCtx) (str
 	d.act.Lock()
 	defer d.act.Unlock()
 	label := op.label(&req)
-	if label != "" {
+	if label != "" && !op.paint {
 		// the cursor goes where the pointer goes: a drag shows its start, then its end
 		dev.Show(desk.Overlay{At: req.At, Label: label, Click: req.Op == "click"})
 	}
@@ -470,7 +250,7 @@ func (s *Server) deskAct(w http.ResponseWriter, r *http.Request, c *reqCtx) (str
 	if err := op.run(deskDo{dev: dev, r: &req, out: &out}); err != nil {
 		return deskTarget(&req, label), errf(proto.CodeBadRequest, err.Error())
 	}
-	if label != "" && req.To != nil {
+	if label != "" && !op.paint && req.To != nil {
 		dev.Show(desk.Overlay{At: req.To, Label: label})
 	}
 	if req.To != nil {
@@ -482,11 +262,10 @@ func (s *Server) deskAct(w http.ResponseWriter, r *http.Request, c *reqCtx) (str
 	return deskTarget(&req, label), nil
 }
 
-// deskPoints maps At and To from shot pixels to logical points and holds
-// them to the screens.
+// deskPoints maps At, To and the marks' points from shot pixels to logical
+// points and holds them to the screens.
 func (s *Server) deskPoints(dev desk.Dev, c *reqCtx, req *proto.DeskActReq, need int) error {
-	pts := []**proto.DeskPoint{&req.At, &req.To}
-	for i, p := range pts {
+	for i, p := range []**proto.DeskPoint{&req.At, &req.To} {
 		if i < need && *p == nil {
 			return errf(proto.CodeBadRequest, req.Op+" 要给坐标")
 		}
@@ -494,7 +273,18 @@ func (s *Server) deskPoints(dev desk.Dev, c *reqCtx, req *proto.DeskActReq, need
 			*p = nil
 		}
 	}
-	if req.At == nil && req.To == nil {
+	var pts []*proto.DeskPoint
+	for _, p := range []*proto.DeskPoint{req.At, req.To} {
+		if p != nil {
+			pts = append(pts, p)
+		}
+	}
+	for i := range req.Marks {
+		for j := range req.Marks[i].Pts {
+			pts = append(pts, &req.Marks[i].Pts[j])
+		}
+	}
+	if len(pts) == 0 {
 		return nil
 	}
 	if req.Shot != "" {
@@ -503,14 +293,10 @@ func (s *Server) deskPoints(dev desk.Dev, c *reqCtx, req *proto.DeskActReq, need
 			return errf(proto.CodeBadRequest, "没有截图 "+req.Shot+" (只记最近 32 张), 先 hxoa desk shot")
 		}
 		for _, p := range pts {
-			if *p == nil {
-				continue
+			if !sh.Inside(*p) {
+				return errf(proto.CodeBadRequest, fmt.Sprintf("%.0f,%.0f 不在截图 %s 上", p.X, p.Y, req.Shot))
 			}
-			if !sh.Inside(**p) {
-				return errf(proto.CodeBadRequest, fmt.Sprintf("%.0f,%.0f 不在截图 %s 上", (*p).X, (*p).Y, req.Shot))
-			}
-			l := sh.Logical(**p)
-			*p = &l
+			*p = sh.Logical(*p)
 		}
 	}
 	l, err := dev.Layout()
@@ -518,8 +304,8 @@ func (s *Server) deskPoints(dev desk.Dev, c *reqCtx, req *proto.DeskActReq, need
 		return errf(proto.CodeBadRequest, err.Error())
 	}
 	for _, p := range pts {
-		if *p != nil && desk.ScreenAt(l, **p) == "" {
-			return errf(proto.CodeBadRequest, fmt.Sprintf("%.0f,%.0f 不在任何屏幕上 (%s)", (*p).X, (*p).Y, deskScreens(l)))
+		if desk.ScreenAt(l, *p) == "" {
+			return errf(proto.CodeBadRequest, fmt.Sprintf("%.0f,%.0f 不在任何屏幕上 (%s)", p.X, p.Y, deskScreens(l)))
 		}
 	}
 	return nil
@@ -545,6 +331,11 @@ func deskTarget(r *proto.DeskActReq, label string) string {
 	}
 	if r.To != nil {
 		t += fmt.Sprintf(" -> %.0f,%.0f", r.To.X, r.To.Y)
+	}
+	for _, m := range r.Marks {
+		if len(m.Pts) > 0 {
+			t += fmt.Sprintf(" %s %.0f,%.0f", m.Kind, m.Pts[0].X, m.Pts[0].Y)
+		}
 	}
 	if r.Shot != "" {
 		t += " (按 " + r.Shot + ")"

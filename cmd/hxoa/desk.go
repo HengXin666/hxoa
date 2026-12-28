@@ -91,12 +91,67 @@ var deskCmds = map[string]deskCmd{
 		return &proto.DeskActReq{Op: "type", Text: strings.Join(f.pos, " "), PasteKey: f.str("paste-key")}, nil
 	}},
 	"windows": {"windows", nil, func(f *flags) (*proto.DeskActReq, error) { return &proto.DeskActReq{Op: "windows"}, nil }},
+	"draw": {"draw arrow X1,Y1 X2,Y2 | circle|box|underline x,y,w,h | text X,Y \"文字\" [--text 旁注] [--color red|blue|green|orange] [--hold 秒] [--in s3]",
+		[]string{"in", "text", "color", "hold"}, buildDraw},
+	"clear": {"clear", nil, func(f *flags) (*proto.DeskActReq, error) { return &proto.DeskActReq{Op: "clear"}, nil }},
 	"focus": {"focus <窗口 id 或标题片段>", nil, func(f *flags) (*proto.DeskActReq, error) {
 		if len(f.pos) == 0 {
 			return nil, errors.New("要给窗口 id 或标题片段")
 		}
 		return &proto.DeskActReq{Op: "focus", Window: strings.Join(f.pos, " ")}, nil
 	}},
+}
+
+// buildDraw is one mark: an arrow from its tail to its tip, a rectangle to
+// circle, box or underline, or words in a bubble at a point.
+func buildDraw(f *flags) (*proto.DeskActReq, error) {
+	if len(f.pos) < 2 {
+		return nil, errors.New("要给种类和位置")
+	}
+	kind, args := f.pos[0], f.pos[1:]
+	m := proto.DeskMark{Kind: kind, Text: f.str("text"), Color: f.str("color")}
+	switch kind {
+	case "arrow":
+		if len(args) != 2 {
+			return nil, errors.New("arrow 要尾和尖两个坐标")
+		}
+		for _, a := range args {
+			p, err := parsePoint(a)
+			if err != nil {
+				return nil, err
+			}
+			m.Pts = append(m.Pts, *p)
+		}
+	case "circle", "box", "underline":
+		if len(args) != 1 {
+			return nil, errors.New(kind + " 要一个区域 x,y,w,h")
+		}
+		r, err := parseRect(args[0])
+		if err != nil {
+			return nil, err
+		}
+		m.Pts = []proto.DeskPoint{{X: r.X, Y: r.Y}, {X: r.X + r.W, Y: r.Y + r.H}}
+	case "text":
+		if len(args) < 2 {
+			return nil, errors.New("text 要坐标和文字")
+		}
+		p, err := parsePoint(args[0])
+		if err != nil {
+			return nil, err
+		}
+		m.Pts, m.Text = []proto.DeskPoint{*p}, strings.Join(args[1:], " ")
+	default:
+		return nil, fmt.Errorf("种类只有 arrow, circle, box, underline, text, 没有 %s", kind)
+	}
+	r := &proto.DeskActReq{Op: "draw", Marks: []proto.DeskMark{m}}
+	if h := f.str("hold"); h != "" {
+		v, err := strconv.ParseFloat(h, 64)
+		if err != nil || v <= 0 {
+			return nil, errors.New("--hold 是秒数, 如 20")
+		}
+		r.Hold = v
+	}
+	return r, nil
 }
 
 func onePoint(f *flags) (*proto.DeskPoint, error) {
@@ -217,7 +272,7 @@ func printDeskAct(req *proto.DeskActReq, r *proto.DeskActReply) {
 
 func cmdDeskShot(c *config, args []string) error {
 	f := parse(args, "screen", "region", "scale", "o")
-	req := &proto.DeskShotReq{Screen: f.str("screen"), Window: f.has("window"), Pointer: f.has("pointer")}
+	req := &proto.DeskShotReq{Screen: f.str("screen"), Window: f.has("window"), Pointer: f.has("pointer"), Marks: f.has("marks")}
 	if s := f.str("region"); s != "" {
 		r, err := parseRect(s)
 		if err != nil {

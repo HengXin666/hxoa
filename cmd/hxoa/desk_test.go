@@ -27,6 +27,10 @@ func TestDeskCommandTable(t *testing.T) {
 		{[]string{"type", "你好", "世界", "--paste-key", "ctrl+shift+v"}, proto.DeskActReq{Op: "type", Text: "你好 世界", PasteKey: "ctrl+shift+v"}},
 		{[]string{"focus", "Firefox"}, proto.DeskActReq{Op: "focus", Window: "Firefox"}},
 		{[]string{"windows"}, proto.DeskActReq{Op: "windows"}},
+		{[]string{"draw", "arrow", "10,20", "300,400", "--text", "点这里", "--in", "s3"}, proto.DeskActReq{Op: "draw", Shot: "s3", Marks: []proto.DeskMark{{Kind: "arrow", Pts: []proto.DeskPoint{{X: 10, Y: 20}, {X: 300, Y: 400}}, Text: "点这里"}}}},
+		{[]string{"draw", "circle", "100,200,50,20", "--color", "blue", "--hold", "30"}, proto.DeskActReq{Op: "draw", Hold: 30, Marks: []proto.DeskMark{{Kind: "circle", Pts: []proto.DeskPoint{{X: 100, Y: 200}, {X: 150, Y: 220}}, Color: "blue"}}}},
+		{[]string{"draw", "text", "40,50", "先点", "保存"}, proto.DeskActReq{Op: "draw", Marks: []proto.DeskMark{{Kind: "text", Pts: []proto.DeskPoint{{X: 40, Y: 50}}, Text: "先点 保存"}}}},
+		{[]string{"clear"}, proto.DeskActReq{Op: "clear"}},
 	} {
 		dc := deskCmds[c.args[0]]
 		f := parse(c.args[1:], dc.vals...)
@@ -41,7 +45,8 @@ func TestDeskCommandTable(t *testing.T) {
 			t.Fatalf("%v:\n got %s\nwant %s", c.args, a, b)
 		}
 	}
-	for _, bad := range [][]string{{"move"}, {"move", "10"}, {"click", "a,b"}, {"drag", "1,2"}, {"scroll", "x"}, {"key"}, {"type"}, {"focus"}} {
+	for _, bad := range [][]string{{"move"}, {"move", "10"}, {"click", "a,b"}, {"drag", "1,2"}, {"scroll", "x"}, {"key"}, {"type"}, {"focus"},
+		{"draw", "arrow", "1,2"}, {"draw", "box", "1,2"}, {"draw", "text", "1,2"}, {"draw", "star", "1,2"}, {"draw", "underline", "1,2,3,4", "--hold", "x"}} {
 		dc := deskCmds[bad[0]]
 		if _, err := dc.build(parse(bad[1:], dc.vals...)); err == nil {
 			t.Fatalf("%v should be refused", bad)

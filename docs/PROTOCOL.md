@@ -68,7 +68,7 @@ hxoad 在 Linux 上探测用户的 KDE Plasma (Wayland) 会话, 用来截图和�
 
 坐标是 KDE 逻辑像素, 整个桌面一个坐标系 (kscreen 的排布, 多屏多缩放), 布局是 `{screens:[{name, rect:{x,y,w,h}, scale}], box}`, 屏幕逻辑尺寸 = 当前模式尺寸 / 缩放 (转 90° 的对调宽高)。
 
-- `shot` `{screen, region:{x,y,w,h}, window, scale, pointer}` → `{id, jpeg, w, h, crop, scale, layout}`。spectacle `-b -n -f` 拍整个桌面 (图像对布局包围盒是统一倍数, 两块屏 1.5x / 1.7x 时是 2 倍), 按 `screen` (名字或从 1 起的序号) / `window` (活动窗口的外框) / `region` 裁剪, 缩放到 `scale` (每逻辑像素的图像像素; 缺省让最长边不超过 1920, 不超过截图原始分辨率), 面积平均缩小后编 JPEG (`jpeg` 在 JSON 里是 base64, 不受 exec 64K 输出上限影响)。拍的时候虚拟光标先隐藏。hxoad 为每个令牌记最近 32 张图的 `{crop, scale}`: 逻辑坐标 = crop 起点 + 图上像素 / scale。
+- `shot` `{screen, region:{x,y,w,h}, window, scale, pointer, marks}` → `{id, jpeg, w, h, crop, scale, layout}`。spectacle `-b -n -f` 拍整个桌面 (图像对布局包围盒是统一倍数, 两块屏 1.5x / 1.7x 时是 2 倍), 按 `screen` (名字或从 1 起的序号) / `window` (活动窗口的外框) / `region` 裁剪, 缩放到 `scale` (每逻辑像素的图像像素; 缺省让最长边不超过 1920, 不超过截图原始分辨率), 面积平均缩小后编 JPEG (`jpeg` 在 JSON 里是 base64, 不受 exec 64K 输出上限影响)。拍的时候虚拟光标先隐藏, 标注也先隐藏, `marks: true` 时留着标注。hxoad 为每个令牌记最近 32 张图的 `{crop, scale}`: 逻辑坐标 = crop 起点 + 图上像素 / scale。
 - `act` `{op, ...}` → `{at, note, windows, layout}`。动作直接用真实的指针和键盘, 默认可用:
 
 | op | 读的字段 | 做什么 |
@@ -80,12 +80,18 @@ hxoad 在 Linux 上探测用户的 KDE Plasma (Wayland) 会话, 用来截图和�
 | `key` | `keys` | 组合键 (如 `ctrl+shift+t`, US 键位) |
 | `type` | `text`, `paste_key` (缺省 `ctrl+v`) | wl-copy 放进文字, 按粘贴键, 350ms 后还原原剪贴板; 不经输入法 |
 | `focus` | `window` (id 或标题片段) | KWin 激活那个窗口 |
+| `draw` | `marks` (1-20 条 `{kind, pts, text, color}`), `hold` (秒, 0 为 8, 最长 120) | 只在遮罩上画手绘标注, 不动指针, 键盘, 焦点和剪贴板, 不建 uinput 设备 |
+| `clear` | | 清掉所有标注, `note` 写清了几条 |
 | `windows` | | KWin 的普通窗口: `{id, title, app, pid, rect, client, active, minimized}` |
 | `layout` | | 只回 `layout` |
 
-`shot` 有值时 `at` / `to` 是那张图上的像素, 换算后不在任何屏幕上就拒绝。指针和键盘是 hxoad 用 `/dev/uinput` 建的两个虚拟设备 (`EV_ABS` 0..32767 的绝对指针映射到整个逻辑包围盒, 没有加速, 实测两块屏落点误差 0 像素; 键盘和滚轮), 第一次动作时建, 闲 10 分钟删掉。窗口列表和切换是临时加载的 KWin 脚本 (qdbus `org.kde.KWin /Scripting loadScript`, 脚本 `print` 带随机标记的 JSON, 从 `journalctl --user` 读回, 再卸载)。
+`draw` 的 `kind` 与 `pts`: `arrow` 两点 (尾, 尖), `circle` / `box` / `underline` 两点 (要标的矩形的两角), `text` 一点 (气泡左上角) 且 `text` 必填; 其他种类的 `text` 是旁注 (箭头尾部外侧, 矩形下方, 贴屏幕底边时放上方); 旁注和气泡出了屏幕边就挪回第一个点所在的屏内; 文字最多 200 字; `color` 是 `red` (缺省) / `blue` / `green` / `orange`。别的 op 忽略 `marks`。
+
+`shot` 有值时 `at` / `to` 和标注的每个点都是那张图上的像素, 换算后不在任何屏幕上就拒绝。指针和键盘是 hxoad 用 `/dev/uinput` 建的两个虚拟设备 (`EV_ABS` 0..32767 的绝对指针映射到整个逻辑包围盒, 没有加速, 实测两块屏落点误差 0 像素; 键盘和滚轮), 第一次动作时建, 闲 10 分钟删掉。窗口列表和切换是临时加载的 KWin 脚本 (qdbus `org.kde.KWin /Scripting loadScript`, 脚本 `print` 带随机标记的 JSON, 从 `journalctl --user` 读回, 再卸载)。
 
 虚拟光标让用户看到 AI 在做什么: 第一个带位置或标签的动作时, hxoad 起 Qt 6 的 `qml` (qt6-declarative) 跑内嵌的 `overlay.qml`, 每块屏一个 layer-shell (layer-shell-qt) 的 Overlay 层, 输入穿透, 不要键盘, 不抢焦点; 没有 layer-shell 模块时去掉那几行, 退成普通的无边框穿透窗口。它每 40ms 读一次 `<运行目录>/hxoa-desk/overlay.json` (原子替换): 蓝色圆环跟着真实指针滑到动作的坐标 (拖动先到起点再到终点), 点击时一圈水波纹, 旁边标签写「AI · 点击」「AI · 输入 12 字」「AI · 按键 ctrl+a」等; 5 秒没动作淡出, 2 分钟没动作或任一会话 `bye` 时退出; 截图时先隐藏。没有 `qml` 时照常操作, 只是没有光标。
+
+标注画在同一个遮罩进程里: `overlay.json` 多 `marks: [{id, kind, pts, text, color (色值), until (unix 毫秒)}]` (只留没过期的, 最多 20 条, 超了丢最旧的) 和 `hide_marks`。qml 按 `id` 定种子生成抖动折线 (箭头和线带一点弧度, 圈画过头一截, 框的边在角上出头), 白边衬底, 450ms 从头画到尾, 到 `until` 前 700ms 淡出; 文字用装了的楷体或手写字体 (LXGW WenKai, KaiTi, STKaiti, Comic Sans MS 等, 都没有就用默认字体), `text` 种类外面套一个手绘的白底气泡。进程在最后一条标注淡出 5 秒后才可能因空闲退出; `clear` 让它立即退出, 下一个动作或标注再起。
 
 每个 `act` / `shot` 记进操作记录和实时活动 (`desk-act` / `desk-shot`, 目标写动作和坐标, 不写输入的文字), 归到当前会话进行中的计划项。
 
