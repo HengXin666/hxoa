@@ -1,12 +1,13 @@
 // Package desk drives a KDE Plasma desktop on Wayland for hxoa desk: an
 // absolute uinput pointer and keyboard, spectacle screenshots, clipboard
 // pastes, KWin scripts for windows, and a click-through overlay that shows the
-// user where the AI points. Probe finds out whether this machine has one;
+// user where the AI points and the marks it draws. Probe finds out whether this machine has one;
 // everything else is reached through Dev.
 package desk
 
 import (
 	"image"
+	"time"
 
 	"github.com/HengXin666/hxoa/internal/proto"
 )
@@ -17,8 +18,9 @@ type Dev interface {
 	Check() error
 	Layout() (proto.DeskLayout, error)
 	// Capture shoots the whole desktop; the image covers Layout().Box at one
-	// uniform factor. The overlay is hidden while it runs.
-	Capture(pointer bool) (image.Image, error)
+	// uniform factor. The virtual cursor is hidden while it runs, and the
+	// drawn marks too unless marks is set.
+	Capture(pointer, marks bool) (image.Image, error)
 	Move(p proto.DeskPoint) error
 	Button(b Button, down bool) error
 	Wheel(dx, dy int) error
@@ -28,8 +30,14 @@ type Dev interface {
 	Paste(text string, paste Chord) (note string, err error)
 	Windows() ([]proto.DeskWindow, error)
 	Focus(id string) error
-	// Show moves the virtual cursor; Rest takes it away.
+	// Show moves the virtual cursor; Rest takes it and the marks away.
 	Show(o Overlay)
+	// Draw adds marks to the overlay, checked by the caller, each fading
+	// after hold; nothing else on the desktop is touched. It fails when the
+	// overlay cannot run.
+	Draw(marks []proto.DeskMark, hold time.Duration) error
+	// Clear takes the marks away and says how many were still up.
+	Clear() int
 	Rest()
 }
 

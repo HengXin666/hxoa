@@ -290,9 +290,9 @@ func (k *kde) Layout() (proto.DeskLayout, error) {
 	return l, nil
 }
 
-func (k *kde) Capture(pointer bool) (image.Image, error) {
-	k.ov.hide(true)
-	defer k.ov.hide(false)
+func (k *kde) Capture(pointer, marks bool) (image.Image, error) {
+	k.ov.hide(true, marks)
+	defer k.ov.hide(false, false)
 	f := filepath.Join(k.dir, fmt.Sprintf("shot-%d.png", time.Now().UnixNano()))
 	defer os.Remove(f)
 	args := []string{"-b", "-n", "-f", "-o", f}
@@ -419,3 +419,9 @@ func (k *kde) Chord(c Chord) error {
 func (k *kde) Rest() { k.ov.stop() }
 
 func (k *kde) Show(o Overlay) { k.ov.show(k, o) }
+
+func (k *kde) Draw(marks []proto.DeskMark, hold time.Duration) error {
+	return k.ov.draw(k, marks, hold)
+}
+
+func (k *kde) Clear() int { return k.ov.clear() }

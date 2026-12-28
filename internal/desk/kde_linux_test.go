@@ -1,9 +1,15 @@
 package desk
 
 import (
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 // kscreen-doctor -j of the user's desk, trimmed to the fields read.
@@ -87,5 +93,35 @@ func TestClipTypeKeepsContent(t *testing.T) {
 		if got := clipType(c.types); got != c.want {
 			t.Fatalf("%v: %s, want %s", c.types, got, c.want)
 		}
+	}
+}
+
+// The state file carries the marks still up, newest last and at most
+// maxMarks, with their paint color; faded ones drop out on the next write.
+func TestOverlayMarksState(t *testing.T) {
+	o := &overlay{path: filepath.Join(t.TempDir(), "overlay.json")}
+	pt := []proto.DeskPoint{{X: 10, Y: 20}, {X: 30, Y: 40}}
+	o.add([]proto.DeskMark{{Kind: "box", Pts: pt}}, -time.Second)
+	for i := 0; i < maxMarks+4; i++ {
+		o.add([]proto.DeskMark{{Kind: "arrow", Pts: pt, Text: "点这里", Color: "blue"}}, 30*time.Second)
+	}
+	o.write()
+	b, err := os.ReadFile(o.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got overlayState
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Marks) != maxMarks || got.Marks[0].ID != 6 || got.Marks[maxMarks-1].ID != maxMarks+5 {
+		t.Fatalf("marks %d, ids %d..%d", len(got.Marks), got.Marks[0].ID, got.Marks[len(got.Marks)-1].ID)
+	}
+	m := got.Marks[0]
+	if m.Color != "#2d7ff9" || m.Text != "点这里" || m.Until < time.Now().Add(25*time.Second).UnixMilli() {
+		t.Fatalf("mark %+v", m)
+	}
+	if n := o.clear(); n != maxMarks || o.state.Marks != nil {
+		t.Fatalf("clear said %d, left %d", n, len(o.state.Marks))
 	}
 }

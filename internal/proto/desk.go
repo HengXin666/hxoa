@@ -35,6 +35,7 @@ type DeskShotReq struct {
 	Window  bool      `json:"window,omitempty"`
 	Scale   float64   `json:"scale,omitempty"`
 	Pointer bool      `json:"pointer,omitempty"`
+	Marks   bool      `json:"marks,omitempty"` // keep the drawn marks in the shot
 }
 
 // DeskShot is a JPEG and how its pixels map back: logical = Crop.X + px/Scale.
@@ -57,7 +58,8 @@ type DeskPoint struct {
 
 // DeskActReq is one action, each op reading only its own fields: windows and
 // layout only read; move, click, drag, scroll, key, type and focus drive the
-// desktop with hxoad's own pointer and keyboard, as a person would.
+// desktop with hxoad's own pointer and keyboard, as a person would; draw and
+// clear only paint on the click-through overlay.
 type DeskActReq struct {
 	Op       string     `json:"op"`
 	At       *DeskPoint `json:"at,omitempty"`   // move, click, drag start, scroll
@@ -71,6 +73,40 @@ type DeskActReq struct {
 	Text     string     `json:"text,omitempty"`      // type
 	PasteKey string     `json:"paste_key,omitempty"` // type: the chord that pastes, ctrl+v when empty
 	Window   string     `json:"window,omitempty"`    // focus: an id or part of a title
+	Marks    []DeskMark `json:"marks,omitempty"`     // draw
+	Hold     float64    `json:"hold,omitempty"`      // draw: seconds before the marks fade, 0 for the default
+}
+
+// DeskMark is one hand-drawn mark. Pts are, by Kind: arrow tail and tip;
+// circle, box and underline two corners of the rectangle they mark; text the
+// top left of its bubble. Text is the bubble's words for text and a note
+// beside the mark for the others. Color is a name from DeskMarkColors.
+type DeskMark struct {
+	Kind  string      `json:"kind"`
+	Pts   []DeskPoint `json:"pts"`
+	Text  string      `json:"text,omitempty"`
+	Color string      `json:"color,omitempty"`
+}
+
+// DeskMarkKinds is how many points each kind takes and whether it needs text.
+var DeskMarkKinds = map[string]struct {
+	Points   int
+	NeedText bool
+}{
+	"arrow":     {2, false},
+	"circle":    {2, false},
+	"box":       {2, false},
+	"underline": {2, false},
+	"text":      {1, true},
+}
+
+// DeskMarkColors maps the color names a mark may use to what the overlay paints; "" is red.
+var DeskMarkColors = map[string]string{
+	"":       "#e5383b",
+	"red":    "#e5383b",
+	"blue":   "#2d7ff9",
+	"green":  "#2f9e44",
+	"orange": "#f08c00",
 }
 
 // DeskWindow is one window KWin manages.
