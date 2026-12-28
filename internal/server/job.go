@@ -93,6 +93,7 @@ type job struct {
 	notify   func(*job) // set when a foreground exec went to the background
 	handing  bool       // readers stop and keep the pipes for the next image
 	strict   bool       // runs in a strict sandbox: its processes may not reach hxoad (strict_guard.go)
+	app      *ghAppRun  // the GitHub App token it runs with, masked in its output (ghapp_env.go)
 }
 
 // detach registers fn to run when the job ends. It reports false when the
@@ -126,7 +127,7 @@ func shell() string {
 	return "/bin/sh"
 }
 
-func startJob(root, owner string, req *proto.ExecReq, box *execBox, onDone func(*job)) (*job, error) {
+func startJob(root, owner string, req *proto.ExecReq, box *execBox, app *ghAppRun, onDone func(*job)) (*job, error) {
 	dir := root
 	if req.Dir != "" {
 		d, err := resolve(root, req.Dir, false)
@@ -152,6 +153,7 @@ func startJob(root, owner string, req *proto.ExecReq, box *execBox, onDone func(
 			cmd = exec.Command(box.argv[0], box.argv[1:]...)
 			cmd.Dir, cmd.Env = dir, box.env
 		}
+		cmd.Env = app.env(cmd.Env)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if req.Stdin != "" {
 			cmd.Stdin = strings.NewReader(req.Stdin)
@@ -192,7 +194,7 @@ func startJob(root, owner string, req *proto.ExecReq, box *execBox, onDone func(
 	}
 	j := &job{id: id, owner: owner, pid: cmd.Process.Pid, stdout: &capBuf{}, stderr: &capBuf{},
 		pipes: [2]*os.File{outR, errR}, started: time.Now(), deadline: time.Now().Add(time.Duration(t) * time.Second), done: make(chan struct{}),
-		strict: box != nil}
+		strict: box != nil, app: app}
 	jobs.Store(j.id, j)
 	j.run(onDone, func() (int, error) {
 		err := cmd.Wait()
@@ -305,8 +307,8 @@ func (j *job) reply() *proto.ExecReply {
 		r.Running = true
 		r.Millis = time.Since(j.started).Milliseconds()
 	}
-	r.Stdout = j.stdout.String()
-	r.Stderr = j.stderr.String()
+	r.Stdout = j.app.mask(j.stdout.String())
+	r.Stderr = j.app.mask(j.stderr.String())
 	r.Truncated = j.stdout.truncated || j.stderr.truncated
 	return r
 }
@@ -316,15 +318,16 @@ func (j *job) reply() *proto.ExecReply {
 // and onDetach runs when it ends (to tell the agent on its next call). A hot
 // upgrade starting turns it into a job at once, so the request can finish.
 func doExec(root, owner string, req *proto.ExecReq, onDone, onDetach func(*job)) (*proto.ExecReply, error) {
-	return doExecIn(root, owner, req, nil, onDone, onDetach)
+	return doExecIn(root, owner, req, nil, nil, onDone, onDetach)
 }
 
-// doExecIn is doExec started in box (a strict sandbox), or as usual when nil.
-func doExecIn(root, owner string, req *proto.ExecReq, box *execBox, onDone, onDetach func(*job)) (*proto.ExecReply, error) {
+// doExecIn is doExec started in box (a strict sandbox), or as usual when nil,
+// with the GitHub App's token and identity when app is set
+func doExecIn(root, owner string, req *proto.ExecReq, box *execBox, app *ghAppRun, onDone, onDetach func(*job)) (*proto.ExecReply, error) {
 	if strings.TrimSpace(req.Cmd) == "" {
 		return nil, errf(proto.CodeBadRequest, "命令为空")
 	}
-	j, err := startJob(root, owner, req, box, onDone)
+	j, err := startJob(root, owner, req, box, app, onDone)
 	if err != nil {
 		return nil, err
 	}
