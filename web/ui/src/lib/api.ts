@@ -470,3 +470,13 @@ export type ActLink = {
 
 export type AttnKind = "exec_failed" | "gate_failed" | "skip_check" | "denied" | "long_exec" | "stalled" | "copy_offline";
 export type Attn = { kind: AttnKind; at: string; text: string };
+
+/** GET /api/gh-app: the GitHub App the agents' gh and git act as. Never carries the token or the key, only the key's path */
+export type GhApp = {
+  configured: boolean;
+  path: string;
+  data_dir: string;
+  error?: string;
+  app?: { app_id: number; slug: string; installation_id: number; account: string; bot: string; bot_email: string; key_path: string };
+  token?: { expires: string; all: boolean; repos?: string[] };
+};

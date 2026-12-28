@@ -17,6 +17,18 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
     "/api/ops": () => ({ ops: [] }),
     "/api/observe": () => observeFixture(Date.now()),
     "/api/update": () => ({ update: null }),
+    "/api/gh-app": () => ({
+      gh_app:
+        mode === "empty"
+          ? { configured: false, path: "/home/dev/.config/hxoad/github-app.json", data_dir: "/home/dev/.config/hxoad" }
+          : {
+              configured: true,
+              path: "/home/dev/.config/hxoad/github-app.json",
+              data_dir: "/home/dev/.config/hxoad",
+              app: { app_id: 123456, slug: "dev-agent", installation_id: 7890123, account: "dev", bot: "dev-agent[bot]", bot_email: "9001+dev-agent[bot]@users.noreply.example.com", key_path: "/home/dev/.config/hxoad/dev-agent.pem" },
+              token: { expires: new Date(Date.now() + 50 * 60000).toISOString(), all: false, repos: ["dev/hxoa", "dev/hxoa-assets"] },
+            },
+    }),
     "/api/activity": () => (mode === "empty" ? { now: new Date().toISOString(), agents: [] } : applyMonitor(activityFixture(t0, Date.now()))),
     "/api/state": () => {
       // a new probe every PROBE ms, failing in "down" mode, so the disconnect alert can be exercised

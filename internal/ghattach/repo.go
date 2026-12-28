@@ -205,20 +205,16 @@ func (g gh) commit(ctx context.Context, repo, br, target string, files []File, n
 // viaRepo uploads into the image repository with the API token, then
 // comments when Body is set.
 func (o Options) viaRepo(ctx context.Context) (*Result, error) {
-	tokenOf := o.Token
-	if tokenOf == nil {
-		tokenOf = DefaultToken
+	repo := o.Assets
+	if repo == "" {
+		repo = AssetsRepo(o.Repo)
 	}
-	tok := tokenOf()
+	tok := o.tokenFor(repo)
 	if tok == "" {
 		return nil, errors.New("传图要 GitHub API 令牌: 在 hxoad 所在机器跑 gh auth login (要 repo 权限), 或给 hxoad 设 GH_TOKEN")
 	}
 	if o.Raw == "" {
 		o.Raw = "https://raw.githubusercontent.com"
-	}
-	repo := o.Assets
-	if repo == "" {
-		repo = AssetsRepo(o.Repo)
 	}
 	if !repoRe.MatchString(repo) {
 		return nil, fmt.Errorf("图床仓库 %q 要写成 owner/name", repo)

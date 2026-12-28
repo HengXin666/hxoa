@@ -43,7 +43,7 @@ func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	res, err := ghAttachRun(ctx, ghattach.Options{Repo: repo, Issue: req.Issue, Files: files, Body: req.Body,
-		EditComment: req.EditComment, Browser: req.Browser, Profile: req.Profile})
+		EditComment: req.EditComment, Browser: req.Browser, Profile: req.Profile, TokenFor: s.ghAppTokenFor})
 	if res == nil || len(res.Uploads) == 0 {
 		if err == nil {
 			err = errors.New("没有上传任何文件")
@@ -65,6 +65,17 @@ func (s *Server) ghAttach(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	}
 	writeJSON(w, 200, out)
 	return req.Repo, nil
+}
+
+// ghAppTokenFor is the App's token when its installation covers repo, so the image commit
+// and the comment are the bot's; "" leaves them to the owner's gh login
+func (s *Server) ghAppTokenFor(repo string) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	_, tok, _ := s.ghAppSource().Get(context.Background())
+	if tok == nil || !tok.Covers(owner, name) {
+		return ""
+	}
+	return tok.Value
 }
 
 // ghAttachRun is ghattach.Attach (var for tests)

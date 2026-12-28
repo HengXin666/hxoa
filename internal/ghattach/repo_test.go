@@ -175,3 +175,23 @@ func TestAssetsRepoDefault(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRepoTokenForWinsPerRepo(t *testing.T) {
+	g, srv := newFakeGit(t)
+	g.repos["octo/hxoa-assets"] = true
+	o := repoOpts(srv, "")
+	o.Token = func() string { return "owner" }
+	o.TokenFor = func(repo string) string {
+		if repo == "octo/hxoa-assets" {
+			return "tok"
+		}
+		return ""
+	}
+	if _, err := Attach(context.Background(), o); err != nil {
+		t.Fatalf("the assets repo's own token should upload: %v", err)
+	}
+	o.Body = "{{b.png}}"
+	if _, err := Attach(context.Background(), o); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("a repo TokenFor does not cover falls back to Token: %v", err)
+	}
+}

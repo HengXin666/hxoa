@@ -30,9 +30,10 @@ type Options struct {
 
 	// Base, API and Raw default to github.com; tests point them at a fake.
 	Base, API, Raw string
-	HTTP      *http.Client
-	Token     func() string // REST token for the comment; default DefaultToken
-	Sessions  []Session     // default: profiles found on this machine, tried lazily
+	HTTP           *http.Client
+	Token          func() string            // REST token for the comment; default DefaultToken
+	TokenFor       func(repo string) string // a token for this owner/name that wins over Token, "" when none
+	Sessions       []Session                // default: profiles found on this machine, tried lazily
 }
 
 // Upload is one attached file.
@@ -165,11 +166,7 @@ func Render(body string, ups []Upload) (string, []string) {
 // web session cannot post (the comment box goes through GraphQL whose query
 // ids change with every github.com deploy).
 func comment(ctx context.Context, o Options, body string) (string, error) {
-	tokenOf := o.Token
-	if tokenOf == nil {
-		tokenOf = DefaultToken
-	}
-	tok := tokenOf()
+	tok := o.tokenFor(o.Repo)
 	if tok == "" {
 		return "", errors.New("图已上传, 但发评论要 GitHub API 令牌: 在 hxoad 所在机器跑 gh auth login, 或给 hxoad 设 GH_TOKEN; 也可以不带 --body-file, 把上面的图片行自己贴进评论")
 	}
@@ -199,6 +196,19 @@ func comment(ctx context.Context, o Options, body string) (string, error) {
 		return "", fmt.Errorf("图已上传, 但评论失败 (HTTP %d): %s", resp.StatusCode, out.Message)
 	}
 	return out.HTMLURL, nil
+}
+
+// tokenFor is TokenFor's token for repo, else Token's
+func (o Options) tokenFor(repo string) string {
+	if o.TokenFor != nil {
+		if t := o.TokenFor(repo); t != "" {
+			return t
+		}
+	}
+	if o.Token != nil {
+		return o.Token()
+	}
+	return DefaultToken()
 }
 
 // DefaultToken is GH_TOKEN, GITHUB_TOKEN, or what `gh auth token` prints.
