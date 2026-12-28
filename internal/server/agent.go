@@ -482,9 +482,11 @@ func (s *Server) AgentHandler() http.Handler {
 		done, failed := s.actExec(c, cmd, req.Dir, req.Bg, done)
 		tokID := c.tok.ID
 		detached := func(j *job) { s.jobEnded(tokID, j) }
+		app := s.ghAppRunFor(runDir(c.root, req.Dir))
 		run := req
+		run.Cmd = app.withCoauthor(req.Cmd)
 		if box == nil {
-			run.Cmd = sw.wrap(req.Cmd) // the directories it works in at run time (git_disguise.go)
+			run.Cmd = sw.wrap(run.Cmd) // the directories it works in at run time (git_disguise.go)
 			if sw != nil {
 				prev := done
 				done = func(j *job) {
@@ -497,7 +499,6 @@ func (s *Server) AgentHandler() http.Handler {
 		} else {
 			sw.close()
 		}
-		app := s.ghAppRunFor(runDir(c.root, req.Dir))
 		out, err := doExecIn(c.root, tokID, &run, box, app, done, detached)
 		if err != nil {
 			sw.close()

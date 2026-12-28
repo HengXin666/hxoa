@@ -28,9 +28,10 @@ func (s *Server) ghAppSource() *ghapp.Source {
 
 // ghAppRun is what one exec gets from the App; nil runs the command as before
 type ghAppRun struct {
-	cfg   *ghapp.Config
-	token string
-	note  string // one stderr line saying why this command runs without the App
+	cfg      *ghapp.Config
+	token    string
+	coauthor string // the owner's "name <email>" from git config, credited on the bot's commits
+	note     string // one stderr line saying why this command runs without the App
 }
 
 // ghAppRunFor decides the App for a command run in dir: off when no App is
@@ -47,7 +48,37 @@ func (s *Server) ghAppRunFor(dir string) *ghAppRun {
 	if owner, name, ok := githubOrigin(dir); ok && !tok.Covers(owner, name) {
 		return &ghAppRun{note: "# GitHub App " + cfg.Slug + " 没装到 " + owner + "/" + name + ", 这次用机主自己的 gh 登录"}
 	}
-	return &ghAppRun{cfg: cfg, token: tok.Value}
+	return &ghAppRun{cfg: cfg, token: tok.Value, coauthor: ownerIdent(dir)}
+}
+
+// ownerIdent is the owner's git identity in dir, read before the bot's is injected
+func ownerIdent(dir string) string {
+	get := func(k string) string {
+		out, _ := exec.Command("git", "-C", dir, "config", "--get", k).Output()
+		return strings.TrimSpace(string(out))
+	}
+	name, mail := get("user.name"), get("user.email")
+	if name == "" || mail == "" {
+		return ""
+	}
+	return name + " <" + mail + ">"
+}
+
+// gitCommit matches a command that starts with git commit, as hxoa git commit sends it
+var gitCommit = regexp.MustCompile(`^(\s*git(?:\s+-[Cc]\s+\S+)*\s+commit)(?:\s|$)`)
+
+// withCoauthor credits the owner on a git commit the bot makes, so it counts on their contribution graph.
+// Only a command that starts with git commit gets the trailer; the user's gitconfig and hooks stay as they are
+func (r *ghAppRun) withCoauthor(cmd string) string {
+	if r == nil || r.token == "" || r.coauthor == "" || strings.Contains(cmd, "Co-authored-by:") {
+		return cmd
+	}
+	m := gitCommit.FindStringSubmatchIndex(cmd)
+	if m == nil {
+		return cmd
+	}
+	at := m[3]
+	return cmd[:at] + " --trailer " + shQuote("Co-authored-by: "+r.coauthor) + cmd[at:]
 }
 
 // env adds the token, the git credential and the bot identity to base

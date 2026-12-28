@@ -128,7 +128,7 @@ func TestExecOutputHidesToken(t *testing.T) {
 
 func TestGitHubOrigin(t *testing.T) {
 	for url, want := range map[string]string{
-		"https://github.com/HengXin666/hxoa.git":      "HengXin666/hxoa",
+		"https://github.com/HengXin666/hxoa.git":  "HengXin666/hxoa",
 		"https://x-access-token@github.com/a/b":       "a/b",
 		"git@github.com:HengXin666/HXLoLis.git":       "HengXin666/HXLoLis",
 		"ssh://git@github.com/a/b.c.git":              "a/b.c",
@@ -209,5 +209,40 @@ func TestNoAppConfigured(t *testing.T) {
 	}
 	if r := (&Server{Store: store}).ghAppRunFor(t.TempDir()); r != nil {
 		t.Fatalf("no config should change nothing: %+v", r)
+	}
+}
+
+func TestBotCommitCreditsOwner(t *testing.T) {
+	app := testApp()
+	app.coauthor = "Owner <owner@example.com>"
+	const tr = ` --trailer 'Co-authored-by: Owner <owner@example.com>'`
+	for in, want := range map[string]string{
+		"git commit -m 'x'":       "git commit" + tr + " -m 'x'",
+		"git -C sub commit -qm x": "git -C sub commit" + tr + " -qm x",
+		"git commit":              "git commit" + tr,
+		"git status":              "git status",
+		"echo git commit":         "echo git commit",
+		"git commit -m 'Co-authored-by: A <a@b>'": "git commit -m 'Co-authored-by: A <a@b>'",
+	} {
+		if got := app.withCoauthor(in); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+	if got := (&ghAppRun{note: "x"}).withCoauthor("git commit -m x"); got != "git commit -m x" {
+		t.Errorf("no token, no trailer: %q", got)
+	}
+	// the rewritten command really commits with the trailer, the bot as author
+	env := app.env(isolatedGit(t))
+	d := t.TempDir()
+	for _, c := range []string{"git init -q", "git commit -q --allow-empty -m msg"} {
+		cmd := exec.Command("bash", "-c", app.withCoauthor(c))
+		cmd.Env, cmd.Dir = env, d
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", c, err, out)
+		}
+	}
+	out, _ := exec.Command("git", "-C", d, "log", "-1", "--format=%an%n%B").Output()
+	if !strings.HasPrefix(string(out), "hx-agent[bot]\nmsg") || !strings.Contains(string(out), "Co-authored-by: Owner <owner@example.com>") {
+		t.Fatalf("commit: %s", out)
 	}
 }
