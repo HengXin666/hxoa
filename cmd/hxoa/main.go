@@ -542,7 +542,7 @@ func printHello(h *proto.Hello) {
 		fmt.Println(h.HomeSync)
 	}
 	if h.Desk {
-		fmt.Println("桌面操作可用 (这台机器是 KDE Plasma): hxoa desk help 看用法, 用户能看到你的虚拟光标")
+		fmt.Println("桌面操作可用 (这台机器是 KDE Plasma): hxoa desk help 看用法, 用户能看到你的虚拟光标; 只想指给用户看就 hxoa desk draw 画标注, 不点不输入")
 	}
 	if h.Proto != proto.Version {
 		fmt.Printf("注意: 服务端协议 %d, 客户端 %d, 请更新\n", h.Proto, proto.Version)
