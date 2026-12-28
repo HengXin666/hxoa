@@ -69,6 +69,8 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
       结束时下一次任意 hxoa 调用的 stderr 会通知 "后台 job ... 已结束", 也可以主动等:
   hxoa job <id> [--wait 45] [--kill]  看后台任务输出 / 等待 (单次最多 50 秒) / 终止
   hxoa git <args...>                  等于 exec git ...
+      机主配了 GitHub App 时, exec 里的 gh 和 git 用 App 的令牌, 提交, issue 和 PR 记在 <slug>[bot] 名下;
+      不用自己设 GH_TOKEN 或改提交作者; stderr 有 "# GitHub App ..." 时这条回退到机主的登录
   hxoa exec --on <ssh 主机> <command> 只这一次经 ssh 在该主机用 bash -lc 执行, 复用连接; --dir 是远端目录, 退出码原样返回
   hxoa ssh <ssh 主机>                 设默认远端 (先试连): 之后 exec 都在它上面跑, 每次 stderr 提示 "# 在 <主机> 执行"
   hxoa ssh [--off | -]                不带参数显示默认远端或 本机; --off 回本机; exec --local 只这一次在本机

@@ -28,6 +28,7 @@ func env(k, def string) string {
 
 func main() {
 	runSyncCLI()
+	runGhAppCLI()
 	if len(os.Args) > 1 && os.Args[1] == "upgrade" {
 		os.Exit(server.UpgradeCLI(os.Args[2:], os.Stdout))
 	}
@@ -46,7 +47,7 @@ func main() {
 	version := flag.Bool("version", false, "print version")
 	flag.Parse()
 	if flag.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "hxoad: 不认识的命令 %q (子命令: version, upgrade, sync; 不带命令就是起服务)\n", flag.Arg(0))
+		fmt.Fprintf(os.Stderr, "hxoad: 不认识的命令 %q (子命令: version, upgrade, sync, gh-app; 不带命令就是起服务)\n", flag.Arg(0))
 		os.Exit(2)
 	}
 	if *version {

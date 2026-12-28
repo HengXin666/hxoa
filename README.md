@@ -149,6 +149,31 @@ hxoa gh attach shot.png --repo owner/name --browser auto              # 老办�
 - Chrome 系在 Linux 要能经 secret-tool (GNOME 钥匙环) 或 kwallet-query (KDE) 读到密钥; 读不到时用 Firefox 最省事
 - Docker 部署: 容器里的 `HOME` 不是你的家目录, 所以按 `HXOA_BROWSER_HOME` 找浏览器配置; compose 默认把它设成挂进来的 `HXOA_HOST_ROOT` (`setup.sh` 默认就是宿主家目录)。挂的不是家目录时, 把家目录 (或浏览器配置目录) 也挂进来并改 `HXOA_BROWSER_HOME`, 或用 `--profile`。容器里没有桌面钥匙环, Chrome 系通常解不开, 用 Firefox
 
+## GitHub App (智能体的 gh 和 git 用 App 的令牌)
+
+不配置时, 智能体经 `hxoa exec` / `hxoa git` 跑的 `gh` 和 `git push` 用机主自己的 gh 登录: 占机主个人的 5000 次/小时 API 额度, 开的 issue 和 PR 记在机主名下, GitHub 不给自己的动作发通知。配一个 GitHub App 后, 这些命令用 App 的安装令牌: 额度是 App 自己的, issue, PR, 评论和提交都以 `<slug>[bot]` 出现, 机主照常收到通知。只支持一个 App
+
+建 App (一次):
+
+1. GitHub → Settings → Developer settings → GitHub Apps → New GitHub App。名字随意 (决定 `<slug>[bot]`), Homepage 填仓库地址, 取消勾选 Webhook 的 Active
+2. Repository permissions: Contents 读写, Issues 读写, Pull requests 读写, Metadata 只读 (默认); 要等 CI 和读失败日志 (`gh pr checks`, `gh run view`) 再加 Actions, Checks, Commit statuses 只读; 要让智能体改 `.github/workflows/` 再加 Workflows 读写。Where can this GitHub App be installed 选 Only on this account
+3. 建好后记下 App ID; 页面底部 Generate a private key, 下载的 `.pem` 放在跑 hxoad 的机器上, `chmod 600`
+4. 左栏 Install App → 装到你的账号, 选 All repositories 或智能体会碰的仓库
+
+在跑 hxoad 的机器上 (Docker 部署时在容器里, 私钥放进挂载的目录):
+
+```bash
+hxoad gh-app set --app-id 123456 --key ~/.config/hxoad/hx-agent.pem   # 查 slug, 安装和 bot 账号, 写 github-app.json
+hxoad gh-app status --check                                            # 换一次令牌, 看覆盖哪些仓库 (不打印令牌)
+hxoad gh-app off                                                       # 回到机主自己的登录
+```
+
+- 运行中的 hxoad 下一条命令就读到, 不用重启。`github-app.json` 在 hxoad 数据目录, 只记 App ID, 安装 ID, 私钥路径, slug 和 bot 账号 id; 私钥只在本机读, 不经中继, 不进配置
+- 每条 exec 的环境: `GH_TOKEN` / `GITHUB_TOKEN` 为安装令牌; `https://github.com` 的 git 凭据只给 `x-access-token` + 令牌 (`GIT_CONFIG_*`, 不改任何 gitconfig; ssh 远端照旧用机主的密钥); 提交作者和提交者为 `<slug>[bot] <<bot id>+<slug>[bot]@users.noreply.github.com>`
+- 令牌 1 小时有效, hxoad 只放在内存里, 剩不到 35 分钟就换新 (exec 最长 30 分钟); 命令输出里出现令牌一律换成 `[gh-app-token]`
+- 命令目录的 origin 是 App 没装到的 GitHub 仓库时, 这条命令照旧用机主的登录, stderr 多一行说明; 换令牌失败时同样回退并说明原因, 一分钟内不重试
+- hxoad 自己在后台调的 gh (CI 状态, pstack 门禁) 和 `hxoa gh attach` 仍用机主的 gh 登录
+
 ## 构建防护 (exec 限额)
 
 AI 经 `hxoa exec` 跑的命令都是 hxoad 的子进程。一棵 Gradle 截图测试就能把 8G 的机器顶到负载 131 (HX-AIOA#1120), 所以 hxoad 自己兜底:

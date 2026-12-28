@@ -241,12 +241,12 @@ func TestStrictBwrapLive(t *testing.T) {
 	}()
 	box, _ = s.strictBox(c, &proto.ExecReq{Cmd: "git status"})
 	box.argv[len(box.argv)-1] = fmt.Sprintf("sleep 0.3; exec 3<>/dev/tcp/127.0.0.1/%d && head -c2 <&3; echo end", l.Addr().(*net.TCPAddr).Port)
-	ctl, _ := doExecIn(ws.Path, "tok", &proto.ExecReq{Cmd: box.argv[len(box.argv)-1], Timeout: 10}, nil, nil, nil)
+	ctl, _ := doExecIn(ws.Path, "tok", &proto.ExecReq{Cmd: box.argv[len(box.argv)-1], Timeout: 10}, nil, nil, nil, nil)
 	if !strings.Contains(ctl.Stdout, "hi") {
 		t.Fatalf("control: a plain job must be served: %+v", ctl)
 	}
 	<-served
-	r, err := doExecIn(ws.Path, "tok", &proto.ExecReq{Cmd: "x", Timeout: 10}, box, nil, nil)
+	r, err := doExecIn(ws.Path, "tok", &proto.ExecReq{Cmd: "x", Timeout: 10}, box, nil, nil, nil)
 	if err != nil || strings.Contains(r.Stdout, "hi") || len(served) != 0 {
 		t.Fatalf("sandboxed process reached the listener: %v %+v", err, r)
 	}

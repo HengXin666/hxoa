@@ -40,10 +40,11 @@ type Server struct {
 	remotes   remoteScan
 	copies    copyHosts // export replicas for container copies
 	copyWatch copyWatch
-	recycle   recycler  // reclaims agents' temp connections and worktrees (recycle.go)
-	ghd       ghDirect  // GitHub data pulled with the local gh for the browser (ghdirect.go)
-	aioa      aioaRelay // AIOA listen / patrol read replica per hxc token (aioa_relay.go)
-	desk      deskState // the KDE desktop hxoa desk drives, when there is one (desk.go)
+	recycle   recycler   // reclaims agents' temp connections and worktrees (recycle.go)
+	ghd       ghDirect   // GitHub data pulled with the local gh for the browser (ghdirect.go)
+	aioa      aioaRelay  // AIOA listen / patrol read replica per hxc token (aioa_relay.go)
+	desk      deskState  // the KDE desktop hxoa desk drives, when there is one (desk.go)
+	ghApp     ghAppState // the GitHub App commands act as, when set up (ghapp_env.go)
 	// Alert receives a container copy that went quiet with unpushed edits; nil sends nothing
 	Alert Alerter
 }
@@ -496,13 +497,15 @@ func (s *Server) AgentHandler() http.Handler {
 		} else {
 			sw.close()
 		}
-		out, err := doExecIn(c.root, tokID, &run, box, done, detached)
+		app := s.ghAppRunFor(runDir(c.root, req.Dir))
+		out, err := doExecIn(c.root, tokID, &run, box, app, done, detached)
 		if err != nil {
 			sw.close()
 			failed()
 			return req.Cmd, err
 		}
 		out.Gated = gated
+		out.Stderr = app.notice() + out.Stderr
 		rememberJobDisguise(out.Job, sw)
 		sw.set().mapReply(&out.Stdout, &out.Stderr)
 		c.mask.maskRunEnd(out)

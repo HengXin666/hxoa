@@ -48,6 +48,8 @@
 连接之间没有文字通道。
 `/v1/exec` 的命令里有 `git commit` 或 `git push` 且用户目录里有 `.hxoa/checks.yml` 时, 先跑覆盖到改动文件 (push 时为相对 origin/主线的改动) 的检查, 全过才执行原命令, 否则退出码 97; `skip_check: true` 跳过并在面板标红。
 
+机主用 `hxoad gh-app set` 配了 GitHub App (数据目录的 `github-app.json`) 时, `/v1/exec` 的子进程环境多 `GH_TOKEN` / `GITHUB_TOKEN` (安装令牌), `https://github.com` 的 git 凭据 helper (`GIT_CONFIG_*`, 先清空再只给 `x-access-token`) 和 `GIT_AUTHOR_*` / `GIT_COMMITTER_*` (`<slug>[bot]`); stdout / stderr 里的令牌换成 `[gh-app-token]`。命令目录的 origin 是安装范围外的 GitHub 仓库, 或换不到令牌时不注入, stderr 开头多一行 `# GitHub App ...`。
+
 ### 令牌范围 (`ro`, `paths`)
 
 令牌可以收窄, 由建令牌的人设定 (面板或远程管理), 每个请求在执行前检查, 拒绝时返回 `denied` 并记一条操作记录:
