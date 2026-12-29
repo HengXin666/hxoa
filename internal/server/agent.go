@@ -13,7 +13,9 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const ServerVersion = "hxoad/2.34.0"
+// ServerVersion is a var so release builds set it with -ldflags -X
+// (scripts/ci-build.sh); scripts/ci-version.sh rewrites this line.
+var ServerVersion = "hxoad/2.35.0"
 
 type Server struct {
 	Store  *Store

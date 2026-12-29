@@ -16,10 +16,12 @@ const SessionHeader = "X-Hxoa-Session"
 
 // ClientHeader carries the client version; clients before 2.18.0 send none.
 const (
-	ClientHeader  = "X-Hxoa-Client"
-	ClientVersion = "2.34.0"
-	PlanSince     = "2.18.0" // first client with hxoa plan and hxoa step
+	ClientHeader = "X-Hxoa-Client"
+	PlanSince    = "2.18.0" // first client with hxoa plan and hxoa step
 )
+
+// ClientVersion is a var so release builds set it with -ldflags -X.
+var ClientVersion = "2.35.0"
 
 // AtLeast compares dotted versions numerically; "" is older than any.
 func AtLeast(v, min string) bool {

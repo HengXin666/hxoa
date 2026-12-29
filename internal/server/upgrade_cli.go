@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -33,12 +35,22 @@ func UpgradeCLI(args []string, out io.Writer) int {
 	if len(args) >= 4 && args[0] == "--swap" {
 		return swapCLI(args[1], args[2], args[3])
 	}
-	tag := ""
-	for _, a := range args {
+	tag, wait, also := "", false, []string(nil)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch {
 		case a == "-h" || a == "--help" || a == "help":
 			fmt.Fprint(out, upgradeUsage)
 			return 0
+		case a == "--wait":
+			wait = true
+		case a == "--also" && i+1 < len(args):
+			i++
+			for _, t := range strings.Split(args[i], ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					also = append(also, t)
+				}
+			}
 		case strings.HasPrefix(a, "-") || tag != "" || !tagRe.MatchString(a):
 			fmt.Fprintf(out, "hxoad upgrade: 不认识的参数 %q\n%s", a, upgradeUsage)
 			return 2
@@ -46,21 +58,27 @@ func UpgradeCLI(args []string, out io.Writer) int {
 			tag = a
 		}
 	}
-	if err := upgrade(tag, out); err != nil {
+	if len(also) > 0 {
+		return upgradeAll(tag, wait, also, out)
+	}
+	if err := upgrade(tag, wait, out); err != nil {
 		fmt.Fprintln(out, "hxoad upgrade:", err)
 		return 1
 	}
 	return 0
 }
 
-const upgradeUsage = `用法: hxoad upgrade [vX.Y.Z]
+const upgradeUsage = `用法: hxoad upgrade [vX.Y.Z] [--wait] [--also <目标>,...]
   下载该版本 (不写就是最新版), 核对 SHA256SUMS 后在后台切换并重启 hxoad, 起不来就回滚.
   下载 60 秒没收到数据才算失败, 断了按 Range 续传; 进度和结果写在 ` + upgradeLog + `
+  --wait   该版本还没发布 (资产还没传上去) 就每 3 秒查一次, 等到再装; 合入后马上跑, 发布一出就换上
+  --also   同时升级别的机器, 和本机并行: <ssh 主机> 经 ssh 执行, hxoa:<profile> 经 HXOA_PROFILE=<profile> hxoa exec;
+           那边用正在运行的 hxoad 执行同一条 upgrade. 例: hxoad upgrade v2.35.0 --wait --also hxoa:vps
 `
 
 var tagRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
 
-func upgrade(tag string, out io.Writer) error {
+func upgrade(tag string, wait bool, out io.Writer) error {
 	bin, err := serverBin()
 	if err != nil {
 		return err
@@ -91,7 +109,12 @@ func upgrade(tag string, out io.Writer) error {
 	defer lf.Close()
 	progress := io.MultiWriter(out, lf)
 	newBin := filepath.Join(dir, "hxoad")
-	fmt.Fprintf(progress, "%s == 下载 %s %s\n", time.Now().Format("15:04:05"), tag, assetName())
+	if wait {
+		if err := waitRelease(ctx, base, progress); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(progress, "%s == 下载 %s %s (%s)\n", time.Now().Format("15:04:05"), tag, assetName(), proxyNote(base))
 	if err := downloadResume(ctx, base+assetName(), newBin, progress); err != nil {
 		fmt.Fprintf(progress, "%s 下载失败: %v (再跑同一条命令会续传)\n", time.Now().Format("15:04:05"), err)
 		return fmt.Errorf("下载 %s: %w", assetName(), err)
@@ -124,18 +147,165 @@ func upgrade(tag string, out io.Writer) error {
 	return nil
 }
 
+// fetchText GETs a small file. CI replaces SHA256SUMS when it adds the
+// other platforms to a release, so a 404 gets two more tries.
 func fetchText(ctx context.Context, url string) (string, error) {
+	var err error
+	for try := 0; try < 3; try++ {
+		if try > 0 {
+			time.Sleep(2 * time.Second)
+		}
+		var code int
+		var raw []byte
+		if code, raw, err = get(ctx, url); err == nil && code == 200 {
+			return string(raw), nil
+		} else if err == nil {
+			err = fmt.Errorf("HTTP %d", code)
+			if code != 404 {
+				break
+			}
+		}
+	}
+	return "", err
+}
+
+func get(ctx context.Context, url string) (int, []byte, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return string(raw), err
+	return resp.StatusCode, raw, err
+}
+
+// releasePoll is how often --wait checks for the release; tests shorten it.
+var releasePoll = 3 * time.Second
+
+// waitRelease returns once the release under base has this platform's
+// binary and SHA256SUMS, checking every releasePoll for up to 30 minutes.
+// A release page that does not exist yet answers 404.
+func waitRelease(ctx context.Context, base string, progress io.Writer) error {
+	ready := func(name string) bool {
+		req, _ := http.NewRequestWithContext(ctx, "GET", base+name, nil)
+		req.Header.Set("Range", "bytes=0-0")
+		resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == 200 || resp.StatusCode == 206
+	}
+	said := false
+	for end := time.Now().Add(30 * time.Minute); time.Now().Before(end); time.Sleep(releasePoll) {
+		if ready(assetName()) && ready("SHA256SUMS") {
+			return nil
+		}
+		if !said {
+			said = true
+			fmt.Fprintf(progress, "%s 还没发布 %s, 每 %v 查一次\n", time.Now().Format("15:04:05"), base+assetName(), releasePoll)
+		}
+	}
+	return errors.New("30 分钟内没等到发布")
+}
+
+// proxyNote says how a request to url leaves this process, for the upgrade log.
+func proxyNote(url string) string {
+	req, _ := http.NewRequest("GET", url, nil)
+	if p, err := http.ProxyFromEnvironment(req); err == nil && p != nil {
+		return "经代理 " + p.Redacted()
+	}
+	return "直连"
+}
+
+// upgradeAll upgrades this machine and every target in also at the same
+// time, each line of output prefixed with where it came from. A target is an
+// ssh host or hxoa:<profile>; there the running hxoad runs the same upgrade.
+func upgradeAll(tag string, wait bool, also []string, out io.Writer) int {
+	if tag == "" {
+		r, err := latestRelease(context.Background())
+		if err != nil {
+			fmt.Fprintln(out, "hxoad upgrade: 查最新版本:", err)
+			return 1
+		}
+		tag = r.tag
+	}
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	var mu sync.Mutex
+	errs := make([]error, len(also)+1)
+	var wg sync.WaitGroup
+	run := func(i int, name string, f func(io.Writer) error) {
+		defer wg.Done()
+		w := &prefixWriter{mu: &mu, out: out, prefix: "[" + name + "] "}
+		errs[i] = f(w)
+		w.flush()
+	}
+	wg.Add(len(also) + 1)
+	go run(0, "本机", func(w io.Writer) error { return upgrade(tag, wait, w) })
+	for i, t := range also {
+		go run(i+1, t, func(w io.Writer) error {
+			cmd := remoteUpgrade(t, tag, wait)
+			cmd.Stdout, cmd.Stderr = w, w
+			return cmd.Run()
+		})
+	}
+	wg.Wait()
+	code := 0
+	for i, name := range append([]string{"本机"}, also...) {
+		if errs[i] != nil {
+			code = 1
+			fmt.Fprintf(out, "%s: 失败 %v\n", name, errs[i])
+		} else {
+			fmt.Fprintf(out, "%s: 已开始切换到 %s\n", name, tag)
+		}
+	}
+	return code
+}
+
+// remoteUpgrade runs "hxoad upgrade" on target with the binary its running
+// hxoad started from, which may differ from the hxoad on PATH there.
+func remoteUpgrade(target, tag string, wait bool) *exec.Cmd {
+	script := `b=$(readlink /proc/$(pgrep -xo hxoad)/exe 2>/dev/null); b=${b%" (deleted)"}; exec "${b:-hxoad}" upgrade ` + tag
+	if wait {
+		script += " --wait"
+	}
+	if p, ok := strings.CutPrefix(target, "hxoa:"); ok {
+		cmd := exec.Command("hxoa", "exec", "--timeout", "1800", script)
+		cmd.Env = append(os.Environ(), "HXOA_PROFILE="+p)
+		return cmd
+	}
+	return exec.Command("ssh", "-o", "BatchMode=yes", target, "bash -lc '"+script+"'")
+}
+
+// prefixWriter writes whole lines, each with prefix, under a shared lock.
+type prefixWriter struct {
+	mu     *sync.Mutex
+	out    io.Writer
+	prefix string
+	buf    []byte
+}
+
+func (p *prefixWriter) Write(b []byte) (int, error) {
+	p.buf = append(p.buf, b...)
+	for {
+		i := bytes.IndexByte(p.buf, '\n')
+		if i < 0 {
+			return len(b), nil
+		}
+		p.mu.Lock()
+		fmt.Fprintf(p.out, "%s%s\n", p.prefix, p.buf[:i])
+		p.mu.Unlock()
+		p.buf = p.buf[i+1:]
+	}
+}
+
+func (p *prefixWriter) flush() {
+	if len(p.buf) > 0 {
+		p.Write([]byte("\n"))
+	}
 }
 
 // checkSum verifies file against the line for name in a SHA256SUMS text.

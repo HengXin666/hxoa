@@ -1,0 +1,43 @@
+name: prepare
+description: 装 Go (带构建缓存), 备好 web/static 面板 (按 web/ui 内容缓存, 没命中才 npm 构建)
+inputs:
+  go-version:
+    required: true
+  node-version:
+    required: true
+  cache-name:
+    description: 构建缓存按 job 分开, 各 job 编的平台不同
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-${{ inputs.cache-name }}-${{ runner.os }}-${{ github.sha }}
+        restore-keys: go-${{ inputs.cache-name }}-${{ runner.os }}-
+    # 面板缓存命中时直接用构建好的 web/static; 先删掉仓库里提交的那份, 免得旧文件混进去.
+    - shell: bash
+      run: rm -rf web/static
+    - id: panel
+      uses: actions/cache@v4
+      with:
+        path: web/static
+        key: panel-${{ hashFiles('web/ui/src/**', 'web/ui/dev/**', 'web/ui/*.json', 'web/ui/*.ts', 'web/ui/index.html') }}
+    - if: steps.panel.outputs.cache-hit != 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: npm
+        cache-dependency-path: web/ui/package-lock.json
+    - if: steps.panel.outputs.cache-hit != 'true'
+      name: 构建面板
+      shell: bash
+      working-directory: web/ui
+      run: npm ci --no-audit --no-fund && npm run build
