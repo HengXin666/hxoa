@@ -1,4 +1,5 @@
-// hxoa desk overlay: the virtual cursor and the hand-drawn marks, one
+// hxoa desk overlay: the virtual cursor, the hand-drawn marks and the
+// outline of the area the last shot looked at, one
 // click-through overlay per screen (a layer-shell surface; hxoad drops the
 // LayerShell lines when the module is missing). Every LayerShell line must
 // mention LayerShell.
@@ -20,6 +21,23 @@ QtObject {
     property bool marksHidden: false
     property string marksKey: ""
     property string hand: pickHand()
+    property int frameId: 0
+    property var framePieces: []
+    property real frameTop: 0
+    property real frameBottom: 0
+    property real frameGlow: 0
+    property real frameSweep: 0
+
+    // playFrame shows a shot's area once: a soft blue edge and a faint band
+    // sweeping down it, gone in about a second.
+    function playFrame(f) {
+        frameId = f.id;
+        var top = Infinity, bottom = -Infinity;
+        f.pieces.forEach(function (p) { top = Math.min(top, p.rect.y); bottom = Math.max(bottom, p.rect.y + p.rect.h); });
+        frameTop = top; frameBottom = bottom;
+        framePieces = f.pieces;
+        shutter.restart();
+    }
 
     // pickHand is the first handwriting-like family installed, "" for the default.
     function pickHand() {
@@ -190,12 +208,22 @@ QtObject {
                 root.hidden = !!s.hide;
                 root.marksHidden = !!s.hide_marks;
                 root.syncMarks(s.marks || []);
+                if (s.frame && s.frame.id !== root.frameId) root.playFrame(s.frame);
                 root.px = s.x; root.py = s.y; root.label = s.label || "";
                 if (s.clicks !== root.clicks) root.clicks = s.clicks;
                 if (s.at !== root.seen) { root.seen = s.at; root.live = true; idle.restart(); }
             }
         },
         Timer { id: idle; interval: 5000; onTriggered: root.live = false },
+        ParallelAnimation {
+            id: shutter
+            SequentialAnimation {
+                NumberAnimation { target: root; property: "frameGlow"; from: 0; to: 1; duration: 140; easing.type: Easing.OutQuad }
+                PauseAnimation { duration: 360 }
+                NumberAnimation { target: root; property: "frameGlow"; to: 0; duration: 500; easing.type: Easing.InQuad }
+            }
+            NumberAnimation { target: root; property: "frameSweep"; from: 0; to: 1; duration: 650; easing.type: Easing.InOutQuad }
+        },
         Instantiator {
             model: Qt.application.screens
             delegate: Window {
@@ -277,6 +305,62 @@ QtObject {
                             style: Text.Outline; styleColor: "#ccffffff"
                             font.family: root.hand
                             font.pixelSize: 24
+                        }
+                    }
+                }
+
+                Item {
+                    visible: !root.hidden && root.frameGlow > 0
+                    opacity: root.frameGlow
+                    Repeater {
+                        model: root.framePieces
+                        delegate: Item {
+                            id: piece
+                            required property var modelData
+                            property var r: modelData.rect
+                            x: r.x - win.modelData.virtualX; y: r.y - win.modelData.virtualY
+                            width: r.w; height: r.h
+                            clip: true
+
+                            Rectangle {
+                                property real band: Math.max(48, (root.frameBottom - root.frameTop) * 0.22)
+                                width: piece.width; height: band
+                                y: root.frameTop - piece.r.y - band + (root.frameBottom - root.frameTop + band) * root.frameSweep
+                                gradient: Gradient {
+                                    GradientStop { position: 0; color: "#002d7ff9" }
+                                    GradientStop { position: 0.75; color: "#1a2d7ff9" }
+                                    GradientStop { position: 1; color: "#002d7ff9" }
+                                }
+                            }
+                            Repeater {
+                                model: piece.modelData.edges
+                                delegate: Item {
+                                    id: edge
+                                    required property var modelData
+                                    property bool vert: modelData.side === "l" || modelData.side === "r"
+                                    property bool far: modelData.side === "r" || modelData.side === "b"
+                                    property real glow: 14
+                                    x: vert ? (far ? piece.width - glow : 0) : modelData.from - piece.r.x
+                                    y: vert ? modelData.from - piece.r.y : (far ? piece.height - glow : 0)
+                                    width: vert ? glow : modelData.to - modelData.from
+                                    height: vert ? modelData.to - modelData.from : glow
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        gradient: Gradient {
+                                            orientation: edge.vert ? Gradient.Horizontal : Gradient.Vertical
+                                            GradientStop { position: 0; color: edge.far ? "#002d7ff9" : "#382d7ff9" }
+                                            GradientStop { position: 1; color: edge.far ? "#382d7ff9" : "#002d7ff9" }
+                                        }
+                                    }
+                                    Rectangle {
+                                        x: edge.vert && edge.far ? edge.width - 2 : 0
+                                        y: !edge.vert && edge.far ? edge.height - 2 : 0
+                                        width: edge.vert ? 2 : edge.width
+                                        height: edge.vert ? edge.height : 2
+                                        color: "#8c2d7ff9"
+                                    }
+                                }
+                            }
                         }
                     }
                 }

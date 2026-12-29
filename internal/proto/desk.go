@@ -35,7 +35,8 @@ type DeskShotReq struct {
 	Window  bool      `json:"window,omitempty"`
 	Scale   float64   `json:"scale,omitempty"`
 	Pointer bool      `json:"pointer,omitempty"`
-	Marks   bool      `json:"marks,omitempty"` // keep the drawn marks in the shot
+	Marks   bool      `json:"marks,omitempty"`    // keep the drawn marks in the shot
+	NoFrame bool      `json:"no_frame,omitempty"` // do not outline the area on the user's screen afterwards
 }
 
 // DeskShot is a JPEG and how its pixels map back: logical = Crop.X + px/Scale.

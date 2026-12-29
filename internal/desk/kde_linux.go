@@ -425,3 +425,7 @@ func (k *kde) Draw(marks []proto.DeskMark, hold time.Duration) error {
 }
 
 func (k *kde) Clear() int { return k.ov.clear() }
+
+func (k *kde) Frame(crop proto.DeskRect, l proto.DeskLayout) {
+	k.ov.frame(k, FramePieces(crop, l))
+}

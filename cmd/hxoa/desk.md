@@ -1,8 +1,9 @@
 桌面 (这台机器是 KDE Plasma; 别的机器上没有这组命令)
   直接用 hxoad 自己的鼠标和键盘操作用户的桌面, 和人操作一样; 用户看到一个蓝色虚拟光标跟着你的每个动作走
   (点击有水波纹, 旁边写着在做什么, 如 "AI · 点击", "AI · 输入 12 字")
-  hxoa desk shot [--screen 名字|序号] [--region x,y,w,h] [--window] [--scale f] [--pointer] [-o 文件]
+  hxoa desk shot [--screen 名字|序号] [--region x,y,w,h] [--window] [--scale f] [--pointer] [--no-frame] [-o 文件]
       截图存成 JPEG (默认 desk-<id>.jpg), 打印 id, 文件, 尺寸, 区域和比例 (逻辑 = 区域起点 + 图上像素/比例)
+      拍完在用户屏幕上用淡蓝方框和一道扫光标出拍到的范围, 约 1 秒淡出, 不进截图; --no-frame 或 HXOA_DESK_FRAME=off 不标
       默认最长边 1920; 小区域默认用原始分辨率 (约 2 倍逻辑像素), 看小字就 --region 放大
   hxoa desk move|click X,Y [--in s3] [--right|--middle] [--double]
   hxoa desk drag X1,Y1 X2,Y2 [--in s3]

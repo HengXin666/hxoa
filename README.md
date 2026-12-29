@@ -195,7 +195,7 @@ AI 经 `hxoa exec` 跑的命令都是 hxoad 的子进程。一棵 Gradle 截图�
 
 ## 桌面操作 (只有 KDE Plasma)
 
-hxoad 所在机器是 KDE Plasma (Wayland) 时, 远端 AI 可以 `hxoa desk shot` 截图, 再用 `hxoa desk click / drag / scroll / key / type` 直接操作你的桌面: hxoad 自己建一个虚拟鼠标和键盘 (uinput), 和人操作一样, 开箱即用, 不用开任何开关或加参数。你能看到一个蓝色虚拟光标跟着 AI 的每个动作走 (点击有水波纹, 旁边写着「AI · 点击」「AI · 输入 12 字」等)。AI 操作时会动到真实的鼠标指针和键盘焦点, 你和它同时操作会互相打断。怕它误操作时, 让它只用 `hxoa desk draw` 在屏幕上画手绘的箭头, 圈, 框, 下划线和文字气泡指给你看, 你自己点: 标注画在点击穿透的遮罩上, 不碰鼠标键盘焦点和剪贴板, 几秒后自己淡出, `hxoa desk clear` 立即清掉。别的机器上这组命令不存在: 路由的回复和未知路径一样, 连接提示和 guide 里都不出现。
+hxoad 所在机器是 KDE Plasma (Wayland) 时, 远端 AI 可以 `hxoa desk shot` 截图, 再用 `hxoa desk click / drag / scroll / key / type` 直接操作你的桌面: hxoad 自己建一个虚拟鼠标和键盘 (uinput), 和人操作一样, 开箱即用, 不用开任何开关或加参数。你能看到一个蓝色虚拟光标跟着 AI 的每个动作走 (点击有水波纹, 旁边写着「AI · 点击」「AI · 输入 12 字」等)。AI 操作时会动到真实的鼠标指针和键盘焦点, 你和它同时操作会互相打断。怕它误操作时, 让它只用 `hxoa desk draw` 在屏幕上画手绘的箭头, 圈, 框, 下划线和文字气泡指给你看, 你自己点: 标注画在点击穿透的遮罩上, 不碰鼠标键盘焦点和剪贴板, 几秒后自己淡出, `hxoa desk clear` 立即清掉。AI 每次截图后, 屏幕上会用淡蓝方框和一道轻扫光标出它拍到的范围 (约 1 秒淡出, 不闪白, 不进截图); 不想看到就让它加 `--no-frame` 或设 `HXOA_DESK_FRAME=off`。别的机器上这组命令不存在: 路由的回复和未知路径一样, 连接提示和 guide 里都不出现。
 
 - 要求: spectacle, qdbus6, kscreen-doctor, wl-clipboard (Plasma 6 都带); 跑 hxoad 的用户能写 `/dev/uinput` (在 `input` 组或有 uaccess); 虚拟光标用 Plasma 自带的 Qt 6 `qml` 和 layer-shell-qt, 没有也能操作
 - 输入文字经剪贴板粘贴 (中文不走输入法), 粘贴后还原原剪贴板; 剪贴板历史 (Klipper) 里会留下这段文字

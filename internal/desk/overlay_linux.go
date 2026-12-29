@@ -32,6 +32,7 @@ type overlay struct {
 	failed bool // no qml runtime; desk works without the cursor
 	path   string
 	marks  int // the last mark id
+	frames int // the last frame id
 }
 
 type overlayState struct {
@@ -45,6 +46,14 @@ type overlayState struct {
 	// HideMarks hides the marks for a screenshot; Marks are the ones up, oldest first.
 	HideMarks bool        `json:"hide_marks,omitempty"`
 	Marks     []markState `json:"marks"`
+	// Frame is the area the last shot looked at; a new id plays it once.
+	Frame *frameState `json:"frame,omitempty"`
+}
+
+type frameState struct {
+	ID     int          `json:"id"`
+	At     int64        `json:"at"`
+	Pieces []FramePiece `json:"pieces"`
 }
 
 // markState is one mark as the overlay draws it: its id seeds the wobble so
@@ -59,6 +68,7 @@ type markState struct {
 }
 
 const (
+	frameShown  = 2 * time.Second // a frame older than this is not played again
 	overlayIdle = 2 * time.Minute
 	maxMarks    = 20 // a draw past this drops the oldest
 )
@@ -138,6 +148,18 @@ func (o *overlay) add(ms []proto.DeskMark, hold time.Duration) {
 	o.state.HideMarks = false
 }
 
+// frame plays the outline of a shot's area once.
+func (o *overlay) frame(k *kde, ps []FramePiece) {
+	if len(ps) == 0 {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.frames++
+	o.state.Frame = &frameState{ID: o.frames, At: time.Now().UnixMilli(), Pieces: ps}
+	o.publish(k)
+}
+
 // clear takes every mark away by quitting the overlay; the next action or
 // draw starts it again. It says how many marks were still up.
 func (o *overlay) clear() int {
@@ -185,8 +207,8 @@ func (o *overlay) live() []markState {
 	return out
 }
 
-// hide takes the cursor, and the marks unless keepMarks, off screen for a
-// screenshot and puts them back.
+// hide takes the cursor and the frame, and the marks unless keepMarks, off
+// screen for a screenshot and puts them back.
 func (o *overlay) hide(on, keepMarks bool) {
 	o.mu.Lock()
 	if o.cmd == nil {
@@ -205,6 +227,9 @@ func (o *overlay) hide(on, keepMarks bool) {
 // write replaces the state file in one rename so a poll never reads half.
 func (o *overlay) write() {
 	o.state.Marks = o.live()
+	if f := o.state.Frame; f != nil && time.Since(time.UnixMilli(f.At)) > frameShown {
+		o.state.Frame = nil
+	}
 	b, _ := json.Marshal(o.state)
 	tmp := o.path + ".tmp"
 	if os.WriteFile(tmp, b, 0o600) == nil {
@@ -247,7 +272,7 @@ func (o *overlay) stop() {
 	o.mu.Lock()
 	cmd := o.cmd
 	o.cmd = nil
-	o.state.Marks = nil
+	o.state.Marks, o.state.Frame = nil, nil
 	if o.timer != nil {
 		o.timer.Stop()
 		o.timer = nil

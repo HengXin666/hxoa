@@ -70,7 +70,7 @@ hxoad 在 Linux 上探测用户的 KDE Plasma (Wayland) 会话, 用来截图和�
 
 坐标是 KDE 逻辑像素, 整个桌面一个坐标系 (kscreen 的排布, 多屏多缩放), 布局是 `{screens:[{name, rect:{x,y,w,h}, scale}], box}`, 屏幕逻辑尺寸 = 当前模式尺寸 / 缩放 (转 90° 的对调宽高)。
 
-- `shot` `{screen, region:{x,y,w,h}, window, scale, pointer, marks}` → `{id, jpeg, w, h, crop, scale, layout}`。spectacle `-b -n -f` 拍整个桌面 (图像对布局包围盒是统一倍数, 两块屏 1.5x / 1.7x 时是 2 倍), 按 `screen` (名字或从 1 起的序号) / `window` (活动窗口的外框) / `region` 裁剪, 缩放到 `scale` (每逻辑像素的图像像素; 缺省让最长边不超过 1920, 不超过截图原始分辨率), 面积平均缩小后编 JPEG (`jpeg` 在 JSON 里是 base64, 不受 exec 64K 输出上限影响)。拍的时候虚拟光标先隐藏, 标注也先隐藏, `marks: true` 时留着标注。hxoad 为每个令牌记最近 32 张图的 `{crop, scale}`: 逻辑坐标 = crop 起点 + 图上像素 / scale。
+- `shot` `{screen, region:{x,y,w,h}, window, scale, pointer, marks, no_frame}` → `{id, jpeg, w, h, crop, scale, layout}`。spectacle `-b -n -f` 拍整个桌面 (图像对布局包围盒是统一倍数, 两块屏 1.5x / 1.7x 时是 2 倍), 按 `screen` (名字或从 1 起的序号) / `window` (活动窗口的外框) / `region` 裁剪, 缩放到 `scale` (每逻辑像素的图像像素; 缺省让最长边不超过 1920, 不超过截图原始分辨率), 面积平均缩小后编 JPEG (`jpeg` 在 JSON 里是 base64, 不受 exec 64K 输出上限影响)。拍的时候虚拟光标先隐藏, 标注也先隐藏, `marks: true` 时留着标注。hxoad 为每个令牌记最近 32 张图的 `{crop, scale}`: 逻辑坐标 = crop 起点 + 图上像素 / scale。拍完 (不在拍的时候) 遮罩把 crop 标给用户看, `no_frame: true` 不标: `overlay.json` 多 `frame: {id, at, pieces: [{rect, edges: [{side, from, to}]}]}`, crop 按屏切成每块屏上的一块, 两块屏相接的那段边不画, 所以跨屏区域是一个框, 整个桌面沿各屏外沿描一圈; qml 见到新 `id` 播一次: 边是 2px 的 `#2d7ff9` (55% 不透明) 加向内 14px 的渐变光晕 (22%), 一道 10% 的光带从区域顶扫到底 (650ms), 整体 140ms 淡入, 停 360ms, 500ms 淡出, 共 1 秒, 鼠标穿透不取焦点; 下一张截图照样先藏起它; 遮罩没起来时 hxoad 只写不播, 超过 2 秒的 frame 不再写出。
 - `act` `{op, ...}` → `{at, note, windows, layout}`。动作直接用真实的指针和键盘, 默认可用:
 
 | op | 读的字段 | 做什么 |
