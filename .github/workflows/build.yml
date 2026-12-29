@@ -9,18 +9,25 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: 在 main 上重新定版本并发布 (release 发现版本号被别的 run 抢先用了时自动这样重跑)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+  actions: write # 读别的 run 编好的面板 artifact; 版本号被抢时重新触发本 workflow
 
+# PR 上新推送取消旧 run. main 上每个 run 各自一组, 互不排队: 只有 release 任务串行.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   GO_VERSION: '1.25'
   NODE_VERSION: '22'
-  RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  RELEASE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.release == true) }}
   MAIN_TARGETS: linux/amd64 linux/arm64
   REST_TARGETS: >-
     linux/386 linux/arm/7 linux/arm/6:v6 linux/riscv64 linux/loong64 linux/ppc64le linux/ppc64
@@ -89,12 +96,18 @@ jobs:
           compression-level: 0
 
   # 只有一个任务建 release. test 不过不会到这里, 也就不会留下 tag 和 release.
+  # 各 run 的 release 排队执行: 编译时算的版本号若已被先发布的 run 用掉, 本提交已在那个 tag 里就跳过,
+  # 否则重新触发一次发布. 先建 release 再传资产, linux-amd64 传完就能下, 不等最慢的那个.
   release:
     needs: [test, build-main]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.release == true)
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
     outputs:
       version: ${{ needs.build-main.outputs.version }}
+      released: ${{ steps.c.outputs.sha != '' }}
     env:
       VER: ${{ needs.build-main.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -110,15 +123,23 @@ jobs:
         run: |
           chmod +x out/*
           test "$(out/hxoad-linux-amd64 -version)" = "hxoad/$VER"
+      - id: taken
+        name: 版本号是否已被别的 run 发布
+        run: scripts/ci-release-race.sh "$VER"
       - id: c
+        if: steps.taken.outputs.taken != 'true'
         run: scripts/ci-version.sh --commit "$VER"
       - name: 发布 linux-amd64, linux-arm64
+        if: steps.taken.outputs.taken != 'true'
         run: |
           cd out && sha256sum hxoa* > SHA256SUMS
-          gh release create "v$VER" ./* --target "${{ steps.c.outputs.sha }}" --title "v$VER" --generate-notes --latest
+          gh release create "v$VER" --target "${{ steps.c.outputs.sha }}" --title "v$VER" --generate-notes --latest
+          gh release upload "v$VER" hxoad-linux-amd64 hxoa-linux-amd64 SHA256SUMS
+          gh release upload "v$VER" hxoad-linux-arm64 hxoa-linux-arm64
 
   release-rest:
     needs: [release, build-rest]
+    if: needs.release.outputs.released == 'true'
     runs-on: ubuntu-latest
     env:
       VER: ${{ needs.release.outputs.version }}
