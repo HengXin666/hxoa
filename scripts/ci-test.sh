@@ -14,6 +14,7 @@ vet=$!
 # 每个有测试的包编译出 <导入路径末段>.test; 没有测试的包不产出文件.
 go test -c -o "$out/" ./... >/dev/null
 wait "$vet"
+echo "vet 和编译测试 ${SECONDS}s"
 
 jobs=()
 for pkg in $(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}|{{.Dir}}{{end}}' ./...); do
@@ -46,3 +47,4 @@ run() {
 export -f run
 export out
 printf '%s\n' "${jobs[@]}" | xargs -d '\n' -P "${PAR:-$(( $(nproc) * 4 ))}" -I{} bash -c 'run "$1"' _ {}
+echo "共 ${SECONDS}s"
