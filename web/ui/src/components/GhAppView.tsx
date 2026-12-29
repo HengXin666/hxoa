@@ -3,7 +3,8 @@
 import * as React from "react";
 import { toast } from "sonner";
 import { Bot, CheckCircle2, Copy, Pencil, Power, RefreshCw, Users, XCircle } from "lucide-react";
-import { api, type GhApp } from "@/lib/api";
+import { api, type GhApp, type GhUsage } from "@/lib/api";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { copyText } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,20 @@ import { Mono } from "@/components/ui/mono";
 import { useConfirm } from "@/components/confirm";
 
 const fmt = (t: string) => new Date(t).toLocaleString();
+
+// left of the share the pool may spend; past its reset a bucket is full again
+function Left({ u, reserve }: { u?: GhUsage; reserve: number }) {
+  if (!u || !u.limit) return <span className="text-muted-foreground">未读到</span>;
+  const reset = new Date(u.reset);
+  const left = reset.getTime() < Date.now() ? u.limit : u.remaining;
+  const usable = u.limit * (1 - reserve);
+  const spent = u.limit - left >= usable;
+  return (
+    <span className={spent ? "text-destructive" : undefined} title={`${reset.toLocaleTimeString()} 重置`}>
+      {left} / {u.limit}
+    </span>
+  );
+}
 
 export default function GhAppView({ run }: { run: Run }) {
   const [v, setV] = React.useState<GhApp | null>(null);
@@ -27,6 +42,16 @@ export default function GhAppView({ run }: { run: Run }) {
   React.useEffect(() => {
     load();
   }, [load]);
+
+  async function offRole(role: string) {
+    const ok = await confirm({
+      title: `关闭 ${role} 角色的 App?`,
+      description: `删掉它的配置, 和 hxoad gh-app off --role ${role} 一样。这个角色的命令改用 author 的 App。`,
+      confirm: "关闭",
+      destructive: true,
+    });
+    if (ok) await run(async () => setV((await api<{ gh_app: GhApp }>("DELETE", `api/gh-app?role=${encodeURIComponent(role)}`)).gh_app), `已关闭 ${role}`);
+  }
 
   async function off() {
     const ok = await confirm({
@@ -195,6 +220,70 @@ export default function GhAppView({ run }: { run: Run }) {
               关闭
             </Button>
           </div>
+        </div>
+      )}
+      {(v?.roles ?? []).length > 0 && (
+        <div className="bg-card grid gap-3 rounded-xl border p-5 text-sm">
+          <div className="font-medium">其他角色</div>
+          <div className="text-muted-foreground">gh pr review 和评审评论用 review 角色; 其他角色靠 hxoa exec --gh-role 指定。没配的角色用上面的 App。</div>
+          {(v?.roles ?? []).map((r) => (
+            <div key={r.role} className="flex flex-wrap items-center gap-2 border-t pt-3">
+              <Badge variant="outline">{r.role}</Badge>
+              {r.app ? (
+                <Mono>
+                  {r.app.bot} (ID {r.app.app_id}, 安装 {r.app.account})
+                </Mono>
+              ) : (
+                <Mono>{r.path}</Mono>
+              )}
+              {r.ok ? <CheckCircle2 className="text-success size-4" /> : <XCircle className="text-destructive size-4" />}
+              {r.error && <span className="text-destructive min-w-0 break-all">{r.error}</span>}
+              <Button size="sm" variant="outline" className="ml-auto" onClick={() => offRole(r.role)}>
+                <Power />
+                关闭
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(v?.pool ?? []).length > 0 && (
+        <div className="bg-card grid gap-3 rounded-xl border p-5 text-sm">
+          <div className="font-medium">令牌池</div>
+          <div className="text-muted-foreground">只读的 gh (gh api GET, pr view / checks / list ...) 用加权占用最少的身份; 你的登录留出保留额度。改权重和保留: hxoad gh-app pool</div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>身份</TableHead>
+                <TableHead>REST 剩余</TableHead>
+                <TableHead>GraphQL 剩余</TableHead>
+                <TableHead>权重</TableHead>
+                <TableHead>保留</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(v?.pool ?? []).map((m) => (
+                <TableRow key={m.name}>
+                  <TableCell>
+                    <Mono>{m.name === "owner" ? "你的 gh 登录" : m.name.replace(/^app:/, "") + "[bot]"}</Mono>
+                    {(m.roles ?? []).map((r) => (
+                      <Badge key={r} variant="secondary" className="ml-1.5">
+                        {r}
+                      </Badge>
+                    ))}
+                  </TableCell>
+                  <TableCell>
+                    <Left u={m.usage.core} reserve={m.reserve} />
+                  </TableCell>
+                  <TableCell>
+                    <Left u={m.usage.graphql} reserve={m.reserve} />
+                  </TableCell>
+                  <TableCell>{m.weight}</TableCell>
+                  <TableCell>{m.reserve ? `${Math.round(m.reserve * 100)}%` : "-"}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </div>
       )}
     </section>

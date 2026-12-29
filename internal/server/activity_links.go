@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -209,6 +210,11 @@ func newGhLinks() *ghLinks {
 func runCmd(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
 	c.Dir = dir
+	if name == "gh" {
+		if env := bgReadEnv(args); env != nil {
+			c.Env = append(os.Environ(), env...)
+		}
+	}
 	return c.Output()
 }
 

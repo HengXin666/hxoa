@@ -191,13 +191,13 @@ func repoWithOrigin(t *testing.T, url string) string {
 
 func TestAppOnlyInsideTheInstallation(t *testing.T) {
 	s := appServer(t)
-	if r := s.ghAppRunFor(repoWithOrigin(t, "git@github.com:HengXin666/hxoa.git")); r == nil || r.token == "" {
+	if r := s.ghAppRunFor(repoWithOrigin(t, "git@github.com:HengXin666/hxoa.git"), "", ""); r == nil || r.token == "" {
 		t.Fatalf("an installed repo should get the token: %+v", r)
 	}
-	if r := s.ghAppRunFor(t.TempDir()); r == nil || r.token == "" {
+	if r := s.ghAppRunFor(t.TempDir(), "", ""); r == nil || r.token == "" {
 		t.Fatalf("a directory with no GitHub origin should get the token: %+v", r)
 	}
-	r := s.ghAppRunFor(repoWithOrigin(t, "https://github.com/HengXin666/other.git"))
+	r := s.ghAppRunFor(repoWithOrigin(t, "https://github.com/HengXin666/other.git"), "", "")
 	if r == nil || r.token != "" || !strings.Contains(r.notice(), "没装到 HengXin666/other") {
 		t.Fatalf("a repo outside the installation runs as the owner with a note: %+v", r)
 	}
@@ -208,7 +208,7 @@ func TestNoAppConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := (&Server{Store: store}).ghAppRunFor(t.TempDir()); r != nil {
+	if r := (&Server{Store: store}).ghAppRunFor(t.TempDir(), "", ""); r != nil {
 		t.Fatalf("no config should change nothing: %+v", r)
 	}
 }
@@ -335,7 +335,7 @@ func TestCoauthorsDefaultToOwnerAndSkipTheBot(t *testing.T) {
 	ghOwnerLookup = func(context.Context) (string, error) {
 		return "HengXin666 <66+HengXin666@users.noreply.github.com>", nil
 	}
-	r := s.ghAppRunFor(t.TempDir())
+	r := s.ghAppRunFor(t.TempDir(), "", "")
 	if len(r.coauthors) != 1 || r.coauthors[0] != "HengXin666 <66+HengXin666@users.noreply.github.com>" {
 		t.Fatalf("default: %v", r.coauthors)
 	}

@@ -60,6 +60,7 @@ func ghExec(ctx context.Context, args []string, stdin []byte) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1")
+	cmd.Env = append(cmd.Env, bgReadEnv(args)...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

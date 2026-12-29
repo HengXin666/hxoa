@@ -482,4 +482,11 @@ export type GhApp = {
   /** who the bot's commits and squash merges credit with Co-authored-by; coauthors_default: the owner's gh login */
   coauthors?: string[];
   coauthors_default: boolean;
+  /** Apps of roles other than author (hxoad gh-app set --role) */
+  roles?: { role: string; path: string; app?: GhAppInfo; ok: boolean; error?: string }[];
+  /** every identity gh reads are spread over, with what GitHub last said about its limits */
+  pool?: { name: string; roles?: string[]; weight: number; reserve: number; usage: Record<string, GhUsage> }[];
 };
+
+export type GhAppInfo = { app_id: number; slug: string; installation_id: number; account: string; bot: string; bot_email: string; key_path: string };
+export type GhUsage = { limit: number; remaining: number; reset: string; at: string };

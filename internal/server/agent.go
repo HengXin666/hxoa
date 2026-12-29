@@ -15,7 +15,7 @@ import (
 
 // ServerVersion is a var so release builds set it with -ldflags -X
 // (scripts/ci-build.sh); scripts/ci-version.sh rewrites this line.
-var ServerVersion = "hxoad/2.36.0"
+var ServerVersion = "hxoad/2.37.0"
 
 type Server struct {
 	Store  *Store
@@ -484,7 +484,7 @@ func (s *Server) AgentHandler() http.Handler {
 		done, failed := s.actExec(c, cmd, req.Dir, req.Bg, done)
 		tokID := c.tok.ID
 		detached := func(j *job) { s.jobEnded(tokID, j) }
-		app := s.ghAppRunFor(runDir(c.root, req.Dir))
+		app := s.ghAppRunFor(runDir(c.root, req.Dir), req.Cmd, req.GhRole)
 		run := req
 		if box == nil {
 			run.Cmd = sw.wrap(run.Cmd) // the directories it works in at run time (git_disguise.go)

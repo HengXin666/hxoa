@@ -178,6 +178,8 @@ type ExecReq struct {
 	// SkipCheck lets a git commit through without the workspace's checks;
 	// the panel marks the connection red.
 	SkipCheck bool `json:"skip_check,omitempty"`
+	// GhRole names the GitHub App role the command acts as (author, review, ...), over what hxoad reads off the command line
+	GhRole string `json:"gh_role,omitempty"`
 }
 
 // CkptReq is one checkpoint: the columns of pstack show-me-your-work's TSV

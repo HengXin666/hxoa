@@ -1,16 +1,19 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/HengXin666/hxoa/internal/ghapp"
+	"github.com/HengXin666/hxoa/internal/ghpool"
 )
 
 // ghAppView is the panel's GitHub App card. It never carries the token or the key, only the key's path
@@ -24,6 +27,26 @@ type ghAppView struct {
 	// Coauthors are who the bot's commits and squash merges credit now; CoauthorsDefault says they come from the owner's gh login
 	Coauthors        []string `json:"coauthors"`
 	CoauthorsDefault bool     `json:"coauthors_default"`
+	// Roles are the Apps of roles other than author (hxoad gh-app set --role); Pool is every identity reads are spread over
+	Roles []ghRoleView `json:"roles"`
+	Pool  []ghPoolRow  `json:"pool"`
+}
+
+type ghRoleView struct {
+	Role  string     `json:"role"`
+	Path  string     `json:"path"`
+	App   *ghAppInfo `json:"app,omitempty"`
+	OK    bool       `json:"ok"` // a live token
+	Error string     `json:"error,omitempty"`
+}
+
+// ghPoolRow is one identity of the pool with what GitHub last said about its limits
+type ghPoolRow struct {
+	Name    string                           `json:"name"` // app:<slug> or owner
+	Roles   []string                         `json:"roles,omitempty"`
+	Weight  float64                          `json:"weight"`
+	Reserve float64                          `json:"reserve"`
+	Usage   map[ghpool.Resource]ghpool.Usage `json:"usage"`
 }
 
 type ghAppInfo struct {
@@ -53,10 +76,10 @@ func (s *Server) ghAppStatus(r *http.Request) ghAppView {
 	// no file is nil, nil, nil; a file that cannot be read comes back as the error alone
 	v.Configured = cfg != nil || err != nil
 	if cfg == nil {
+		s.poolStatus(r, &v)
 		return v
 	}
-	v.App = &ghAppInfo{AppID: cfg.AppID, Slug: cfg.Slug, InstallationID: cfg.InstallationID, Account: cfg.Account,
-		Bot: cfg.BotName(), BotEmail: cfg.BotEmail(), KeyPath: cfg.KeyPath}
+	v.App = appInfo(cfg)
 	v.Coauthors, v.CoauthorsDefault = s.coauthors(cfg, s.Store.DataDir()), cfg.Coauthors == nil
 	if tok != nil {
 		v.Token = &ghAppToken{Expires: tok.Expires, All: tok.All}
@@ -65,7 +88,45 @@ func (s *Server) ghAppStatus(r *http.Request) ghAppView {
 		}
 		sort.Strings(v.Token.Repos)
 	}
+	s.poolStatus(r, &v)
 	return v
+}
+
+func appInfo(cfg *ghapp.Config) *ghAppInfo {
+	return &ghAppInfo{AppID: cfg.AppID, Slug: cfg.Slug, InstallationID: cfg.InstallationID, Account: cfg.Account,
+		Bot: cfg.BotName(), BotEmail: cfg.BotEmail(), KeyPath: cfg.KeyPath}
+}
+
+// poolStatus adds the other roles' Apps and the pool, reading the limits that are stale
+func (s *Server) poolStatus(r *http.Request, v *ghAppView) {
+	apps := s.ghApps(r.Context())
+	if len(apps) == 0 {
+		return // no App: commands run on the owner's own login, there is no pool
+	}
+	roles := map[string][]string{}
+	for _, a := range apps {
+		if a.cfg != nil {
+			roles[a.member()] = append(roles[a.member()], a.role)
+		}
+		if a.role == ghapp.RoleAuthor {
+			continue
+		}
+		rv := ghRoleView{Role: a.role, Path: a.src.Path, OK: a.tok != nil}
+		if a.cfg != nil {
+			rv.App = appInfo(a.cfg)
+		}
+		if a.err != nil {
+			rv.Error = a.err.Error()
+		}
+		v.Roles = append(v.Roles, rv)
+	}
+	members := s.poolMembers(apps)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	s.refreshPool(ctx, members, false)
+	cancel()
+	for _, row := range s.ghApp.pool.Rows() {
+		v.Pool = append(v.Pool, ghPoolRow{Name: row.Name, Roles: roles[row.Name], Weight: row.Weight, Reserve: row.Reserve, Usage: row.Usage})
+	}
 }
 
 // ghAppRoutes is panel only: the App's identity is the owner's to see and to turn off
@@ -93,13 +154,21 @@ func (s *Server) ghAppRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "gh_app": s.ghAppStatus(r)})
 	})
-	// the same as hxoad gh-app off: commands go back to the owner's own gh login from the next one
+	// the same as hxoad gh-app off [--role]: commands go back to the owner's own gh login (or the author App) from the next one
 	mux.HandleFunc("DELETE /api/gh-app", func(w http.ResponseWriter, r *http.Request) {
-		err := os.Remove(s.ghAppSource().Path)
+		role := r.URL.Query().Get("role")
+		name, err := ghapp.RoleFile(role)
+		if err == nil {
+			err = os.Remove(filepath.Join(s.Store.DataDir(), name))
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			err = nil
 		}
-		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "gh-app", Target: "关闭 GitHub App", OK: err == nil, Note: errText(err)})
+		target := "关闭 GitHub App"
+		if role != "" && role != ghapp.RoleAuthor {
+			target += " (" + role + ")"
+		}
+		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "gh-app", Target: target, OK: err == nil, Note: errText(err)})
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return

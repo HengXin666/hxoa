@@ -57,7 +57,7 @@ func TestPanelTurnsAppOff(t *testing.T) {
 	if _, err := os.Stat(v.Path); !os.IsNotExist(err) {
 		t.Fatalf("github-app.json should be gone: %v", err)
 	}
-	if r := s.ghAppRunFor(t.TempDir()); r != nil {
+	if r := s.ghAppRunFor(t.TempDir(), "", ""); r != nil {
 		t.Fatalf("commands should run as the owner after off: %+v", r)
 	}
 	if v, _ = ghAppCall(t, h, "DELETE"); v.Configured {
@@ -95,7 +95,7 @@ func TestPanelSetsCoauthors(t *testing.T) {
 	if code, v := put(`{"coauthors":["A <a@b.c>"," B C <b@c.d> "]}`); code != 200 || v.CoauthorsDefault || strings.Join(v.Coauthors, "|") != "A <a@b.c>|B C <b@c.d>" {
 		t.Fatalf("set two: %d %+v", code, v)
 	}
-	if r := s.ghAppRunFor(t.TempDir()); strings.Join(r.coauthors, "|") != "A <a@b.c>|B C <b@c.d>" || r.token == "" {
+	if r := s.ghAppRunFor(t.TempDir(), "", ""); strings.Join(r.coauthors, "|") != "A <a@b.c>|B C <b@c.d>" || r.token == "" {
 		t.Fatalf("the next command credits them and still has the App: %+v", r)
 	}
 	if code, _ := put(`{"coauthors":["no email"]}`); code != 400 {
