@@ -137,12 +137,12 @@ func TestPrefixWriterTagsWholeLines(t *testing.T) {
 }
 
 // A remote runs the upgrade with the binary its running hxoad started from.
-func TestRemoteUpgradeCommand(t *testing.T) {
-	c := remoteUpgrade("hxoa:vps", "v1.2.3", true)
-	if c.Args[0] != "hxoa" || !strings.HasSuffix(c.Args[len(c.Args)-1], `upgrade v1.2.3 --wait`) || c.Env[len(c.Env)-1] != "HXOA_PROFILE=vps" {
-		t.Fatalf("%v %v", c.Args, c.Env[len(c.Env)-1])
+func TestRemoteScript(t *testing.T) {
+	s := remoteScript("v1.2.3", true)
+	if !strings.Contains(s, "/proc/$(pgrep -xo hxoad)/exe") || !strings.HasSuffix(s, "upgrade v1.2.3 --wait") {
+		t.Fatal(s)
 	}
-	if c := remoteUpgrade("myvps", "v1.2.3", false); c.Args[0] != "ssh" || c.Args[3] != "myvps" || !strings.Contains(c.Args[4], "/proc/$(pgrep -xo hxoad)/exe") {
-		t.Fatalf("%v", c.Args)
+	if s := remoteScript("v1.2.3", false); !strings.HasSuffix(s, "upgrade v1.2.3") {
+		t.Fatal(s)
 	}
 }

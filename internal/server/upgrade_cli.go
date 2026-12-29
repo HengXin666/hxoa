@@ -135,7 +135,7 @@ func upgrade(tag string, wait bool, out io.Writer) error {
 	if plainVersion(v) != plainVersion(tag) {
 		return fmt.Errorf("版本对不上: 包里是 %s, 发布是 %s", v, tag)
 	}
-	fmt.Fprintf(out, "已下载 %s, sha256 %s 与 SHA256SUMS 一致\n", v, sum[:16])
+	fmt.Fprintf(out, "已下载 %s, sha256 %s %s\n", v, sum[:16], sumVerified)
 	cmd := exec.Command(newBin, "upgrade", "--swap", newBin, bin, v)
 	cmd.Stdout, cmd.Stderr, cmd.Dir = lf, lf, "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -246,11 +246,7 @@ func upgradeAll(tag string, wait bool, also []string, out io.Writer) int {
 	wg.Add(len(also) + 1)
 	go run(0, "本机", func(w io.Writer) error { return upgrade(tag, wait, w) })
 	for i, t := range also {
-		go run(i+1, t, func(w io.Writer) error {
-			cmd := remoteUpgrade(t, tag, wait)
-			cmd.Stdout, cmd.Stderr = w, w
-			return cmd.Run()
-		})
+		go run(i+1, t, func(w io.Writer) error { return remoteUpgrade(t, tag, wait, w) })
 	}
 	wg.Wait()
 	code := 0
@@ -267,17 +263,75 @@ func upgradeAll(tag string, wait bool, also []string, out io.Writer) int {
 
 // remoteUpgrade runs "hxoad upgrade" on target with the binary its running
 // hxoad started from, which may differ from the hxoad on PATH there.
-func remoteUpgrade(target, tag string, wait bool) *exec.Cmd {
+func remoteUpgrade(target, tag string, wait bool, w io.Writer) error {
+	script := remoteScript(tag, wait)
+	if p, ok := strings.CutPrefix(target, "hxoa:"); ok {
+		return hxoaJob(func(args ...string) *exec.Cmd {
+			cmd := exec.Command("hxoa", args...)
+			cmd.Env = append(os.Environ(), "HXOA_PROFILE="+p)
+			return cmd
+		}, script, w)
+	}
+	cmd := exec.Command("ssh", "-o", "BatchMode=yes", target, "bash -lc '"+script+"'")
+	cmd.Stdout, cmd.Stderr = w, w
+	return cmd.Run()
+}
+
+// sumVerified ends the line upgrade prints once the download checks out,
+// right before it starts the swap.
+const sumVerified = "与 SHA256SUMS 一致"
+
+func remoteScript(tag string, wait bool) string {
 	script := `b=$(readlink /proc/$(pgrep -xo hxoad)/exe 2>/dev/null); b=${b%" (deleted)"}; exec "${b:-hxoad}" upgrade ` + tag
 	if wait {
 		script += " --wait"
 	}
-	if p, ok := strings.CutPrefix(target, "hxoa:"); ok {
-		cmd := exec.Command("hxoa", "exec", "--timeout", "1800", script)
-		cmd.Env = append(os.Environ(), "HXOA_PROFILE="+p)
-		return cmd
+	return script
+}
+
+// hxoaExitRunning is hxoa's exit code for a job still running.
+const hxoaExitRunning = 5
+
+// hxoaJob runs script as a background job through the hxoa client and polls
+// it until it ends, since a foreground hxoa exec hands off after 60 seconds
+// and --wait can take minutes. Each poll replies with all output so far, so
+// only the new part is written to w.
+func hxoaJob(hxoa func(args ...string) *exec.Cmd, script string, w io.Writer) error {
+	var errb bytes.Buffer
+	start := hxoa("exec", "--bg", "--timeout", "1800", script)
+	start.Stderr = &errb
+	raw, err := start.Output()
+	id, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "job ")
+	if err != nil || !ok || id == "" {
+		w.Write(errb.Bytes())
+		return fmt.Errorf("hxoa exec --bg: %v %s", err, strings.TrimSpace(string(raw)))
 	}
-	return exec.Command("ssh", "-o", "BatchMode=yes", target, "bash -lc '"+script+"'")
+	printed := ""
+	for end := time.Now().Add(35 * time.Minute); ; {
+		var so, se bytes.Buffer
+		poll := hxoa("job", id, "--wait", "45")
+		poll.Stdout, poll.Stderr = &so, &se
+		err := poll.Run()
+		if now := so.String(); strings.HasPrefix(now, printed) {
+			io.WriteString(w, now[len(printed):])
+			printed = now
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == hxoaExitRunning && time.Now().Before(end) {
+			continue
+		}
+		if err != nil && strings.Contains(printed, sumVerified) {
+			// The swap restarts the hxoad the job ran in, which can end
+			// the job's last poll; the binary was already verified.
+			fmt.Fprintf(w, "远端 hxoad 已在重启 (job %s 随之结束), 结果看那边 %s\n", id, upgradeLog)
+			return nil
+		}
+		if err != nil {
+			w.Write(se.Bytes())
+			return fmt.Errorf("job %s: %w", id, err)
+		}
+		return nil
+	}
 }
 
 // prefixWriter writes whole lines, each with prefix, under a shared lock.
