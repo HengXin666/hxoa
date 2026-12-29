@@ -13,12 +13,28 @@ import (
 
 func remoteServer(t *testing.T) (*Server, string) {
 	t.Helper()
-	store, err := OpenStore(t.TempDir())
+	store, err := OpenStore(syncDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	tun := NewTunnelManager(store, "127.0.0.1:7070", "https://hx.example", "")
 	return &Server{Store: store, Tunnel: tun}, t.TempDir()
+}
+
+// syncDataDir is a data dir for a test Server. The sync loop (startSync)
+// never stops and can still be writing sync/ when the test ends, which makes
+// t.TempDir's cleanup fail with "directory not empty"; this one retries.
+func syncDataDir(t *testing.T) string {
+	d, err := os.MkdirTemp("", "hxoad-data-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 50 && os.RemoveAll(d) != nil; i++ {
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	return d
 }
 
 func adminDo(s *Server, method, path, token, body string) (*httptest.ResponseRecorder, map[string]any) {
