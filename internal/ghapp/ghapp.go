@@ -20,13 +20,48 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// FileName is the config file in hxoad's data directory; no file means no App
+// FileName is the config file in hxoad's data directory; no file means no App.
+// It is the author role's App; another role's App lives in RoleFile(role)
 const FileName = "github-app.json"
+
+// RoleAuthor is the role of the App in FileName: it commits, pushes and opens PRs and issues
+const RoleAuthor = "author"
+
+var roleRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// RoleFile is the config file of the App that acts in role
+func RoleFile(role string) (string, error) {
+	if role == "" || role == RoleAuthor {
+		return FileName, nil
+	}
+	if !roleRe.MatchString(role) {
+		return "", fmt.Errorf("角色名只能用小写字母, 数字和 -, 收到 %q", role)
+	}
+	return "github-app." + role + ".json", nil
+}
+
+// Roles lists the roles that have an App config in dir, author first, then by name
+func Roles(dir string) []string {
+	var out []string
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err == nil {
+		out = append(out, RoleAuthor)
+	}
+	m, _ := filepath.Glob(filepath.Join(dir, "github-app.*.json"))
+	sort.Strings(m)
+	for _, p := range m {
+		r := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "github-app."), ".json")
+		if roleRe.MatchString(r) && r != RoleAuthor {
+			out = append(out, r)
+		}
+	}
+	return out
+}
 
 // Config is what hxoad gh-app set writes. The key stays a path on this machine
 type Config struct {

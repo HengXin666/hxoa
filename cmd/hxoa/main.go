@@ -957,7 +957,7 @@ func cmdExec(c *config, args []string) error {
 			cmd = append(cmd, args[i+1:]...)
 			break
 		}
-		if len(cmd) == 0 && (a == "--timeout" || a == "-t" || a == "--dir" || a == "-C" || a == "--on") && i+1 < len(args) {
+		if len(cmd) == 0 && (a == "--timeout" || a == "-t" || a == "--dir" || a == "-C" || a == "--on" || a == "--gh-role") && i+1 < len(args) {
 			opts = append(opts, a, args[i+1])
 			i++
 			continue
@@ -966,22 +966,22 @@ func cmdExec(c *config, args []string) error {
 			opts = append(opts, a)
 			continue
 		}
-		if len(cmd) == 0 && (a == "--bg" || a == "--stdin" || a == "--local" || strings.HasPrefix(a, "--timeout=") || strings.HasPrefix(a, "--dir=") || strings.HasPrefix(a, "--on=")) {
+		if len(cmd) == 0 && (a == "--bg" || a == "--stdin" || a == "--local" || strings.HasPrefix(a, "--timeout=") || strings.HasPrefix(a, "--dir=") || strings.HasPrefix(a, "--on=") || strings.HasPrefix(a, "--gh-role=")) {
 			opts = append(opts, a)
 			continue
 		}
 		cmd = append(cmd, args[i:]...)
 		break
 	}
-	f := parse(opts, "timeout", "t", "dir", "C", "on")
+	f := parse(opts, "timeout", "t", "dir", "C", "on", "gh-role")
 	if len(cmd) == 0 {
-		return usage("exec [--timeout 秒] [--dir 子目录] [--bg] [--stdin] [--on <ssh 主机> | --local] <command>")
+		return usage("exec [--timeout 秒] [--dir 子目录] [--bg] [--stdin] [--on <ssh 主机> | --local] [--gh-role <角色>] <command>")
 	}
 	host, err := execHost(c, f)
 	if err != nil {
 		return err
 	}
-	req := &proto.ExecReq{Cmd: strings.Join(cmd, " "), Timeout: f.num(0, "timeout", "t"), Dir: f.str("dir", "C"), Bg: f.has("bg"), SkipCheck: f.has("skip-check")}
+	req := &proto.ExecReq{Cmd: strings.Join(cmd, " "), Timeout: f.num(0, "timeout", "t"), Dir: f.str("dir", "C"), Bg: f.has("bg"), SkipCheck: f.has("skip-check"), GhRole: f.str("gh-role")}
 	if host != "" {
 		req.Cmd, req.Dir = sshWrap(host, req.Dir, req.Cmd), ""
 	}

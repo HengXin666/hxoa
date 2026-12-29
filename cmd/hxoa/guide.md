@@ -71,6 +71,8 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa git <args...>                  等于 exec git ...
       机主配了 GitHub App 时, exec 里的 gh 和 git 用 App 的令牌, 提交, issue 和 PR 记在 <slug>[bot] 名下;
       不用自己设 GH_TOKEN 或改提交作者; stderr 有 "# GitHub App ..." 时这条回退到机主的登录
+      只读的 gh (gh api GET, pr view/checks/list, run list ...) 由 hxoad 在各 App 与机主登录里挑额度用得最少的;
+      gh pr review 和评审评论用 review 角色的 App (没配就用 author); --gh-role <角色> 显式指定
   hxoa exec --on <ssh 主机> <command> 只这一次经 ssh 在该主机用 bash -lc 执行, 复用连接; --dir 是远端目录, 退出码原样返回
   hxoa ssh <ssh 主机>                 设默认远端 (先试连): 之后 exec 都在它上面跑, 每次 stderr 提示 "# 在 <主机> 执行"
   hxoa ssh [--off | -]                不带参数显示默认远端或 本机; --off 回本机; exec --local 只这一次在本机

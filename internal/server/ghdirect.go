@@ -186,6 +186,7 @@ func (s *Server) startGhDirect() {
 	if g.noLoop || !ghDirectAutostart {
 		return
 	}
+	bgReads.CompareAndSwap(nil, s) // hxoad's own gh reads go through the token pool (ghpool_env.go)
 	g.loop.Do(func() {
 		g.mu.Lock()
 		st := s.ghLoad()

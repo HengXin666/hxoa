@@ -149,3 +149,47 @@ func TestGhAppCoauthor(t *testing.T) {
 		t.Fatalf("two choices at once fail: %d", code)
 	}
 }
+
+func TestGhAppRolesAndPool(t *testing.T) {
+	fakeApp(t, `[{"id":7,"account":{"login":"HengXin666"},"repository_selection":"all"}]`)
+	data := t.TempDir()
+	key := writeKey(t, t.TempDir())
+	var out bytes.Buffer
+	cli := func(args ...string) int {
+		out.Reset()
+		return ghAppCLI(append(args[:1:1], append([]string{"--data", data}, args[1:]...)...), &out)
+	}
+	if code := cli("set", "--app-id", "42", "--key", key, "--role", "review"); code != 0 {
+		t.Fatalf("set review: %d\n%s", code, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(data, "github-app.review.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(data, ghapp.FileName)); !os.IsNotExist(err) {
+		t.Fatalf("a review App leaves the author's file alone: %v", err)
+	}
+	if code := cli("set", "--app-id", "42", "--key", key, "--role", "Bad Role"); code != 2 {
+		t.Fatalf("a bad role name: %d", code)
+	}
+	if code := cli("status"); code != 0 || !strings.Contains(out.String(), "[review]") || !strings.Contains(out.String(), "保留 20%") {
+		t.Fatalf("status lists the roles and the pool: %d\n%s", code, out.String())
+	}
+	if code := cli("pool", "--owner-reserve", "0.3", "--weight", "app:hx-agent=2"); code != 0 || !strings.Contains(out.String(), "保留 30%") || !strings.Contains(out.String(), "app:hx-agent = 2") {
+		t.Fatalf("pool: %d\n%s", code, out.String())
+	}
+	if code := cli("pool", "--owner-reserve", "1.5"); code != 1 {
+		t.Fatalf("a reserve above 1 fails: %d", code)
+	}
+	if code := cli("pool", "--no-owner"); code != 0 || !strings.Contains(out.String(), "不在池里") {
+		t.Fatalf("no owner: %d\n%s", code, out.String())
+	}
+	if p, _ := ghapp.LoadPool(data); p.Reserve() != 0.3 || p.Weights["app:hx-agent"] != 2 || !p.NoOwner {
+		t.Fatalf("saved pool: %+v", p)
+	}
+	if code := cli("off", "--role", "review"); code != 0 || !strings.Contains(out.String(), "review") {
+		t.Fatalf("off review: %d\n%s", code, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(data, "github-app.review.json")); !os.IsNotExist(err) {
+		t.Fatalf("off --role review removes its file")
+	}
+}

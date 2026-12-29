@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/HengXin666/hxoa/internal/ghapp"
+	"github.com/HengXin666/hxoa/internal/ghpool"
 )
 
 // ghAppState is the GitHub App the commands hxoad runs act as, when the owner set one up
@@ -22,6 +23,12 @@ type ghAppState struct {
 	mu      sync.Mutex
 	owner   string    // the owner's GitHub "login <id+login@users.noreply.github.com>", from their own gh login
 	ownerAt time.Time // when owner was last asked for, so a failing gh costs one try a minute
+
+	roles      map[string]*ghapp.Source // the Apps of roles other than author (ghpool_env.go)
+	ownerTok   string                   // the owner's gh token, a pool member for reads
+	ownerTokAt time.Time
+	pool       ghpool.Pool
+	refreshing bool
 }
 
 func (s *Server) ghAppSource() *ghapp.Source {
@@ -40,21 +47,48 @@ type ghAppRun struct {
 	note      string   // one stderr line saying why this command runs without the App
 }
 
-// ghAppRunFor decides the App for a command run in dir: off when no App is
-// set up, when no live token can be had, or when dir's GitHub origin is
-// outside the installation
-func (s *Server) ghAppRunFor(dir string) *ghAppRun {
-	cfg, tok, err := s.ghAppSource().Get(context.Background())
-	if cfg == nil && err == nil {
+// ghAppRunFor decides the identity of a command run in dir. A write acts as the App of its role (role, or
+// what the command line does: gh pr review is the review role's, everything else the author's), a read as
+// the pool's least loaded identity (ghpool_env.go). nil runs the command as the owner, as with no App:
+// no App set up, the pool picked the owner, or the author App cannot be had (then with a note)
+func (s *Server) ghAppRunFor(dir, cmd, role string) *ghAppRun {
+	ctx := context.Background()
+	apps := s.ghApps(ctx)
+	if len(apps) == 0 {
 		return nil
 	}
-	if tok == nil {
-		return &ghAppRun{note: "# GitHub App 令牌取不到, 这次用机主自己的 gh 登录: " + err.Error()}
+	use := ghpool.Classify(cmd)
+	if role != "" {
+		use = ghpool.Use{Role: role}
 	}
-	if owner, name, ok := githubOrigin(dir); ok && !tok.Covers(owner, name) {
-		return &ghAppRun{note: "# GitHub App " + cfg.Slug + " 没装到 " + owner + "/" + name + ", 这次用机主自己的 gh 登录"}
+	if use.Read() {
+		if m := s.pickRead(apps, dir, use.Res); m != nil {
+			if m.app == nil {
+				return nil
+			}
+			return s.appRun(m.app, dir)
+		}
+		use.Role = ghapp.RoleAuthor
 	}
-	return &ghAppRun{cfg: cfg, token: tok.Value, coauthors: s.coauthors(cfg, dir), kit: filepath.Join(s.Store.DataDir(), "gh-app-kit")}
+	a := appFor(apps, use.Role)
+	if a == nil {
+		return nil
+	}
+	if a.tok == nil {
+		msg := "取不到"
+		if a.err != nil {
+			msg += ": " + a.err.Error()
+		}
+		return &ghAppRun{note: "# GitHub App 令牌" + msg + ", 这次用机主自己的 gh 登录"}
+	}
+	if owner, name, ok := githubOrigin(dir); ok && !a.tok.Covers(owner, name) {
+		return &ghAppRun{note: "# GitHub App " + a.cfg.Slug + " 没装到 " + owner + "/" + name + ", 这次用机主自己的 gh 登录"}
+	}
+	return s.appRun(a, dir)
+}
+
+func (s *Server) appRun(a *roleApp, dir string) *ghAppRun {
+	return &ghAppRun{cfg: a.cfg, token: a.tok.Value, coauthors: s.coauthors(a.cfg, dir), kit: filepath.Join(s.Store.DataDir(), "gh-app-kit")}
 }
 
 // coauthors is who the bot's commits credit: the configured list, or by default the owner

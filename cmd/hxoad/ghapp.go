@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,11 +19,16 @@ import (
 
 const ghAppUsage = `hxoad gh-app: 智能体经 hxoa 跑的 gh 和 git 改用你的 GitHub App (走 App 的额度, 以 <slug>[bot] 出现)
 
-  hxoad gh-app set --app-id <ID> --key <私钥.pem> [--installation <安装 ID>]
+  hxoad gh-app set --app-id <ID> --key <私钥.pem> [--installation <安装 ID>] [--role <角色>]
                          查 App 的 slug, 安装和 bot 账号, 写进数据目录的 github-app.json;
-                         App 只装在一个账号上时安装 ID 不用给
-  hxoad gh-app status [--check]   看配置; --check 换一次令牌, 看能用和覆盖哪些仓库 (不打印令牌)
-  hxoad gh-app off                删掉 github-app.json, 回到用你自己的 gh 登录
+                         App 只装在一个账号上时安装 ID 不用给.
+                         --role 给另一个角色配 App, 写 github-app.<角色>.json: review 做 gh pr review 与评审评论,
+                         其他角色只靠 hxoa exec --gh-role 用; 没配的角色用 author (github-app.json)
+  hxoad gh-app status [--check]   看所有角色的配置和令牌池; --check 换一次令牌, 看能用和覆盖哪些仓库 (不打印令牌)
+  hxoad gh-app off [--role <角色>] 删掉该角色的配置; author 的删掉后回到用你自己的 gh 登录
+  hxoad gh-app pool [--owner-reserve 0.2] [--owner | --no-owner] [--weight app:<slug>=2 | owner=1 ...]
+                         只读的 gh 在所有 App 和你的 gh 登录里挑额度用得最少的 (gh-pool.json);
+                         你的登录留出 owner-reserve 的额度给你自己, 权重大的身份显得更忙. 不带参数看当前
   hxoad gh-app coauthor [--default | --off | "名字 <邮箱>" ...]
                          bot 的提交和 squash 合入带 Co-authored-by 谁, 计入其贡献图; 不带参数看当前.
                          默认是你 gh 登录的账号 (noreply 邮箱); --off 谁也不带
@@ -40,7 +46,7 @@ func runGhAppCLI() {
 }
 
 func ghAppCLI(args []string, out io.Writer) int {
-	if len(args) == 0 || (args[0] != "set" && args[0] != "status" && args[0] != "off" && args[0] != "coauthor") {
+	if len(args) == 0 || (args[0] != "set" && args[0] != "status" && args[0] != "off" && args[0] != "coauthor" && args[0] != "pool") {
 		fmt.Fprintln(out, ghAppUsage)
 		return 2
 	}
@@ -54,14 +60,24 @@ func ghAppCLI(args []string, out io.Writer) int {
 	check := fl.Bool("check", false, "take a token to check")
 	dflt := fl.Bool("default", false, "credit the owner")
 	off := fl.Bool("off", false, "credit nobody")
+	role := fl.String("role", ghapp.RoleAuthor, "the role the App acts in")
+	reserve := fl.Float64("owner-reserve", -1, "share of the owner's limit kept out of the pool")
+	withOwner := fl.Bool("owner", false, "put the owner's gh login in the pool")
+	noOwner := fl.Bool("no-owner", false, "keep the owner's gh login out of the pool")
+	var weights []string
+	fl.Func("weight", "member=weight", func(v string) error { weights = append(weights, v); return nil })
 	if err := fl.Parse(args[1:]); err != nil || (fl.NArg() > 0 && args[0] != "coauthor") {
 		return 2
 	}
-	path := filepath.Join(*data, ghapp.FileName)
+	name, err := ghapp.RoleFile(*role)
+	if err != nil {
+		fmt.Fprintln(out, "hxoad gh-app:", err)
+		return 2
+	}
+	path := filepath.Join(*data, name)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cl := &ghapp.Client{API: ghAPI}
-	var err error
 	switch args[0] {
 	case "set":
 		if *appID <= 0 || *keyPath == "" {
@@ -70,15 +86,34 @@ func ghAppCLI(args []string, out io.Writer) int {
 		}
 		err = ghAppSet(ctx, cl, path, *appID, *keyPath, *inst, out)
 	case "status":
-		err = ghAppStatus(ctx, cl, path, *check, out)
+		for i, r := range ghapp.Roles(*data) {
+			if i > 0 {
+				fmt.Fprintln(out)
+			}
+			name, _ := ghapp.RoleFile(r)
+			fmt.Fprintf(out, "[%s] ", r)
+			if err = ghAppStatus(ctx, cl, filepath.Join(*data, name), *check, out); err != nil {
+				break
+			}
+		}
+		if len(ghapp.Roles(*data)) == 0 {
+			err = ghAppStatus(ctx, cl, path, *check, out)
+		}
+		if err == nil {
+			err = ghPoolCLI(*data, -1, false, false, nil, out)
+		}
+	case "pool":
+		err = ghPoolCLI(*data, *reserve, *withOwner, *noOwner, weights, out)
 	case "coauthor":
 		err = ghAppCoauthor(path, *dflt, *off, fl.Args(), out)
 	case "off":
 		if err = os.Remove(path); errors.Is(err, fs.ErrNotExist) {
 			err = nil
 		}
-		if err == nil {
+		if err == nil && *role == ghapp.RoleAuthor {
 			fmt.Fprintln(out, "已关掉 GitHub App, gh 和 git 用你自己的登录")
+		} else if err == nil {
+			fmt.Fprintf(out, "已关掉 %s 角色的 App, 它的命令改用 author\n", *role)
 		}
 	}
 	if err != nil {
@@ -175,6 +210,53 @@ func ghAppStatus(ctx context.Context, cl *ghapp.Client, path string, check bool,
 	}
 	printApp(cfg, tok, out)
 	fmt.Fprintf(out, "令牌可用, 到 %s 过期\n", tok.Expires.Local().Format("15:04"))
+	return nil
+}
+
+func ghPoolCLI(data string, reserve float64, withOwner, noOwner bool, weights []string, out io.Writer) error {
+	p, err := ghapp.LoadPool(data)
+	if err != nil {
+		return err
+	}
+	changed := false
+	if reserve >= 0 {
+		p.OwnerReserve, changed = &reserve, true
+	}
+	if withOwner || noOwner {
+		if withOwner && noOwner {
+			return errors.New("--owner 和 --no-owner 只能选一个")
+		}
+		p.NoOwner, changed = noOwner, true
+	}
+	for _, w := range weights {
+		k, v, ok := strings.Cut(w, "=")
+		f, err := strconv.ParseFloat(v, 64)
+		if !ok || err != nil || k == "" {
+			return fmt.Errorf("--weight 要写成 app:<slug>=2 或 owner=1, 收到 %q", w)
+		}
+		if p.Weights == nil {
+			p.Weights = map[string]float64{}
+		}
+		p.Weights[k], changed = f, true
+	}
+	if changed {
+		if err := ghapp.SavePool(data, p); err != nil {
+			return err
+		}
+	}
+	owner := fmt.Sprintf("在池里, 保留 %.0f%% 额度给你", p.Reserve()*100)
+	if p.NoOwner {
+		owner = "不在池里"
+	}
+	fmt.Fprintf(out, "令牌池: 所有 App + 你的 gh 登录 (%s)\n", owner)
+	keys := make([]string, 0, len(p.Weights))
+	for k := range p.Weights {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(out, "  权重 %s = %g\n", k, p.Weights[k])
+	}
 	return nil
 }
 
