@@ -145,6 +145,9 @@ func (s *Server) deskShot(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	if err != nil {
 		return "", errf(proto.CodeBadRequest, "截图失败: "+err.Error())
 	}
+	if !req.NoFrame {
+		dev.Frame(crop, l) // after the capture, so the outline is never in it
+	}
 	full := float64(img.Bounds().Dx()) / l.Box.W
 	scale := desk.PickScale(crop, req.Scale, full)
 	jpg, iw, ih, err := desk.Render(img, l.Box, crop, scale)

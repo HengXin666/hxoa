@@ -86,3 +86,20 @@ func TestDeskDrawChecks(t *testing.T) {
 		t.Fatalf("move with marks: %d %s", code, raw)
 	}
 }
+
+// A shot outlines the area it took on the user's screen after the capture,
+// so the outline is never in it; no_frame leaves the screen alone.
+func TestDeskShotFrame(t *testing.T) {
+	dev := &fakeDesk{}
+	s, ws := deskServer(t, dev)
+	tok := scopedToken(t, s, ws, "a", nil, false)
+	for _, body := range []string{`{"region":{"x":1500,"y":300,"w":400,"h":200}}`, `{"no_frame":true}`, `{}`} {
+		if code, raw, _ := agentCall(t, s, tok, "/v1/desk/shot", body); code != 200 {
+			t.Fatalf("%s: %d %s", body, code, raw)
+		}
+	}
+	want := "capture,frame 1500,300 400x200,capture,capture,frame 0,0 3966x1271"
+	if got := strings.Join(dev.shots, ","); got != want {
+		t.Fatalf("shots %s, want %s", got, want)
+	}
+}

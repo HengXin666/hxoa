@@ -38,6 +38,10 @@ type Dev interface {
 	Draw(marks []proto.DeskMark, hold time.Duration) error
 	// Clear takes the marks away and says how many were still up.
 	Clear() int
+	// Frame outlines crop on the overlay for about a second after a shot,
+	// so the user sees what the AI looked at; it is hidden like the cursor
+	// while a shot is taken and does nothing when the overlay cannot run.
+	Frame(crop proto.DeskRect, l proto.DeskLayout)
 	Rest()
 }
 

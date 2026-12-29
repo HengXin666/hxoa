@@ -272,7 +272,7 @@ func printDeskAct(req *proto.DeskActReq, r *proto.DeskActReply) {
 
 func cmdDeskShot(c *config, args []string) error {
 	f := parse(args, "screen", "region", "scale", "o")
-	req := &proto.DeskShotReq{Screen: f.str("screen"), Window: f.has("window"), Pointer: f.has("pointer"), Marks: f.has("marks")}
+	req := &proto.DeskShotReq{Screen: f.str("screen"), Window: f.has("window"), Pointer: f.has("pointer"), Marks: f.has("marks"), NoFrame: noFrame(f)}
 	if s := f.str("region"); s != "" {
 		r, err := parseRect(s)
 		if err != nil {
@@ -304,6 +304,16 @@ func cmdDeskShot(c *config, args []string) error {
 	fmt.Printf("%s %s %dx%d %s 区域 %.0f,%.0f %.0fx%.0f 比例 %.3f (逻辑 = 区域起点 + 图上像素/%.3f; 动作加 --in %s 直接用图上坐标)\n",
 		r.ID, out, r.W, r.H, human(int64(len(r.JPEG))), r.Crop.X, r.Crop.Y, r.Crop.W, r.Crop.H, r.Scale, r.Scale, r.ID)
 	return nil
+}
+
+// noFrame is whether this shot skips outlining its area on the user's
+// screen: --no-frame, or HXOA_DESK_FRAME set to off for every shot.
+func noFrame(f *flags) bool {
+	switch strings.ToLower(os.Getenv("HXOA_DESK_FRAME")) {
+	case "0", "off", "false", "no":
+		return true
+	}
+	return f.has("no-frame")
 }
 
 func layoutLine(l proto.DeskLayout) string {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,9 +81,11 @@ func TestDeskUnknownWithoutKDE(t *testing.T) {
 
 // A shot lands in a file and its mapping is printed on one line.
 func TestDeskShotWritesFile(t *testing.T) {
+	var frames []bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req proto.DeskShotReq
 		json.NewDecoder(r.Body).Decode(&req)
+		frames = append(frames, !req.NoFrame)
 		if r.URL.Path != "/v1/desk/shot" || req.Region == nil || req.Region.W != 300 || req.Scale != 2 {
 			w.WriteHeader(400)
 			return
@@ -99,5 +102,12 @@ func TestDeskShotWritesFile(t *testing.T) {
 	}
 	if b, err := os.ReadFile(out); err != nil || string(b) != "\xff\xd8jpeg" {
 		t.Fatalf("file %q %v", b, err)
+	}
+	args := []string{"--region", "2100,300,300,200", "--scale", "2", "-o", out}
+	cmdDeskShot(c, append(args, "--no-frame"))
+	t.Setenv("HXOA_DESK_FRAME", "off")
+	cmdDeskShot(c, args)
+	if fmt.Sprint(frames) != "[true false false]" {
+		t.Fatalf("frame asked for: %v", frames)
 	}
 }

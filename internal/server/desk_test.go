@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ type fakeDesk struct {
 	shown []desk.Overlay
 	marks []proto.DeskMark // what Draw got, cleared by Clear
 	hold  time.Duration
+	shots []string // captures and frames, in order
 }
 
 var fakeLayout = desk.LayoutOf([]proto.DeskScreen{
@@ -31,6 +33,7 @@ func (f *fakeDesk) Capture(pointer, marks bool) (image.Image, error) {
 	if marks {
 		f.calls = append(f.calls, "shot with marks")
 	}
+	f.shots = append(f.shots, "capture")
 	return image.NewRGBA(image.Rect(0, 0, 7932, 2541)), nil
 }
 func (f *fakeDesk) Move(p proto.DeskPoint) error {
@@ -61,6 +64,9 @@ func (f *fakeDesk) Draw(ms []proto.DeskMark, hold time.Duration) error {
 	return nil
 }
 func (f *fakeDesk) Clear() int { n := len(f.marks); f.marks = nil; return n }
+func (f *fakeDesk) Frame(crop proto.DeskRect, l proto.DeskLayout) {
+	f.shots = append(f.shots, fmt.Sprintf("frame %.0f,%.0f %.0fx%.0f", crop.X, crop.Y, crop.W, crop.H))
+}
 
 func fmtPt(p proto.DeskPoint) string {
 	b, _ := json.Marshal([]int{int(p.X + 0.5), int(p.Y + 0.5)})
