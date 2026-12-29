@@ -23,6 +23,9 @@ const ghAppUsage = `hxoad gh-app: 智能体经 hxoa 跑的 gh 和 git 改用你�
                          App 只装在一个账号上时安装 ID 不用给
   hxoad gh-app status [--check]   看配置; --check 换一次令牌, 看能用和覆盖哪些仓库 (不打印令牌)
   hxoad gh-app off                删掉 github-app.json, 回到用你自己的 gh 登录
+  hxoad gh-app coauthor [--default | --off | "名字 <邮箱>" ...]
+                         bot 的提交和 squash 合入带 Co-authored-by 谁, 计入其贡献图; 不带参数看当前.
+                         默认是你 gh 登录的账号 (noreply 邮箱); --off 谁也不带
 
   -data <目录>  hxoad 的数据目录, 和运行中的 hxoad 一致 (默认同 hxoad)
 运行中的 hxoad 在下一条命令读到改动, 不用重启; 私钥只存路径, 只在本机读`
@@ -37,7 +40,7 @@ func runGhAppCLI() {
 }
 
 func ghAppCLI(args []string, out io.Writer) int {
-	if len(args) == 0 || (args[0] != "set" && args[0] != "status" && args[0] != "off") {
+	if len(args) == 0 || (args[0] != "set" && args[0] != "status" && args[0] != "off" && args[0] != "coauthor") {
 		fmt.Fprintln(out, ghAppUsage)
 		return 2
 	}
@@ -49,7 +52,9 @@ func ghAppCLI(args []string, out io.Writer) int {
 	keyPath := fl.String("key", "", "private key .pem")
 	inst := fl.Int64("installation", 0, "installation ID")
 	check := fl.Bool("check", false, "take a token to check")
-	if err := fl.Parse(args[1:]); err != nil || fl.NArg() > 0 {
+	dflt := fl.Bool("default", false, "credit the owner")
+	off := fl.Bool("off", false, "credit nobody")
+	if err := fl.Parse(args[1:]); err != nil || (fl.NArg() > 0 && args[0] != "coauthor") {
 		return 2
 	}
 	path := filepath.Join(*data, ghapp.FileName)
@@ -66,6 +71,8 @@ func ghAppCLI(args []string, out io.Writer) int {
 		err = ghAppSet(ctx, cl, path, *appID, *keyPath, *inst, out)
 	case "status":
 		err = ghAppStatus(ctx, cl, path, *check, out)
+	case "coauthor":
+		err = ghAppCoauthor(path, *dflt, *off, fl.Args(), out)
 	case "off":
 		if err = os.Remove(path); errors.Is(err, fs.ErrNotExist) {
 			err = nil
@@ -106,6 +113,9 @@ func ghAppSet(ctx context.Context, cl *ghapp.Client, path string, appID int64, k
 		return err
 	}
 	cfg := &ghapp.Config{AppID: appID, InstallationID: in.ID, KeyPath: keyPath, Account: in.Account.Login, Slug: slug}
+	if old, err := ghapp.Load(path); err == nil {
+		cfg.Coauthors = old.Coauthors
+	}
 	tok, err := cl.NewToken(ctx, cfg, key)
 	if err != nil {
 		return err
@@ -168,6 +178,50 @@ func ghAppStatus(ctx context.Context, cl *ghapp.Client, path string, check bool,
 	return nil
 }
 
+func ghAppCoauthor(path string, dflt, off bool, list []string, out io.Writer) error {
+	n := len(list)
+	if dflt {
+		n++
+	}
+	if off {
+		n++
+	}
+	if n > 1 && (dflt || off) {
+		return errors.New("--default, --off 和名单只能选一个")
+	}
+	switch {
+	case dflt:
+		if err := ghapp.SetCoauthors(path, nil); err != nil {
+			return err
+		}
+	case off:
+		if err := ghapp.SetCoauthors(path, &[]string{}); err != nil {
+			return err
+		}
+	case len(list) > 0:
+		if err := ghapp.SetCoauthors(path, &list); err != nil {
+			return err
+		}
+	}
+	cfg, err := ghapp.Load(path)
+	if err != nil {
+		return err
+	}
+	printCoauthors(cfg, out)
+	return nil
+}
+
+func printCoauthors(cfg *ghapp.Config, out io.Writer) {
+	switch {
+	case cfg.Coauthors == nil:
+		fmt.Fprintln(out, "  合作者: 你 gh 登录的账号 (默认)")
+	case len(*cfg.Coauthors) == 0:
+		fmt.Fprintln(out, "  合作者: 不带 (--off)")
+	default:
+		fmt.Fprintln(out, "  合作者: "+strings.Join(*cfg.Coauthors, ", "))
+	}
+}
+
 func printApp(cfg *ghapp.Config, tok *ghapp.Token, out io.Writer) {
 	fmt.Fprintf(out, "  安装: %s (安装 ID %d)\n", cfg.Account, cfg.InstallationID)
 	switch {
@@ -184,4 +238,5 @@ func printApp(cfg *ghapp.Config, tok *ghapp.Token, out io.Writer) {
 	}
 	fmt.Fprintf(out, "  身份: %s <%s>\n", cfg.BotName(), cfg.BotEmail())
 	fmt.Fprintf(out, "  私钥: %s\n", cfg.KeyPath)
+	printCoauthors(cfg, out)
 }

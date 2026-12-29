@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,10 @@ import (
 type ghAppState struct {
 	once sync.Once
 	src  *ghapp.Source
+
+	mu      sync.Mutex
+	owner   string    // the owner's GitHub "login <id+login@users.noreply.github.com>", from their own gh login
+	ownerAt time.Time // when owner was last asked for, so a failing gh costs one try a minute
 }
 
 func (s *Server) ghAppSource() *ghapp.Source {
@@ -28,10 +33,11 @@ func (s *Server) ghAppSource() *ghapp.Source {
 
 // ghAppRun is what one exec gets from the App; nil runs the command as before
 type ghAppRun struct {
-	cfg      *ghapp.Config
-	token    string
-	coauthor string // the owner's "name <email>" from git config, credited on the bot's commits
-	note     string // one stderr line saying why this command runs without the App
+	cfg       *ghapp.Config
+	token     string
+	coauthors []string // "name <email>" each, credited on the bot's commits and squash merges
+	kit       string   // the directory of the hooks and the gh that credit them (ghapp_kit.go)
+	note      string   // one stderr line saying why this command runs without the App
 }
 
 // ghAppRunFor decides the App for a command run in dir: off when no App is
@@ -48,7 +54,60 @@ func (s *Server) ghAppRunFor(dir string) *ghAppRun {
 	if owner, name, ok := githubOrigin(dir); ok && !tok.Covers(owner, name) {
 		return &ghAppRun{note: "# GitHub App " + cfg.Slug + " 没装到 " + owner + "/" + name + ", 这次用机主自己的 gh 登录"}
 	}
-	return &ghAppRun{cfg: cfg, token: tok.Value, coauthor: ownerIdent(dir)}
+	return &ghAppRun{cfg: cfg, token: tok.Value, coauthors: s.coauthors(cfg, dir), kit: filepath.Join(s.Store.DataDir(), "gh-app-kit")}
+}
+
+// coauthors is who the bot's commits credit: the configured list, or by default the owner
+func (s *Server) coauthors(cfg *ghapp.Config, dir string) []string {
+	list := []string{}
+	if cfg.Coauthors != nil {
+		list = *cfg.Coauthors
+	} else if o := s.ghOwner(dir); o != "" {
+		list = []string{o}
+	}
+	bot := cfg.BotName() + " <" + cfg.BotEmail() + ">"
+	out := []string{}
+	for _, a := range list {
+		if a != bot {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ghOwnerLookup asks the owner's own gh login who they are; tests replace it
+var ghOwnerLookup = func(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "gh", "api", "user", "--jq", `.login + " <" + (.id|tostring) + "+" + .login + "@users.noreply.github.com>"`)
+	var env []string
+	for _, e := range scrubEnv(os.Environ()) {
+		if !strings.HasPrefix(e, "GH_TOKEN=") && !strings.HasPrefix(e, "GITHUB_TOKEN=") {
+			env = append(env, e)
+		}
+	}
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return ghapp.ParseCoauthor(string(out))
+}
+
+// ghOwner is the owner's GitHub identity with its noreply address, which always counts on their
+// contribution graph; when gh cannot tell, the git identity of dir
+func (s *Server) ghOwner(dir string) string {
+	st := &s.ghApp
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.owner == "" && time.Since(st.ownerAt) > time.Minute {
+		st.ownerAt = time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		st.owner, _ = ghOwnerLookup(ctx)
+		cancel()
+	}
+	if st.owner != "" {
+		return st.owner
+	}
+	return ownerIdent(dir)
 }
 
 // ownerIdent is the owner's git identity in dir, read before the bot's is injected
@@ -61,24 +120,11 @@ func ownerIdent(dir string) string {
 	if name == "" || mail == "" {
 		return ""
 	}
-	return name + " <" + mail + ">"
-}
-
-// gitCommit matches a command that starts with git commit, as hxoa git commit sends it
-var gitCommit = regexp.MustCompile(`^(\s*git(?:\s+-[Cc]\s+\S+)*\s+commit)(?:\s|$)`)
-
-// withCoauthor credits the owner on a git commit the bot makes, so it counts on their contribution graph.
-// Only a command that starts with git commit gets the trailer; the user's gitconfig and hooks stay as they are
-func (r *ghAppRun) withCoauthor(cmd string) string {
-	if r == nil || r.token == "" || r.coauthor == "" || strings.Contains(cmd, "Co-authored-by:") {
-		return cmd
+	a, err := ghapp.ParseCoauthor(name + " <" + mail + ">")
+	if err != nil {
+		return ""
 	}
-	m := gitCommit.FindStringSubmatchIndex(cmd)
-	if m == nil {
-		return cmd
-	}
-	at := m[3]
-	return cmd[:at] + " --trailer " + shQuote("Co-authored-by: "+r.coauthor) + cmd[at:]
+	return a
 }
 
 // env adds the token, the git credential and the bot identity to base
@@ -88,6 +134,13 @@ func (r *ghAppRun) env(base []string) []string {
 	}
 	helper := `!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f`
 	out := withGitConfig(base, [][2]string{{"credential.https://github.com.helper", ""}, {"credential.https://github.com.helper", helper}})
+	if len(r.coauthors) > 0 && r.kit != "" {
+		if hooks, bin, err := kitDirs(r.kit); err == nil {
+			out = withGitConfig(out, [][2]string{{"core.hooksPath", hooks}})
+			out = withPath(out, bin)
+			out = append(out, "HXOA_COAUTHORS="+strings.Join(r.coauthors, "\n"))
+		}
+	}
 	name, mail := r.cfg.BotName(), r.cfg.BotEmail()
 	return append(out, "GH_TOKEN="+r.token, "GITHUB_TOKEN="+r.token,
 		"GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+mail, "GIT_COMMITTER_NAME="+name, "GIT_COMMITTER_EMAIL="+mail)
@@ -124,6 +177,20 @@ func withGitConfig(env []string, kv [][2]string) []string {
 		out = append(out, "GIT_CONFIG_KEY_"+k+"="+p[0], "GIT_CONFIG_VALUE_"+k+"="+p[1])
 	}
 	return append(out, "GIT_CONFIG_COUNT="+strconv.Itoa(n+len(kv)))
+}
+
+// withPath puts dir first on PATH
+func withPath(env []string, dir string) []string {
+	out := make([]string, 0, len(env)+1)
+	path := os.Getenv("PATH")
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			path = v
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, "PATH="+dir+string(os.PathListSeparator)+path)
 }
 
 var githubRemote = regexp.MustCompile(`^(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+)/([^/]+?)(?:\.git)?/?$`)

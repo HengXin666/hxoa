@@ -113,3 +113,39 @@ func TestGhAppStatusWithoutConfig(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out.String())
 	}
 }
+
+func TestGhAppCoauthor(t *testing.T) {
+	fakeApp(t, `[{"id":7,"account":{"login":"HengXin666"},"repository_selection":"all"}]`)
+	data := t.TempDir()
+	key := writeKey(t, t.TempDir())
+	var out bytes.Buffer
+	run := func(args ...string) int {
+		out.Reset()
+		return ghAppCLI(append([]string{"coauthor", "--data", data}, args...), &out)
+	}
+	if code := ghAppCLI([]string{"set", "--data", data, "--app-id", "42", "--key", key}, &out); code != 0 || !strings.Contains(out.String(), "默认") {
+		t.Fatalf("set shows the default co-author: %d\n%s", code, out.String())
+	}
+	path := filepath.Join(data, ghapp.FileName)
+	if code := run("A <a@b.c>", "B <b@c.d>"); code != 0 || !strings.Contains(out.String(), "A <a@b.c>, B <b@c.d>") {
+		t.Fatalf("set two: %d\n%s", code, out.String())
+	}
+	if code := ghAppCLI([]string{"set", "--data", data, "--app-id", "42", "--key", key}, &out); code != 0 {
+		t.Fatal(out.String())
+	}
+	if cfg, _ := ghapp.Load(path); cfg.Coauthors == nil || len(*cfg.Coauthors) != 2 {
+		t.Fatalf("re-running set keeps the co-authors: %+v", cfg)
+	}
+	if code := run("no email"); code != 1 {
+		t.Fatalf("a bad entry fails: %d", code)
+	}
+	if code := run("--off"); code != 0 || !strings.Contains(out.String(), "不带") {
+		t.Fatalf("off: %d\n%s", code, out.String())
+	}
+	if code := run("--default"); code != 0 || !strings.Contains(out.String(), "默认") {
+		t.Fatalf("default: %d\n%s", code, out.String())
+	}
+	if code := run("--off", "--default"); code != 1 {
+		t.Fatalf("two choices at once fail: %d", code)
+	}
+}
