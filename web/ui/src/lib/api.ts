@@ -479,4 +479,7 @@ export type GhApp = {
   error?: string;
   app?: { app_id: number; slug: string; installation_id: number; account: string; bot: string; bot_email: string; key_path: string };
   token?: { expires: string; all: boolean; repos?: string[] };
+  /** who the bot's commits and squash merges credit with Co-authored-by; coauthors_default: the owner's gh login */
+  coauthors?: string[];
+  coauthors_default: boolean;
 };

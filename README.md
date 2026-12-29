@@ -166,10 +166,13 @@ hxoa gh attach shot.png --repo owner/name --browser auto              # 老办�
 hxoad gh-app set --app-id 123456 --key ~/.config/hxoad/hx-agent.pem   # 查 slug, 安装和 bot 账号, 写 github-app.json
 hxoad gh-app status --check                                            # 换一次令牌, 看覆盖哪些仓库 (不打印令牌)
 hxoad gh-app off                                                       # 回到机主自己的登录
+hxoad gh-app coauthor                                                  # 看 bot 提交带 Co-authored-by 谁 (默认你的 gh 登录)
+hxoad gh-app coauthor "Ann <1+ann@users.noreply.github.com>" "Bo <bo@x.dev>"  # 换成这些人; --default 回到默认, --off 谁也不带
 ```
 
 - 运行中的 hxoad 下一条命令就读到, 不用重启。`github-app.json` 在 hxoad 数据目录, 只记 App ID, 安装 ID, 私钥路径, slug 和 bot 账号 id; 私钥只在本机读, 不经中继, 不进配置
 - 每条 exec 的环境: `GH_TOKEN` / `GITHUB_TOKEN` 为安装令牌; `https://github.com` 的 git 凭据只给 `x-access-token` + 令牌 (`GIT_CONFIG_*`, 不改任何 gitconfig; ssh 远端照旧用机主的密钥); 提交作者和提交者为 `<slug>[bot] <<bot id>+<slug>[bot]@users.noreply.github.com>`
+- 合作者: bot 的每个提交和 squash 合入带 `Co-authored-by`, 计入合作者的贡献图. 默认是机主 gh 登录的 `login <id+login@users.noreply.github.com>` (取不到退回 git config 身份); 面板 GitHub App 页也能改. 提交靠 `core.hooksPath` 指向数据目录 `gh-app-kit/hooks`: `prepare-commit-msg` 加 trailer (`--no-verify` 也加, 不重复), 每个 hook 再转调仓库自己的 hook, 所以 `cd x && git commit`, `git -C`, 脚本里的提交都算; `gh pr merge` 经 PATH 前面的 `gh-app-kit/bin/gh`, 没给 `--body` 时正文为提交标题列表加合作者 trailer, 不再带 bot 自己
 - 令牌 1 小时有效, hxoad 只放在内存里, 剩不到 35 分钟就换新 (exec 最长 30 分钟); 命令输出里出现令牌一律换成 `[gh-app-token]`
 - 命令目录的 origin 是 App 没装到的 GitHub 仓库时, 这条命令照旧用机主的登录, stderr 多一行说明; 换令牌失败时同样回退并说明原因, 一分钟内不重试
 - hxoad 自己在后台调的 gh (CI 状态, pstack 门禁) 和 `hxoa gh attach` 仍用机主的 gh 登录

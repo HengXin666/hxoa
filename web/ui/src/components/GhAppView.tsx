@@ -2,7 +2,7 @@
 // Setting it up stays on the command line, since the private key lives on this machine.
 import * as React from "react";
 import { toast } from "sonner";
-import { Bot, CheckCircle2, Copy, Power, RefreshCw, XCircle } from "lucide-react";
+import { Bot, CheckCircle2, Copy, Pencil, Power, RefreshCw, Users, XCircle } from "lucide-react";
 import { api, type GhApp } from "@/lib/api";
 import { copyText } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
@@ -16,6 +16,7 @@ const fmt = (t: string) => new Date(t).toLocaleString();
 export default function GhAppView({ run }: { run: Run }) {
   const [v, setV] = React.useState<GhApp | null>(null);
   const confirm = useConfirm();
+  const [draft, setDraft] = React.useState<string | null>(null);
   const load = React.useCallback(async () => {
     try {
       setV((await api<{ gh_app: GhApp }>("GET", "api/gh-app")).gh_app);
@@ -36,6 +37,17 @@ export default function GhAppView({ run }: { run: Run }) {
     });
     if (ok) await run(async () => setV((await api<{ gh_app: GhApp }>("DELETE", "api/gh-app")).gh_app), "已关闭 GitHub App");
   }
+
+  async function saveCoauthors(coauthors: string[] | null, msg: string) {
+    await run(async () => {
+      setV((await api<{ gh_app: GhApp }>("PUT", "api/gh-app/coauthors", { coauthors })).gh_app);
+      setDraft(null);
+    }, msg);
+  }
+  const draftList = (draft ?? "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
 
   const setCmd = `hxoad gh-app set --app-id <App ID> --key <私钥.pem> -data ${v?.data_dir ?? "<数据目录>"}`;
   const a = v?.app;
@@ -115,6 +127,51 @@ export default function GhAppView({ run }: { run: Run }) {
                 <Mono>
                   {a.bot} &lt;{a.bot_email}&gt;
                 </Mono>
+              </dd>
+              <dt>合作者</dt>
+              <dd className="text-foreground grid gap-2">
+                {draft === null ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Users className="size-4" />
+                    {(v.coauthors ?? []).length === 0 ? (
+                      <span className="text-muted-foreground">不带 Co-authored-by</span>
+                    ) : (
+                      (v.coauthors ?? []).map((c) => (
+                        <Badge key={c} variant="outline">
+                          <Mono>{c}</Mono>
+                        </Badge>
+                      ))
+                    )}
+                    {v.coauthors_default && <Badge variant="secondary">默认: 你的 gh 登录</Badge>}
+                    <Button size="icon-sm" variant="ghost" title="修改" onClick={() => setDraft((v.coauthors ?? []).join("\n"))}>
+                      <Pencil />
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <textarea
+                      className="border-input bg-background min-h-20 rounded-md border px-3 py-2 font-mono text-xs"
+                      placeholder="每行一个: 名字 <邮箱>"
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" disabled={draftList.length === 0} onClick={() => saveCoauthors(draftList, "已保存合作者")}>
+                        保存
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => saveCoauthors(null, "合作者恢复为你的 gh 登录")}>
+                        恢复默认
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => saveCoauthors([], "不再带合作者")}>
+                        不带
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
+                        取消
+                      </Button>
+                    </div>
+                  </>
+                )}
+                <span className="text-muted-foreground text-xs">bot 的每个提交和 squash 合入都带 Co-authored-by, 计入这些人的贡献图</span>
               </dd>
               <dt>令牌</dt>
               <dd className="text-foreground flex items-center gap-1.5">

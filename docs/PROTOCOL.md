@@ -48,7 +48,7 @@
 连接之间没有文字通道。
 `/v1/exec` 的命令里有 `git commit` 或 `git push` 且用户目录里有 `.hxoa/checks.yml` 时, 先跑覆盖到改动文件 (push 时为相对 origin/主线的改动) 的检查, 全过才执行原命令, 否则退出码 97; `skip_check: true` 跳过并在面板标红。
 
-机主用 `hxoad gh-app set` 配了 GitHub App (数据目录的 `github-app.json`) 时, `/v1/exec` 的子进程环境多 `GH_TOKEN` / `GITHUB_TOKEN` (安装令牌), `https://github.com` 的 git 凭据 helper (`GIT_CONFIG_*`, 先清空再只给 `x-access-token`) 和 `GIT_AUTHOR_*` / `GIT_COMMITTER_*` (`<slug>[bot]`); stdout / stderr 里的令牌换成 `[gh-app-token]`。命令目录的 origin 是安装范围外的 GitHub 仓库, 或换不到令牌时不注入, stderr 开头多一行 `# GitHub App ...`。
+机主用 `hxoad gh-app set` 配了 GitHub App (数据目录的 `github-app.json`) 时, `/v1/exec` 的子进程环境多 `GH_TOKEN` / `GITHUB_TOKEN` (安装令牌), `https://github.com` 的 git 凭据 helper (`GIT_CONFIG_*`, 先清空再只给 `x-access-token`) 和 `GIT_AUTHOR_*` / `GIT_COMMITTER_*` (`<slug>[bot]`); stdout / stderr 里的令牌换成 `[gh-app-token]`。有合作者 (`github-app.json` 的 `coauthors`, 缺省为机主) 时还多 `HXOA_COAUTHORS` (每行一个 `名字 <邮箱>`), `core.hooksPath` (`GIT_CONFIG_*`, 指向数据目录 `gh-app-kit/hooks`, 加 `Co-authored-by` 后转调仓库自己的 hook) 和 PATH 前置的 `gh-app-kit/bin` (`gh pr merge` 没给 `--body` 时补带 trailer 的正文)。面板 `PUT /api/gh-app/coauthors` `{"coauthors": [...]|[]|null}` 改合作者。命令目录的 origin 是安装范围外的 GitHub 仓库, 或换不到令牌时不注入, stderr 开头多一行 `# GitHub App ...`。
 
 ### 令牌范围 (`ro`, `paths`)
 

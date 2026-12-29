@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -212,37 +213,140 @@ func TestNoAppConfigured(t *testing.T) {
 	}
 }
 
-func TestBotCommitCreditsOwner(t *testing.T) {
+// coauthorApp is the test App crediting two people, its kit under a temp dir
+func coauthorApp(t *testing.T) *ghAppRun {
 	app := testApp()
-	app.coauthor = "Owner <owner@example.com>"
-	const tr = ` --trailer 'Co-authored-by: Owner <owner@example.com>'`
-	for in, want := range map[string]string{
-		"git commit -m 'x'":       "git commit" + tr + " -m 'x'",
-		"git -C sub commit -qm x": "git -C sub commit" + tr + " -qm x",
-		"git commit":              "git commit" + tr,
-		"git status":              "git status",
-		"echo git commit":         "echo git commit",
-		"git commit -m 'Co-authored-by: A <a@b>'": "git commit -m 'Co-authored-by: A <a@b>'",
-	} {
-		if got := app.withCoauthor(in); got != want {
-			t.Errorf("%q -> %q, want %q", in, got, want)
-		}
+	app.coauthors = []string{"Owner <1+owner@users.noreply.github.com>", "Pal <pal@example.com>"}
+	app.kit = t.TempDir()
+	return app
+}
+
+func runSh(t *testing.T, env []string, dir, script string) string {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env, cmd.Dir = env, dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, out)
 	}
-	if got := (&ghAppRun{note: "x"}).withCoauthor("git commit -m x"); got != "git commit -m x" {
-		t.Errorf("no token, no trailer: %q", got)
-	}
-	// the rewritten command really commits with the trailer, the bot as author
+	return string(out)
+}
+
+func TestEveryBotCommitCreditsCoauthors(t *testing.T) {
+	app := coauthorApp(t)
 	env := app.env(isolatedGit(t))
 	d := t.TempDir()
-	for _, c := range []string{"git init -q", "git commit -q --allow-empty -m msg"} {
-		cmd := exec.Command("bash", "-c", app.withCoauthor(c))
-		cmd.Env, cmd.Dir = env, d
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v %s", c, err, out)
+	runSh(t, env, d, "git init -q repo && mkdir -p repo/.git/hooks && printf '#!/bin/sh\\necho own-hook >> \"$(git rev-parse --git-dir)/ran\"\\n' > repo/.git/hooks/commit-msg && chmod +x repo/.git/hooks/commit-msg")
+	for _, c := range []string{
+		"cd repo && git commit -q --allow-empty -m one",
+		"git -C repo commit -q --allow-empty -m two",
+		"(cd repo; echo x > f; git add f; git commit -q --no-verify -m three)",
+		"git -C repo commit -q --amend --no-edit",
+		"sh -c 'cd repo && git commit -q --allow-empty -F - <<EOF\nfour\n\nCo-authored-by: Pal <pal@example.com>\nEOF'",
+	} {
+		runSh(t, env, d, c)
+	}
+	log := runSh(t, env, d, "git -C repo log --format='%an|%B@@'")
+	commits := strings.Split(strings.TrimSpace(log), "@@")
+	if len(commits) != 5 { // four, three (amended, --no-verify), two, one and the empty tail
+		t.Fatalf("log: %s", log)
+	}
+	for _, c := range commits {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if !strings.HasPrefix(c, "hx-agent[bot]|") {
+			t.Errorf("not the bot's: %q", c)
+		}
+		for _, a := range app.coauthors {
+			if n := strings.Count(c, "Co-authored-by: "+a); n != 1 {
+				t.Errorf("%q credits %s %d times", c, a, n)
+			}
 		}
 	}
-	out, _ := exec.Command("git", "-C", d, "log", "-1", "--format=%an%n%B").Output()
-	if !strings.HasPrefix(string(out), "hx-agent[bot]\nmsg") || !strings.Contains(string(out), "Co-authored-by: Owner <owner@example.com>") {
-		t.Fatalf("commit: %s", out)
+	if ran := runSh(t, env, d, "cat repo/.git/ran"); strings.Count(ran, "own-hook") != 4 {
+		t.Errorf("the repo's own commit-msg hook should still run on each verified commit: %q", ran)
+	}
+}
+
+func TestOwnHooksPathStillRuns(t *testing.T) {
+	app := coauthorApp(t)
+	env := app.env(isolatedGit(t))
+	d := t.TempDir()
+	runSh(t, env, d, "git init -q . && mkdir hk && printf '#!/bin/sh\\nexit 1\\n' > hk/pre-commit && chmod +x hk/pre-commit && git config core.hooksPath hk")
+	cmd := exec.Command("bash", "-c", "git commit -q --allow-empty -m blocked")
+	cmd.Env, cmd.Dir = env, d
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the repo's core.hooksPath pre-commit should still block: %s", out)
+	}
+}
+
+func TestNoCoauthorsLeavesGitAlone(t *testing.T) {
+	app := testApp()
+	app.kit = t.TempDir()
+	env := app.env(isolatedGit(t))
+	d := t.TempDir()
+	runSh(t, env, d, "git init -q . && git commit -q --allow-empty -m solo")
+	if out := runSh(t, env, d, "git log -1 --format=%B; git config --get core.hooksPath || true"); strings.Contains(out, "Co-authored-by") || strings.Contains(out, app.kit) {
+		t.Fatalf("an empty list credits nobody and adds no hooks: %q", out)
+	}
+}
+
+// fakeGh is a gh earlier on PATH than the kit's would find after stepping aside: it prints its args
+func fakeGh(t *testing.T, env []string) []string {
+	t.Helper()
+	d := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"pr view\" ]; then printf 'feat: a\\nfix: b\\n'; exit 0; fi\nprintf '%s\\n' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(d, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			bin, rest, _ := strings.Cut(v, ":")
+			e = "PATH=" + bin + ":" + d + ":" + rest
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func TestSquashMergeCreditsCoauthors(t *testing.T) {
+	app := coauthorApp(t)
+	env := fakeGh(t, app.env(isolatedGit(t)))
+	want := "--body\n* feat: a\n* fix: b\n\nCo-authored-by: Owner <1+owner@users.noreply.github.com>\nCo-authored-by: Pal <pal@example.com>\n"
+	for _, c := range []string{"gh pr merge 12 --squash", "cd /tmp && gh pr merge 12 --squash -R a/b"} {
+		if out := runSh(t, env, t.TempDir(), c); !strings.HasSuffix(out, want) {
+			t.Errorf("%s: %q", c, out)
+		}
+	}
+	for _, c := range []string{"gh pr merge 12 --squash --body mine", "gh pr merge 12 --rebase", "gh pr view 12", "gh issue list"} {
+		if out := runSh(t, env, t.TempDir(), c); strings.Contains(out, "Co-authored-by") {
+			t.Errorf("%s should pass through untouched: %q", c, out)
+		}
+	}
+}
+
+func TestCoauthorsDefaultToOwnerAndSkipTheBot(t *testing.T) {
+	s := appServer(t)
+	old := ghOwnerLookup
+	t.Cleanup(func() { ghOwnerLookup = old })
+	ghOwnerLookup = func(context.Context) (string, error) {
+		return "HengXin666 <66+HengXin666@users.noreply.github.com>", nil
+	}
+	r := s.ghAppRunFor(t.TempDir())
+	if len(r.coauthors) != 1 || r.coauthors[0] != "HengXin666 <66+HengXin666@users.noreply.github.com>" {
+		t.Fatalf("default: %v", r.coauthors)
+	}
+	cfg, _ := ghapp.Load(s.ghAppSource().Path)
+	list := []string{"hx-agent[bot] <9001+hx-agent[bot]@users.noreply.github.com>", "A <a@b.c>"}
+	cfg.Coauthors = &list
+	if got := s.coauthors(cfg, t.TempDir()); len(got) != 1 || got[0] != "A <a@b.c>" {
+		t.Fatalf("configured list without the bot: %v", got)
+	}
+	cfg.Coauthors = &[]string{}
+	if got := s.coauthors(cfg, t.TempDir()); len(got) != 0 {
+		t.Fatalf("off: %v", got)
 	}
 }

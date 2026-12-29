@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -70,5 +71,43 @@ func TestPanelShowsBrokenConfig(t *testing.T) {
 	v, _ := ghAppCall(t, panelOf(t, s), "GET")
 	if !v.Configured || v.App != nil || v.Error == "" {
 		t.Fatalf("a broken file is configured with an error: %+v", v)
+	}
+}
+
+func TestPanelSetsCoauthors(t *testing.T) {
+	s := appServer(t)
+	old := ghOwnerLookup
+	t.Cleanup(func() { ghOwnerLookup = old })
+	ghOwnerLookup = func(context.Context) (string, error) { return "Owner <1+owner@users.noreply.github.com>", nil }
+	h := panelOf(t, s)
+	put := func(body string) (int, ghAppView) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("PUT", "/api/gh-app/coauthors", strings.NewReader(body)))
+		var out struct {
+			GhApp ghAppView `json:"gh_app"`
+		}
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out.GhApp
+	}
+	if v, _ := ghAppCall(t, h, "GET"); !v.CoauthorsDefault || len(v.Coauthors) != 1 || v.Coauthors[0] != "Owner <1+owner@users.noreply.github.com>" {
+		t.Fatalf("default is the owner: %+v", v)
+	}
+	if code, v := put(`{"coauthors":["A <a@b.c>"," B C <b@c.d> "]}`); code != 200 || v.CoauthorsDefault || strings.Join(v.Coauthors, "|") != "A <a@b.c>|B C <b@c.d>" {
+		t.Fatalf("set two: %d %+v", code, v)
+	}
+	if r := s.ghAppRunFor(t.TempDir()); strings.Join(r.coauthors, "|") != "A <a@b.c>|B C <b@c.d>" || r.token == "" {
+		t.Fatalf("the next command credits them and still has the App: %+v", r)
+	}
+	if code, _ := put(`{"coauthors":["no email"]}`); code != 400 {
+		t.Fatalf("a bad entry is refused: %d", code)
+	}
+	if code, _ := put(`{"coauthors":["A <a@b.c>\nCo-authored-by: X <x@y.z>"]}`); code != 400 {
+		t.Fatalf("a newline is refused: %d", code)
+	}
+	if code, v := put(`{"coauthors":[]}`); code != 200 || len(v.Coauthors) != 0 || v.CoauthorsDefault {
+		t.Fatalf("off: %d %+v", code, v)
+	}
+	if code, v := put(`{"coauthors":null}`); code != 200 || !v.CoauthorsDefault || len(v.Coauthors) != 1 {
+		t.Fatalf("back to the owner: %d %+v", code, v)
 	}
 }

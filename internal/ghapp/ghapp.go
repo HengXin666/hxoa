@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,9 @@ type Config struct {
 	Account        string `json:"account"`
 	Slug           string `json:"slug"`
 	BotID          int64  `json:"bot_id"`
+	// Coauthors are credited with Co-authored-by on the bot's commits and squash merges, each "name <email>".
+	// nil is the default (the owner's own GitHub login), an empty list credits nobody
+	Coauthors *[]string `json:"coauthors,omitempty"`
 }
 
 func (c *Config) BotName() string { return c.Slug + "[bot]" }
@@ -43,11 +47,34 @@ func (c *Config) BotEmail() string {
 	return strconv.FormatInt(c.BotID, 10) + "+" + c.Slug + "[bot]@users.noreply.github.com"
 }
 
+var coauthorRe = regexp.MustCompile(`^[^<>\x00-\x1f]*[^<>\s\x00-\x1f] <[^<>\s@]+@[^<>\s@]+>$`)
+
+// ParseCoauthor checks one "name <email>" for a Co-authored-by trailer
+func ParseCoauthor(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if !coauthorRe.MatchString(s) {
+		return "", fmt.Errorf("合作者要写成 \"名字 <邮箱>\", 收到 %q", s)
+	}
+	return s, nil
+}
+
 func (c *Config) check() error {
 	if c.AppID <= 0 || c.InstallationID <= 0 || c.KeyPath == "" || c.Slug == "" || c.BotID <= 0 {
 		return errors.New("github-app.json 缺字段, 重跑 hxoad gh-app set")
 	}
+	for _, a := range c.coauthors() {
+		if _, err := ParseCoauthor(a); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (c *Config) coauthors() []string {
+	if c.Coauthors == nil {
+		return nil
+	}
+	return *c.Coauthors
 }
 
 // Load reads the config; a missing file comes back as an os.ErrNotExist error
@@ -80,6 +107,28 @@ func Save(path string, c *Config) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// SetCoauthors changes who the bot's commits credit, keeping the rest of the config:
+// nil is the owner (the default), an empty list nobody
+func SetCoauthors(path string, list *[]string) error {
+	c, err := Load(path)
+	if err != nil {
+		return err
+	}
+	if list != nil {
+		clean := []string{}
+		for _, a := range *list {
+			a, err := ParseCoauthor(a)
+			if err != nil {
+				return err
+			}
+			clean = append(clean, a)
+		}
+		list = &clean
+	}
+	c.Coauthors = list
+	return Save(path, c)
 }
 
 // ReadKey parses the PEM private key GitHub hands out (PKCS#1, or PKCS#8 after conversion)
