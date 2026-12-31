@@ -52,7 +52,7 @@ function build(list: WorkspaceView[]): Node[] {
   return tops;
 }
 
-export default function WorkspaceTree({
+function WorkspaceTree({
   workspaces,
   selected,
   onSelect,
@@ -143,3 +143,12 @@ export default function WorkspaceTree({
 
   return <div className="space-y-0.5">{tree.map((n) => render(n, 0))}</div>;
 }
+
+// A row reads only id, name, path and online; polls that change a workspace's sessions leave the tree alone.
+const sameRows = (a: WorkspaceView[], b: WorkspaceView[]) =>
+  a.length === b.length && a.every((w, i) => w === b[i] || (w.id === b[i].id && w.name === b[i].name && w.path === b[i].path && w.online === b[i].online));
+
+export default React.memo(
+  WorkspaceTree,
+  (a, b) => a.selected === b.selected && a.onSelect === b.onSelect && a.storageKey === b.storageKey && sameRows(a.workspaces, b.workspaces),
+);

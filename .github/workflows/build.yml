@@ -52,6 +52,31 @@ jobs:
       - name: go vet 与分片并行的 go test
         run: scripts/ci-test.sh
 
+  # 面板库列表的滚动基准: 主人量级的 mock (40 个项目, 每个 30 个会话), 边轮询边滚动,
+  # 每次轮询的主线程开销, 滚动时的阻塞时间和 DOM 里的树行数有预算 (web/ui/bench/scroll.ts). 完整结果和截图传 artifact.
+  panel-perf:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/ui/package-lock.json
+      - name: 构建面板, 跑滚动基准
+        working-directory: web/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npx vite build --outDir "$RUNNER_TEMP/panel" --emptyOutDir --logLevel warn
+          CHROME=$(command -v google-chrome) node bench/scroll.ts "$RUNNER_TEMP/panel" \
+            --json "$RUNNER_TEMP/bench/scroll.json" --shot "$RUNNER_TEMP/bench/scroll.png" --assert
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panel-scroll-bench
+          path: ${{ runner.temp }}/bench
+
   # 编译 (含面板) 不等 test. 面板按 web/ui 的内容缓存, 没改面板就不重新构建.
   build-main:
     runs-on: ubuntu-latest

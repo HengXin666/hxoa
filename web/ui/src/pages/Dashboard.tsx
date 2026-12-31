@@ -3,6 +3,8 @@ import { toast } from "sonner";
 import { Activity, Eye, BookOpen, Radar, CircleUser, FolderGit2, Github, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone, EyeOff } from "lucide-react";
 import { Button as HxButton } from "@hx/ui/ui/button";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
+import { share } from "@/lib/share";
+import { ScrollParent } from "@/lib/scrollParent";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -48,13 +50,15 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
   const [down, setDown] = React.useState("");
   const [view, setView] = useRoute();
   const pause = React.useRef(false);
+  const mainRef = React.useRef<HTMLElement>(null);
 
   const load = React.useCallback(async () => {
     if (pause.current) return;
     try {
       const [s, o] = await Promise.all([api<State>("GET", "api/state"), api<{ ops: Op[] }>("GET", "api/ops")]);
-      setState(s);
-      setOps(o.ops);
+      // keep what did not change by reference, so an unchanged poll renders nothing
+      setState((prev) => share(prev, s));
+      setOps((prev) => share(prev, o.ops));
       setDown("");
     } catch (e) {
       if (e instanceof ApiError && e.code === "login") onAuthChange();
@@ -96,8 +100,12 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
     current = workspaces.length ? { kind: "ws", id: workspaces[0].id } : { kind: "net" };
   }
   const ws = current?.kind === "ws" ? workspaces.find((w) => w.id === current.id) : undefined;
-  const projects = workspaces.filter((w) => !w.home_lib);
-  const libs = workspaces.filter((w) => w.home_lib);
+  const projects = React.useMemo(() => workspaces.filter((w) => !w.home_lib), [workspaces]);
+  const libs = React.useMemo(() => workspaces.filter((w) => w.home_lib), [workspaces]);
+  const openWs = React.useCallback((id: string) => setView({ kind: "ws", id }), [setView]);
+  const openPrompt = React.useCallback((label: string, text: string) => setPrompt({ label, text }), []);
+  const wsName = ws?.name;
+  const wsOps = React.useMemo(() => ops.filter((o) => o.ws === wsName), [ops, wsName]);
   const health = state ? tunnelHealth(state.tunnel, state.public_url, state.reach) : null;
   const alertPref = useAlertPref();
   const reachWatch = useReachAlert(state?.reach, state?.public_url ?? "", alertPref.on);
@@ -184,7 +192,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             </Button>
           </div>
           <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
-            <WorkspaceTree workspaces={projects} selected={current?.kind === "ws" ? current.id : undefined} onSelect={(id) => setView({ kind: "ws", id })} />
+            <WorkspaceTree workspaces={projects} selected={current?.kind === "ws" ? current.id : undefined} onSelect={openWs} />
             {state && projects.length === 0 && (
               <button
                 onClick={() => setAdding("ws")}
@@ -206,7 +214,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             <WorkspaceTree
               workspaces={libs}
               selected={current?.kind === "ws" ? current.id : undefined}
-              onSelect={(id) => setView({ kind: "ws", id })}
+              onSelect={openWs}
               storageKey="hxoa.tree.closed.home"
             />
             {state && libs.length === 0 && (
@@ -222,7 +230,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           </nav>
         </aside>
 
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        <main ref={mainRef} className="min-w-0 flex-1 overflow-y-auto">
           <div
             className={cn(
               "mx-auto py-6",
@@ -279,17 +287,19 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
               </section>
             )}
             {state && ws && (
-              <WorkspaceView
-                key={ws.id}
-                ws={ws}
-                all={workspaces}
-                ops={ops.filter((o) => o.ws === ws.name)}
-                publicReady={health?.tone === "ok"}
-                run={run}
-                onPrompt={(label, text) => setPrompt({ label, text })}
-                onOpenNet={() => setView({ kind: "net" })}
-                onAddHome={() => setAdding("home")}
-              />
+              <ScrollParent.Provider value={mainRef}>
+                <WorkspaceView
+                  key={ws.id}
+                  ws={ws}
+                  all={workspaces}
+                  ops={wsOps}
+                  publicReady={health?.tone === "ok"}
+                  run={run}
+                  onPrompt={openPrompt}
+                  onOpenNet={() => setView({ kind: "net" })}
+                  onAddHome={() => setAdding("home")}
+                />
+              </ScrollParent.Provider>
             )}
           </div>
         </main>

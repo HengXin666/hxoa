@@ -5,11 +5,13 @@ import { Badge } from "@hx/ui/ui/badge";
 import { Button } from "@hx/ui/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@hx/ui/ui/item";
 import { Tree, type TreeNode } from "@hx/ui/ui/tree";
+import { VirtualList } from "@hx/ui/ui/virtual-list";
 import { api, type TokenView, type WorkspaceView as WS } from "@/lib/api";
-import { ago, cn } from "@/lib/utils";
+import { ago, cn, useMinute } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
 import { useConfirm } from "@/components/confirm";
 import { splitTemp, TempFold, tempLabel } from "@/components/TempFold";
+import { ScrollParent } from "@/lib/scrollParent";
 
 type Prompt = (label: string, text: string) => void;
 
@@ -94,33 +96,176 @@ function TokenItems({ tokens, run, onPrompt }: { tokens: TokenView[]; run: Run; 
 }
 
 function TokenList({ tokens, run, onPrompt }: { tokens: TokenView[]; run: Run; onPrompt: Prompt }) {
+  const minute = useMinute();
   if (!tokens.length) return null;
   return (
     <ItemGroup size="sm">
       {tokens.map((t, i) => (
         <React.Fragment key={t.id}>
           {i > 0 && <ItemSeparator />}
-          <Item>
-            <ItemMedia>
-              <Dot on={t.online} />
-            </ItemMedia>
-            <ItemContent>
-              <ItemTitle>{t.label}</ItemTitle>
-              <ItemDescription>
-                {status(t)}
-                {t.last_ip && ` · ${t.last_ip}`}
-                {t.worker?.exists && ` · ${t.worker.branch} 领先 ${t.worker.ahead || 0} 落后 ${t.worker.behind || 0}`}
-              </ItemDescription>
-            </ItemContent>
-            <ItemActions reveal="always">
-              <Actions t={t} run={run} onPrompt={onPrompt} />
-            </ItemActions>
-          </Item>
+          <TokenItem t={t} run={run} onPrompt={onPrompt} minute={minute} />
         </React.Fragment>
       ))}
     </ItemGroup>
   );
 }
+
+// memo: a poll re-renders only the rows whose token changed (minute keeps "x 分钟前" fresh)
+const TokenItem = React.memo(function TokenItem({ t, run, onPrompt }: { t: TokenView; run: Run; onPrompt: Prompt; minute: number }) {
+  return (
+    <Item>
+      <ItemMedia>
+        <Dot on={t.online} />
+      </ItemMedia>
+      <ItemContent>
+        <ItemTitle>{t.label}</ItemTitle>
+        <ItemDescription>
+          {status(t)}
+          {t.last_ip && ` · ${t.last_ip}`}
+          {t.worker?.exists && ` · ${t.worker.branch} 领先 ${t.worker.ahead || 0} 落后 ${t.worker.behind || 0}`}
+        </ItemDescription>
+      </ItemContent>
+      <ItemActions reveal="always">
+        <Actions t={t} run={run} onPrompt={onPrompt} />
+      </ItemActions>
+    </Item>
+  );
+});
+
+// Tree geometry, as @hx/ui's Tree draws it: 32px rows 2px apart, 16px per level, guides on the chevron's midline
+const ROW = 32;
+const ROW_GAP = 2;
+const INDENT = 16;
+const GUIDE_X = 6 + 10;
+const ARM = INDENT - 10 + 3;
+const ROOT_OPEN = ["home"];
+const NONE: string[] = [];
+
+/** One project under the home row: its sessions and the home tokens they pair with */
+interface ProjectItem {
+  p: WS;
+  hts: (TokenView | undefined)[]; // home token per p.tokens entry
+  shared: boolean[]; // that home token serves more than one project session
+  open: boolean;
+  foldOpen: boolean;
+  last: boolean;
+}
+
+const estimate = (it: ProjectItem) => {
+  if (!it.open) return ROW + ROW_GAP;
+  const { shown, folded } = splitTemp(it.p.tokens);
+  const rows = 1 + Math.max(1, shown.length + (folded.length ? 1 + (it.foldOpen ? folded.length : 0) : 0));
+  return rows * (ROW + ROW_GAP);
+};
+
+function sessionNode(pt: TokenView, ht: TokenView | undefined, shared: boolean, run: Run, onPrompt: Prompt): TreeNode {
+  return {
+    id: "t:" + pt.id,
+    textValue: pt.label,
+    icon: <Dot on={pt.online} />,
+    label: (
+      <span className="flex min-w-0 items-baseline gap-2">
+        <span className="truncate font-medium">{pt.label}</span>
+        <span className="text-muted-foreground truncate text-xs">
+          {ht ? `home 侧${ht.label !== pt.label ? " " + ht.label : ""} ${status(ht)}` : "还没读写过 home 库"}
+        </span>
+      </span>
+    ),
+    trailing: ht ? (
+      <span className="flex items-center gap-1">
+        {shared && (
+          <Badge variant="secondary" title="多个项目的连接共用这一个 home 令牌, 观测里分不开它们">
+            共用
+          </Badge>
+        )}
+        <Actions t={ht} run={run} onPrompt={onPrompt} />
+      </span>
+    ) : undefined,
+  };
+}
+
+const sameItem = (a: ProjectItem, b: ProjectItem) =>
+  a.p === b.p &&
+  a.open === b.open &&
+  a.foldOpen === b.foldOpen &&
+  a.last === b.last &&
+  a.hts.length === b.hts.length &&
+  a.hts.every((h, i) => h === b.hts[i] && a.shared[i] === b.shared[i]);
+
+/**
+ * A project and its sessions as its own small Tree, drawn as if it sat one level under the home row: the
+ * wrapper's padding stands for that level and draws the home row's guide. memo: a poll re-renders only
+ * projects whose sessions changed, and only while they are mounted.
+ */
+const ProjectTree = React.memo(
+  function ProjectTree({
+    it,
+    run,
+    onPrompt,
+    onOpen,
+  }: {
+    it: ProjectItem;
+    minute: number;
+    run: Run;
+    onPrompt: Prompt;
+    onOpen: (id: string, open: boolean) => void;
+  }) {
+    const { p } = it;
+    const nodes = React.useMemo<TreeNode[]>(() => {
+      const home = new Map(p.tokens.map((t, i) => [t, i]));
+      const node = (t: TokenView) => {
+        const i = home.get(t)!;
+        return sessionNode(t, it.hts[i], it.shared[i], run, onPrompt);
+      };
+      const { shown, folded } = splitTemp(p.tokens);
+      const kids = shown.map(node);
+      if (folded.length)
+        kids.push({
+          id: "f:" + p.id,
+          label: <span className="text-muted-foreground">{tempLabel(folded.length)}</span>,
+          textValue: tempLabel(folded.length),
+          children: folded.map(node),
+        });
+      return [
+        {
+          id: "p:" + p.id,
+          label: p.name,
+          textValue: p.name,
+          icon: <FolderGit2 className="text-muted-foreground" />,
+          trailing: (
+            <Badge variant="outline" dot={p.online ? "success" : "muted"}>
+              {p.online} 在线 / {p.tokens.length}
+            </Badge>
+          ),
+          children: kids.length
+            ? kids
+            : [{ id: "e:" + p.id, label: <span className="text-muted-foreground">还没有连接</span>, textValue: "还没有连接", disabled: true }],
+        },
+      ];
+    }, [it, run, onPrompt]);
+    const expanded = React.useMemo(() => [...(it.open ? ["p:" + p.id] : []), ...(it.foldOpen ? ["f:" + p.id] : [])], [it.open, it.foldOpen, p.id]);
+    return (
+      <div className="relative" style={{ paddingLeft: INDENT }}>
+        <span
+          aria-hidden
+          className="bg-border pointer-events-none absolute w-px"
+          style={{ left: GUIDE_X, top: -ROW_GAP, ...(it.last ? { height: ROW / 2 + ROW_GAP } : { bottom: -ROW_GAP }) }}
+        />
+        <span aria-hidden className="bg-border pointer-events-none absolute h-px" style={{ left: GUIDE_X, top: ROW / 2, width: ARM }} />
+        <Tree
+          aria-label={p.name}
+          nodes={nodes}
+          expanded={expanded}
+          onExpandedChange={(_, c) => onOpen(c.id, c.expanded)}
+          selectionMode="none"
+          expandOnClick
+          lines
+        />
+      </div>
+    );
+  },
+  (a, b) => a.minute === b.minute && a.run === b.run && a.onPrompt === b.onPrompt && a.onOpen === b.onOpen && sameItem(a.it, b.it),
+);
 
 export default function HomeLibConnections({
   ws,
@@ -137,71 +282,50 @@ export default function HomeLibConnections({
 }) {
   const { users, own, orphan, projects } = split(ws, all);
   const byId = new Map(ws.tokens.map((t) => [t.id, t]));
+  const minute = useMinute();
+  const scrollParent = React.useContext(ScrollParent);
 
-  // a project's sessions; offline temp ones under one collapsed child
-  const sessionNode = (pt: TokenView): TreeNode => {
-    const ht = pt.home ? byId.get(pt.home) : undefined;
-    const shared = ht ? (users.get(ht.id)?.length ?? 0) > 1 : false;
+  // Ids whose open state differs from the default (projects open, temp folds closed). Kept here, not
+  // in each Tree, because a project scrolled out of view unmounts and must come back as it was.
+  const [flip, setFlip] = React.useState<ReadonlySet<string>>(() => new Set());
+  const setOpen = React.useCallback(
+    (id: string, open: boolean) =>
+      setFlip((s) => {
+        const n = new Set(s);
+        if (open === id.startsWith("f:")) n.add(id);
+        else n.delete(id);
+        return n;
+      }),
+    [],
+  );
+  const rootOpen = !flip.has("home");
+
+  const items: ProjectItem[] = projects.map((p, i) => {
+    const hts = p.tokens.map((t) => (t.home ? byId.get(t.home) : undefined));
     return {
-      id: "t:" + pt.id,
-      textValue: pt.label,
-      icon: <Dot on={pt.online} />,
-      label: (
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate font-medium">{pt.label}</span>
-          <span className="text-muted-foreground truncate text-xs">
-            {ht ? `home 侧${ht.label !== pt.label ? " " + ht.label : ""} ${status(ht)}` : "还没读写过 home 库"}
-          </span>
-        </span>
-      ),
-      trailing: ht ? (
-        <span className="flex items-center gap-1">
-          {shared && (
-            <Badge variant="secondary" title="多个项目的连接共用这一个 home 令牌, 观测里分不开它们">
-              共用
-            </Badge>
-          )}
-          <Actions t={ht} run={run} onPrompt={onPrompt} />
-        </span>
-      ) : undefined,
+      p,
+      hts,
+      shared: hts.map((ht) => !!ht && (users.get(ht.id)?.length ?? 0) > 1),
+      open: !flip.has("p:" + p.id),
+      foldOpen: flip.has("f:" + p.id),
+      last: i === projects.length - 1,
     };
-  };
-  const sessionNodes = (p: WS): TreeNode[] => {
-    const { shown, folded } = splitTemp(p.tokens);
-    const nodes = shown.map(sessionNode);
-    if (folded.length)
-      nodes.push({
-        id: "f:" + p.id,
-        label: <span className="text-muted-foreground">{tempLabel(folded.length)}</span>,
-        textValue: tempLabel(folded.length),
-        children: folded.map(sessionNode),
-      });
-    return nodes;
-  };
+  });
+  const renderItem = React.useCallback(
+    (it: ProjectItem) => <ProjectTree it={it} minute={minute} run={run} onPrompt={onPrompt} onOpen={setOpen} />,
+    [minute, run, onPrompt, setOpen],
+  );
 
-  const nodes: TreeNode[] = [
+  // the home row stays a one-node Tree so it looks and folds like before; projects are virtualized below it
+  const root: TreeNode[] = [
     {
       id: "home",
       label: ws.name,
       icon: <BookOpen className="text-muted-foreground" />,
       trailing: <Badge variant="outline">{projects.length} 个项目</Badge>,
-      children: projects.map((p) => ({
-        id: "p:" + p.id,
-        label: p.name,
-        textValue: p.name,
-        icon: <FolderGit2 className="text-muted-foreground" />,
-        trailing: (
-          <Badge variant="outline" dot={p.online ? "success" : "muted"}>
-            {p.online} 在线 / {p.tokens.length}
-          </Badge>
-        ),
-        children: p.tokens.length
-          ? sessionNodes(p)
-          : [{ id: "e:" + p.id, label: <span className="text-muted-foreground">还没有连接</span>, textValue: "还没有连接", disabled: true }],
-      })),
+      children: [],
     },
   ];
-  const branches = ["home", ...projects.map((p) => "p:" + p.id)];
 
   return (
     <div className="grid gap-4">
@@ -230,7 +354,28 @@ export default function HomeLibConnections({
         count={<Badge variant="outline">{projects.length} 个项目</Badge>}
       >
         {projects.length ? (
-          <Tree aria-label="来自项目的连接" nodes={nodes} defaultExpanded={branches} selectionMode="none" expandOnClick lines />
+          <div>
+            <Tree
+              aria-label="来自项目的连接"
+              nodes={root}
+              expanded={rootOpen ? ROOT_OPEN : NONE}
+              onExpandedChange={(_, c) => setOpen(c.id, c.expanded)}
+              selectionMode="none"
+              expandOnClick
+            />
+            {rootOpen && (
+              <VirtualList
+                className="mt-0.5"
+                items={items}
+                getKey={(it) => it.p.id}
+                renderItem={renderItem}
+                estimateSize={estimate}
+                gap={ROW_GAP}
+                overscan={3}
+                scrollParent={scrollParent ?? "self"}
+              />
+            )}
+          </div>
         ) : (
           <p className="text-muted-foreground px-2 py-1 text-sm">还没有项目关联它。在项目工作区的「设置 → 关联 home 库」里选它。</p>
         )}

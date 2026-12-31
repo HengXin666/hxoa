@@ -1,3 +1,4 @@
+import * as React from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -25,4 +26,24 @@ export async function copyText(t: string) {
     document.execCommand("copy");
     a.remove();
   }
+}
+
+/** Ticks once a minute: lets memoized rows refresh relative times such as "3 分钟前" */
+export function useMinute(): number {
+  const [m, setM] = React.useState(() => Math.floor(Date.now() / 60000));
+  React.useEffect(() => {
+    let t = 0;
+    const next = () => {
+      t = window.setTimeout(
+        () => {
+          setM(Math.floor(Date.now() / 60000));
+          next();
+        },
+        60000 - (Date.now() % 60000) + 50,
+      );
+    };
+    next();
+    return () => clearTimeout(t);
+  }, []);
+  return m;
 }
