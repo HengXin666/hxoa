@@ -16,7 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, type Op, type TokenView, type WorkspaceView as WS } from "@/lib/api";
-import { ago, cn } from "@/lib/utils";
+import { ago, cn, useMinute } from "@/lib/utils";
 import type { Run } from "@/pages/Dashboard";
 import { useConfirm } from "@/components/confirm";
 import { Button } from "@/components/ui/button";
@@ -140,6 +140,7 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
   const [pstack, setPstack] = React.useState("");
   const [paths, setPaths] = React.useState("");
   const [ro, setRo] = React.useState(false);
+  const minute = useMinute();
   async function addToken() {
     const l = label.trim();
     if (!l) return;
@@ -190,6 +191,7 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
     <TokenRow
       key={t.id}
       t={t}
+      minute={minute}
       wsDefault={ws.pstack_default}
       run={run}
       onPrompt={onPrompt}
@@ -211,7 +213,8 @@ function Tokens({ ws, all, run, onPrompt }: { ws: WS; all: WS[]; run: Run; onPro
   );
 }
 
-function TokenRow({
+// memo: a poll re-renders only the rows whose token changed (minute keeps "x 分钟前" fresh)
+const TokenRow = React.memo(function TokenRow({
   t,
   wsDefault,
   run,
@@ -223,6 +226,7 @@ function TokenRow({
   run: Run;
   onPrompt: (label: string, text: string) => void;
   home?: string;
+  minute: number;
 }) {
   const confirm = useConfirm();
   const k = t.worker;
@@ -341,7 +345,7 @@ function TokenRow({
       </div>
     </div>
   );
-}
+});
 
 function SettingsPane({ ws, all, run, onAddHome }: { ws: WS; all: WS[]; run: Run; onAddHome: () => void }) {
   const confirm = useConfirm();
