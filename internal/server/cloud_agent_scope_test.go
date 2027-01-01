@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,8 +99,8 @@ func TestCloudNewFallsBackToLocalBase(t *testing.T) {
 	}
 	minted, _ := s.Store.TokenByID(out["token_id"].(string))
 	svc, _, _ := s.cloud()
-	tg, _ := svc.Session(t.Context(), "", out["account"].(string), out["session"].(string))
-	list, _ := svc.Messages(t.Context(), tg, 5)
+	tg, _ := svc.Session(context.Background(), "", out["account"].(string), out["session"].(string))
+	list, _ := svc.Messages(context.Background(), tg, 5)
 	if len(list) == 0 || !strings.Contains(list[0].Text, "http://127.0.0.1:7999") || strings.Contains(list[0].Text, minted.Secret) {
 		t.Fatal("local base in the prompt, secret redacted on read", list)
 	}
