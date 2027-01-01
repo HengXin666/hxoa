@@ -490,3 +490,18 @@ export type GhApp = {
 
 export type GhAppInfo = { app_id: number; slug: string; installation_id: number; account: string; bot: string; bot_email: string; key_path: string };
 export type GhUsage = { limit: number; remaining: number; reset: string; at: string };
+
+/** One BotArk gateway of the cloud-agent plugin; its token never comes back. health / error only with ?health=1. */
+export interface CloudGateway {
+  id: string;
+  name: string;
+  base: string;
+  added_at: number;
+  health?: { ok: boolean; version?: string };
+  error?: string;
+}
+
+export interface CloudAgent {
+  enabled: boolean;
+  gateways: CloudGateway[];
+}

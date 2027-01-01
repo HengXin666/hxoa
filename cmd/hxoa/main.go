@@ -474,6 +474,8 @@ func run(args []string) error {
 		return cmdShot(c, rest)
 	case "desk":
 		return cmdDesk(c, rest)
+	case "cloud":
+		return cmdCloud(c, rest)
 	}
 	return usage("未知命令 " + cmd + ", 运行 hxoa guide 查看用法")
 }

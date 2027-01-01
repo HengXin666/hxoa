@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/HengXin666/hxoa/prompts"
@@ -29,6 +30,7 @@ var promptSections = []PromptSection{
 	{"home", "接入 home 库", "关联了 home 库时接在基础 (和容器副本) 后面, 替代单独工作区"},
 	{"pstack", "pstack 流程", "连接的 pstack 级别是提示或强制时接在后面"},
 	{"parallel", "并行工作区", "开了并行编辑时追加在最后"},
+	{"cloud", "云 Agent 初始化", "不进连接提示: hxoa cloud new 新建云 Agent 会话时发的第一条消息"},
 }
 
 // PromptVar is one placeholder the templates may use.
@@ -46,6 +48,9 @@ var promptVars = []PromptVar{
 	{"worker_branch", "这个连接的 worker 分支", "hxoa/hark"},
 	{"main_branch", "工作区当前分支", "main"},
 	{"pstack_level", "这个连接的 pstack 级别", "强制"},
+	{"agent_name", "云 Agent 名 (只用于云 Agent 初始化)", "Hark"},
+	{"session_title", "云 Agent 会话标题 (只用于云 Agent 初始化)", "修登录页"},
+	{"connect", "给云 Agent 的 hxoa 连接提示, 带 --workspace 时才有 (只用于云 Agent 初始化)", "hxoa --base https://hxoa.example.com --login hx_0123456789abcdef"},
 }
 
 func isPromptSection(name string) bool {
@@ -88,6 +93,18 @@ func composePrompt(t map[string]string, vars map[string]string, m promptMix) str
 		pairs = append(pairs, "{{"+k+"}}", v)
 	}
 	return strings.NewReplacer(pairs...).Replace(strings.Join(parts, "\n\n"))
+}
+
+var blankRuns = regexp.MustCompile(`\n{3,}`)
+
+// cloudPrompt fills the cloud section; an empty hole leaves no blank run behind.
+func cloudPrompt(t string, vars map[string]string) string {
+	var pairs []string
+	for k, v := range vars {
+		pairs = append(pairs, "{{"+k+"}}", v)
+	}
+	out := strings.NewReplacer(pairs...).Replace(strings.ReplaceAll(t, "\r\n", "\n"))
+	return strings.TrimSpace(blankRuns.ReplaceAllString(out, "\n\n"))
 }
 
 // Prompt is the text the user pastes to an agent. Kept short: the client

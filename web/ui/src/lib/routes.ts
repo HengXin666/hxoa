@@ -13,6 +13,7 @@ export type View =
   | { kind: "mask" }
   | { kind: "update" }
   | { kind: "ghapp" }
+  | { kind: "cloud" }
   | ({ kind: "activity" } & ActivityRoute)
   | { kind: "prompts"; section: string; preview: string }
   | { kind: "observe"; session?: string; ep?: number; tab: Tab; range: Range; agent: string };
@@ -26,7 +27,7 @@ type Route<K extends Kind> = {
   format: (v: Of<K>) => { rest?: string[]; q?: Record<string, string | false | undefined> };
 };
 
-const bare = <K extends "net" | "ops" | "remote" | "mask" | "update" | "ghapp">(kind: K): Route<K> => ({
+const bare = <K extends "net" | "ops" | "remote" | "mask" | "update" | "ghapp" | "cloud">(kind: K): Route<K> => ({
   parse: (rest) => (rest.length ? null : ({ kind } as Of<K>)),
   format: () => ({}),
 });
@@ -42,6 +43,7 @@ const ROUTES: { [K in Kind]: Route<K> } = {
   mask: bare("mask"),
   update: bare("update"),
   ghapp: bare("ghapp"),
+  cloud: bare("cloud"),
   activity: {
     parse: ([agent, ...more], q) =>
       more.length

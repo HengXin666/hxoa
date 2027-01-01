@@ -131,7 +131,7 @@ func TestPromptSaveDataDir(t *testing.T) {
 	if err := s.savePromptTemplates(map[string]string{"nope": "x"}); err == nil {
 		t.Fatal("unknown section saved")
 	}
-	if pv := s.promptPreviews(map[string]string{"parallel": "并行 {{worker_branch}}"}); len(pv) != 7 || !strings.HasSuffix(pv[3].Text, "并行 hxoa/hark") || strings.Contains(pv[2].Text, "并行") ||
+	if pv := s.promptPreviews(map[string]string{"parallel": "并行 {{worker_branch}}"}); len(pv) != 8 || pv[7].Key != "cloud" || !strings.HasSuffix(pv[3].Text, "并行 hxoa/hark") || strings.Contains(pv[2].Text, "并行") ||
 		!strings.Contains(pv[4].Text, "hxoa ckpt mode") || strings.Contains(pv[3].Text, "hxoa ckpt mode") || !strings.HasSuffix(pv[5].Text, "并行 hxoa/hark") ||
 		!strings.Contains(pv[2].Text, "hxoa pull <空目录>") || strings.Contains(pv[6].Text, "hxoa pull <空目录>") {
 		t.Fatalf("previews: %+v", pv)

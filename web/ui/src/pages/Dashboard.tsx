@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, Eye, BookOpen, Radar, CircleUser, FolderGit2, Github, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone, EyeOff } from "lucide-react";
+import { Activity, Bot, Eye, BookOpen, Radar, CircleUser, FolderGit2, Github, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone, EyeOff } from "lucide-react";
 import { Button as HxButton } from "@hx/ui/ui/button";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { share } from "@/lib/share";
@@ -26,6 +26,7 @@ import PromptDialog from "@/components/PromptDialog";
 import RemoteAdminView from "@/components/RemoteAdminView";
 import MaskView from "@/components/MaskView";
 import GhAppView from "@/components/GhAppView";
+import CloudAgentView from "@/components/CloudAgentView";
 import UpdateButton from "@/components/UpdateButton";
 import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
 import ObserveView from "@/components/observe/ObserveView";
@@ -132,6 +133,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           </HeadTab>
           <HeadTab active={current?.kind === "remote"} onClick={() => setView({ kind: "remote" })} icon={<Smartphone />} label="远程管理" />
           <HeadTab active={current?.kind === "ghapp"} onClick={() => setView({ kind: "ghapp" })} icon={<Github />} label="GitHub App" />
+          <HeadTab active={current?.kind === "cloud"} onClick={() => setView({ kind: "cloud" })} icon={<Bot />} label="云 Agent" />
           <HeadTab active={current?.kind === "mask"} onClick={() => setView({ kind: "mask" })} icon={<EyeOff />} label="脱敏" />
           <HeadTab
             active={current?.kind === "prompts"}
@@ -250,6 +252,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             {state && current?.kind === "net" && <NetworkView tunnel={state.tunnel} publicUrl={state.public_url} reach={state.reach} run={run} />}
             {state && current?.kind === "remote" && <RemoteAdminView run={run} publicUrl={state.public_url} />}
             {state && current?.kind === "ghapp" && <GhAppView run={run} />}
+            {state && current?.kind === "cloud" && <CloudAgentView run={run} />}
             {state && current?.kind === "mask" && <MaskView run={run} workspaces={workspaces} />}
             {state && current?.kind === "update" && <UpdateView server={state.server} upd={upd} />}
             {current?.kind === "observe" && !current.session && (

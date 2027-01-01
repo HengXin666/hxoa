@@ -134,6 +134,15 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   兼容: 这三条只对 hxoa 2.18.0 以上的客户端拦写入; 旧客户端在强制下也只收到提示, 升级后才拦 (hxoa version 看版本)
   旧的 hxoa ckpt plan "a; b" 和 --step N 还能用, 但不算结构化计划
 
+云 Agent (机主在面板「云 Agent」页 打开并加了 BotArk 网关才有; 没开时报 not_found)
+  hxoa cloud agents [-g 网关]                  列出云 Agent: id, 名字, 平台, 账号/当前会话, 状态
+  hxoa cloud new <Agent> [--title T] [--workspace] [--wait 秒] "消息"
+      新建会话, 第一条消息带初始化提示词; --workspace 给它一个本工作区的连接令牌 (只读与目录同你的)
+  hxoa cloud send <Agent|账号/会话> "消息" --wait 60   发消息并等回复 (消息为 - 时读 stdin)
+  hxoa cloud reply <目标> <message_id> --wait 120     续等; 超时退出码 5 并打印 message_id
+  hxoa cloud log <目标> [-n 20] / hxoa cloud stop <目标> / hxoa cloud sessions <账号> / hxoa cloud gateways
+  都可加 --json; 远端 AI 走 A2A: /a2a/<网关>/<Agent> (Agent Card 在其后 /.well-known/agent-card.json)
+
 规则
   1. 改文件前先读; 冲突 (退出码 3) 就重新读, 在新内容上重做修改, 不要 --force.
   2. 改动小就用 replace (不依赖行号, 最不容易改错) 或按行 patch, 不要整文件 write.

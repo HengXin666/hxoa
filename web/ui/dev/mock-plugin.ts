@@ -12,6 +12,19 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
   if (!mode) return null;
   const t0 = Date.now();
   const json = (body: unknown) => JSON.stringify(body);
+  // the cloud-agent plugin's config; writes change it for the rest of the dev session
+  const cloud = {
+    enabled: mode !== "empty",
+    gateways:
+      mode === "empty"
+        ? []
+        : [
+            { id: "g1a2b3", name: "botark", base: "http://127.0.0.1:17170", added_at: 1767000000 },
+            { id: "g4d5e6", name: "botark-lab", base: "https://lab.example.com/botark", added_at: 1767100000 },
+          ],
+  };
+  const cloudHealth = (g: { base: string }) =>
+    g.base.includes("lab.") ? { error: "Get \"https://lab.example.com/botark/api/v1/health\": dial tcp: i/o timeout" } : { health: { ok: true, version: "0.9.3" } };
   const routes: Record<string, () => unknown> = {
     "/api/auth": () => ({ mode: "none", logged_in: true, user: "dev", username: "dev", has_account: false, seeded: false }),
     "/api/ops": () => ({ ops: [] }),
@@ -103,6 +116,30 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
             const body = raw ? JSON.parse(raw) : {};
             const obs = mon[2] ? observeMonitorRoute(mon[2], body) : mon[1] === "hide" || mon[1] === "restore" ? observeMonitorRoute(mon[1], body) : null;
             res.end(json(obs ?? monitorRoute(mon[1], body, () => applyMonitor(activityFixture(t0, Date.now())))));
+          });
+          return;
+        }
+        const cm = (req.url ?? "").match(/^\/api\/cloud-agent(?:\/gateways(?:\/([^/?]+))?)?(\?health=1)?$/);
+        if (cm) {
+          let raw = "";
+          req.on("data", (c) => (raw += c));
+          req.on("end", () => {
+            res.setHeader("Content-Type", "application/json");
+            const body = raw ? JSON.parse(raw) : {};
+            const m = req.method ?? "GET";
+            if (m === "PUT") cloud.enabled = !!body.enabled;
+            if (m === "POST") {
+              if (!String(body.base).startsWith("http")) {
+                res.statusCode = 400;
+                return res.end(json({ ok: false, error: "base 只收 http / https", code: "bad_request" }));
+              }
+              cloud.gateways.push({ id: "g" + Math.random().toString(36).slice(2, 7), name: body.name, base: body.base, added_at: Math.floor(Date.now() / 1000) });
+            }
+            const g = cloud.gateways.find((x) => x.id === cm[1]);
+            if (m === "PATCH" && g) Object.assign(g, body.name ? { name: body.name } : {}, body.base ? { base: body.base } : {});
+            if (m === "DELETE") cloud.gateways = cloud.gateways.filter((x) => x.id !== cm[1]);
+            const gateways = cm[2] ? cloud.gateways.map((x) => ({ ...x, ...cloudHealth(x) })) : cloud.gateways;
+            setTimeout(() => res.end(json({ ok: true, enabled: cloud.enabled, gateways })), cm[2] ? 400 : 0);
           });
           return;
         }

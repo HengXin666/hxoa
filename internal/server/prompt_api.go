@@ -92,5 +92,6 @@ func (s *Server) promptPreviews(t map[string]string) []promptPreview {
 	} {
 		out = append(out, promptPreview{c.key, c.label, composePrompt(cur, vars, c.mix)})
 	}
+	out = append(out, promptPreview{"cloud", "云 Agent 初始化", cloudPrompt(cur["cloud"], vars)})
 	return out
 }
