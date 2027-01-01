@@ -225,7 +225,7 @@ func TestCloudOutboundUnmasked(t *testing.T) {
 	bk := cloudBotark(t, s, f)
 	cloudDo(admin, "", "POST", "/api/cloud-agent/gateways", `{"name":"b","base":"`+bk.URL+`","token":"bak_good"}`)
 	cloudDo(admin, "", "PUT", "/api/cloud-agent", `{"enabled":true}`)
-	const real, alias = "HengXin666/hxoa", "zeta/widget"
+	const real, alias = "acme/gadget", "zeta/widget"
 	if _, err := s.Store.SetMask([]MaskRule{{Secret: real, Alias: alias}}); err != nil {
 		t.Fatal(err)
 	}
@@ -240,8 +240,8 @@ func TestCloudOutboundUnmasked(t *testing.T) {
 	if len(p) != 2 {
 		t.Fatalf("%+v", p)
 	}
-	if !strings.Contains(p[0].Text, "https://git.mutij.internal/"+real) || strings.Contains(p[0].Text, alias) {
-		t.Fatal("the connection prompt must carry the real release URL:", p[0].Text)
+	if !strings.Contains(p[0].Text, "--login ") || strings.Contains(p[0].Text, alias) {
+		t.Fatal("the connection prompt is built by hxoad and never masked:", p[0].Text)
 	}
 	if p[1].Text != cloudagent.TaskLead+"\n\nfix issue 3 of "+real {
 		t.Fatal(p[1].Text)
