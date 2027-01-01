@@ -23,8 +23,10 @@ type Fake struct {
 	Accounts map[string]obj
 	Groups   []obj
 	// Quota is each account's raw quota answer; a string is its error.
-	Quota   map[string]any
-	HasStop bool
+	Quota map[string]any
+	// QuotaPerReply is added to an account's dailyUsed when a reply completes.
+	QuotaPerReply float64
+	HasStop       bool
 	// Reply gives the successive states of the reply to text; nil is a
 	// running tool, then "echo: <last line>".
 	Reply func(text string) []obj
@@ -301,7 +303,17 @@ func (f *Fake) Step() {
 		}
 		f.emit(ev)
 		if done {
+			f.spend(p.account)
 			f.emit(obj{"type": "message", "botId": "hark1", "message": obj{"id": "hark_" + p.id, "accountId": p.account, "role": "bot", "text": m["text"], "createdAt": m["createdAt"]}})
+		}
+	}
+}
+
+// spend bumps an account's dailyUsed by QuotaPerReply; the caller holds f.mu.
+func (f *Fake) spend(account string) {
+	if q, ok := f.Quota[account].(map[string]any); ok && f.QuotaPerReply > 0 {
+		if n, ok := q["dailyUsed"].(float64); ok {
+			q["dailyUsed"] = n + f.QuotaPerReply
 		}
 	}
 }

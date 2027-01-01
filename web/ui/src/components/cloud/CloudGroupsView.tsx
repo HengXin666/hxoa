@@ -51,15 +51,16 @@ export default function CloudGroupsView({ gateway }: { gateway: CloudGateway }) 
   const base = `api/cloud-agent/gateways/${encodeURIComponent(gateway.id)}`;
 
   const load = React.useCallback(
-    async (refresh = false) => {
-      setLoading(true);
-      setErr("");
+    async (refresh = false, quiet = false) => {
+      if (!quiet) setLoading(true);
+      if (!quiet) setErr("");
       try {
         setWs(await api<CloudWorkspace>("GET", `${base}/workspace${refresh ? "?refresh=1" : ""}`));
+        if (quiet) setErr("");
       } catch (e) {
-        setErr((e as Error).message);
+        if (!quiet) setErr((e as Error).message);
       } finally {
-        setLoading(false);
+        if (!quiet) setLoading(false);
       }
     },
     [base],
@@ -67,6 +68,18 @@ export default function CloudGroupsView({ gateway }: { gateway: CloudGateway }) 
   React.useEffect(() => {
     setWs(null);
     load();
+  }, [load]);
+  // hxoad keeps quota fresh (a settled turn reads it again), so a quiet re-read while visible costs BotArk nothing extra
+  React.useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === "visible") load(false, true);
+    };
+    const id = window.setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [load]);
 
   async function put(groups: string[] | null, key: string) {

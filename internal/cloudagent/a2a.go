@@ -40,6 +40,8 @@ type Call struct {
 	Tok     string                               // the caller's hxoa token id; tasks answer only it
 	URL     string                               // the endpoint's public address, for the card
 	Init    func(ws proto.WorkspaceSel) InitFunc // the init prompt for a new session
+	MayNew  func() error                         // nil, or refuses a new context (dispatch depth)
+	MayUse  func(gw, session string) error       // nil, or refuses a context the caller did not make
 	Stream  func()                               // called before an SSE reply, so the writer passes bytes through
 	Out     func([]byte) []byte
 }
@@ -212,10 +214,20 @@ func (a *A2A) start(ctx context.Context, c Call, raw json.RawMessage) (task, boo
 	var sent proto.CloudSent
 	var err error
 	if p.Message.ContextID == "" {
-		ws := firstOf(string(p.Message.Metadata.Workspace), string(p.Metadata.Workspace))
-		sent, err = a.Svc.NewSession(ctx, proto.CloudNewReq{Gateway: g.ID, Agent: ag.ID, Text: text, Workspace: proto.WorkspaceSel(ws)}, c.Init(proto.WorkspaceSel(ws)), "")
+		if c.MayNew != nil {
+			err = c.MayNew()
+		}
+		ws := proto.WorkspaceSel(firstOf(string(p.Message.Metadata.Workspace), string(p.Metadata.Workspace))).Effective(false, true)
+		if err == nil {
+			sent, err = a.Svc.NewSession(ctx, proto.CloudNewReq{Gateway: g.ID, Agent: ag.ID, Text: text, Workspace: ws}, c.Init(ws), c.Tok)
+		}
 	} else {
-		sent, err = a.Svc.Send(ctx, proto.CloudSendReq{Gateway: g.ID, Agent: ag.ID, Session: p.Message.ContextID, Text: text}, "")
+		if c.MayUse != nil {
+			err = c.MayUse(g.ID, p.Message.ContextID)
+		}
+		if err == nil {
+			sent, err = a.Svc.Send(ctx, proto.CloudSendReq{Gateway: g.ID, Agent: ag.ID, Session: p.Message.ContextID, Text: text}, c.Tok)
+		}
 	}
 	if err != nil {
 		return task{}, false, fromErr(err)

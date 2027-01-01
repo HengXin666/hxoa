@@ -3,6 +3,7 @@ package cloudagent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -211,7 +212,7 @@ func (h *hub) onEvent(ev sseEvent) {
 	if t := str(d["type"]); t != "" {
 		typ = t
 	}
-	var dirty []string
+	var dirty, spent []string
 	h.mu.Lock()
 	if ev.id != "" && ev.id != "snapshot" {
 		h.lastID = ev.id
@@ -225,6 +226,7 @@ func (h *hub) onEvent(ev sseEvent) {
 		if a := h.accounts[str(d["accountId"])]; a != nil {
 			a["status"] = str(d["status"])
 		}
+		spent = append(spent, str(d["accountId"]))
 	case "activity":
 		k := str(d["accountId"]) + "/" + firstStr(d, "projectId", "conversationId")
 		if d["busy"] == true {
@@ -233,6 +235,9 @@ func (h *hub) onEvent(ev sseEvent) {
 			delete(h.activity, k)
 		}
 	case "message_delta":
+		if d["done"] == true {
+			spent = append(spent, str(d["accountId"]))
+		}
 		k := str(d["accountId"]) + "/" + str(d["projectId"])
 		if e := h.sess[k]; e != nil {
 			e.put(deltaEntry(d))
@@ -240,6 +245,9 @@ func (h *hub) onEvent(ev sseEvent) {
 		}
 	case "message":
 		m := asObj(d["message"])
+		if !strings.EqualFold(str(m["role"]), "user") {
+			spent = append(spent, str(m["accountId"]))
+		}
 		if k := h.routeLocked(m, str(d["botId"])); k != "" {
 			h.sess[k].put(normalize(m))
 			dirty = append(dirty, k)
@@ -249,6 +257,9 @@ func (h *hub) onEvent(ev sseEvent) {
 		h.notifyLocked()
 	}
 	h.mu.Unlock()
+	if len(spent) > 0 {
+		h.svc.quotaStale(h.g.ID, spent...) // a settled turn or a status change moves the quota
+	}
 	for _, k := range dirty {
 		h.svc.settle(h, k)
 	}

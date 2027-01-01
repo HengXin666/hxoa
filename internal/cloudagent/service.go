@@ -23,7 +23,7 @@ type Service struct {
 	watch    []func(gw, key string)
 	loopOnce sync.Once
 	closed   chan struct{}
-	quota    map[string]quotaCache // by gateway id, for the panel
+	quota    map[string]*quotaBook // by gateway id
 }
 
 // New opens the config and the followed items in dataDir; with items left
@@ -33,7 +33,7 @@ func New(dataDir string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Store: st, hubs: map[string]*hub{}, pend: openPend(dataDir), closed: make(chan struct{}), quota: map[string]quotaCache{}}
+	s := &Service{Store: st, hubs: map[string]*hub{}, pend: openPend(dataDir), closed: make(chan struct{}), quota: map[string]*quotaBook{}}
 	if len(s.pend.pendingOn("", "")) > 0 {
 		s.start()
 	}
@@ -428,7 +428,7 @@ func (s *Service) Stop(ctx context.Context, t Target) (proto.CloudStopped, error
 
 // Status is every gateway's health and the sender's followed items;
 // filter, when set, keeps items of that agent, account or account/session.
-func (s *Service) Status(tok, filter string) proto.CloudStatus {
+func (s *Service) Status(ctx context.Context, tok, filter string) proto.CloudStatus {
 	out := proto.CloudStatus{Gateways: []proto.CloudHealth{}, Items: []proto.CloudItem{}}
 	for _, g := range s.Store.Gateways() {
 		s.mu.Lock()
@@ -438,7 +438,9 @@ func (s *Service) Status(tok, filter string) proto.CloudStatus {
 			out.Gateways = append(out.Gateways, proto.CloudHealth{ID: g.ID, Name: g.Name, Stream: streamIdle})
 			continue
 		}
-		out.Gateways = append(out.Gateways, h.health())
+		hl := h.health()
+		s.withQuota(ctx, g, hl.Accounts)
+		out.Gateways = append(out.Gateways, hl)
 	}
 	for _, it := range s.pend.mine(tok) {
 		if filter == "" || filter == it.Agent || filter == it.Account || filter == it.where() || canon(filter) == it.MessageID {
@@ -448,7 +450,27 @@ func (s *Service) Status(tok, filter string) proto.CloudStatus {
 			out.Items = append(out.Items, it.CloudItem)
 		}
 	}
+	s.withChildren(out.Items)
 	return out
+}
+
+// withQuota fills each account's quota from the gateway's book.
+func (s *Service) withQuota(ctx context.Context, g Gateway, list []proto.CloudAccount) {
+	if len(list) == 0 {
+		return
+	}
+	var ids []string
+	for _, a := range list {
+		ids = append(ids, a.ID)
+	}
+	v := s.quotas(g).read(ctx, g.client(s.HTTP), ids, false)
+	for i := range list {
+		if r, ok := v.rows[list[i].ID]; ok {
+			list[i].Quota, list[i].QuotaError = r.meters, r.err
+		} else if v.err != "" {
+			list[i].QuotaError = v.err
+		}
+	}
 }
 
 // unmatched reports a pending item with an assistant message after it that an earlier send claimed.

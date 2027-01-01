@@ -13,16 +13,13 @@ type routeFn = func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, 
 
 // cloudAgentRoutes register /v1/cloud/* and /a2a/ behind the hxoa token.
 func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
-	on := func(fn func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error)) routeFn {
+	on := func(fn func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error)) routeFn {
 		return func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 			svc, _, err := s.cloudOn()
-			if err == nil {
-				err = cloudBarred(c, svc)
-			}
 			if err != nil {
 				return "", err
 			}
-			return fn(w, r, c, svc)
+			return fn(w, r, c, svc, callerOf(c, svc))
 		}
 	}
 	method := func(r *http.Request, m string) error {
@@ -31,11 +28,11 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		}
 		return nil
 	}
-	h("/v1/cloud/gateways", "cloud-gateways", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/gateways", "cloud-gateways", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		writeJSON(w, 200, map[string]any{"gateways": svc.Gateways()})
 		return "", nil
 	}))
-	h("/v1/cloud/agents", "cloud-agents", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/agents", "cloud-agents", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		gw := r.URL.Query().Get("gw")
 		list, err := svc.Agents(r.Context(), gw)
 		if err != nil {
@@ -44,25 +41,37 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, map[string]any{"agents": list})
 		return gw, nil
 	}))
-	h("/v1/cloud/sessions", "cloud-sessions", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/sessions", "cloud-sessions", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		if r.Method == http.MethodPost {
-			return s.cloudNew(w, r, c, svc)
+			return s.cloudNew(w, r, c, svc, cc)
 		}
 		q := r.URL.Query()
 		list, err := svc.Sessions(r.Context(), q.Get("gw"), q.Get("account"))
 		if err != nil {
 			return q.Get("account"), err
 		}
+		if cc.cloud {
+			mine := list[:0]
+			for _, x := range list {
+				if svc.Owns(cc.tok, q.Get("gw"), "", x.ID) {
+					mine = append(mine, x)
+				}
+			}
+			list = mine
+		}
 		writeJSON(w, 200, map[string]any{"sessions": list})
 		return q.Get("account"), nil
 	}))
-	h("/v1/cloud/send", "cloud-send", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/send", "cloud-send", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		if err := method(r, http.MethodPost); err != nil {
 			return "", err
 		}
 		var req proto.CloudSendReq
 		if err := decodeJSON(r, &req); err != nil {
 			return "", err
+		}
+		if err := cc.mayUse(svc, req.Gateway, req.Account, req.Session); err != nil {
+			return req.Session, err
 		}
 		out, err := svc.Send(r.Context(), req, c.tok.ID)
 		if err != nil {
@@ -71,17 +80,28 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, out)
 		return out.Account + "/" + out.Session, nil
 	}))
-	h("/v1/cloud/reply", "cloud-reply", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/reply", "cloud-reply", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		q := r.URL.Query()
 		t, err := svc.Session(r.Context(), q.Get("gw"), q.Get("account"), q.Get("session"))
 		if err != nil {
 			return "", err
 		}
 		mid := q.Get("message_id")
+		if err := cc.mayUse(svc, t.Gateway.ID, t.Account, t.Session); err != nil {
+			return mid, err
+		}
 		if err := svc.CheckReply(r.Context(), c.tok.ID, t, mid); err != nil {
 			return mid, err
 		}
 		wait, _ := strconv.Atoi(q.Get("wait"))
+		if q.Has("changed") {
+			out, err := svc.Changed(r.Context(), c.tok.ID, t, mid, q.Get("changed"), cloudagent.WaitFor(wait))
+			if err != nil {
+				return mid, err
+			}
+			writeJSON(w, 200, out)
+			return mid, nil
+		}
 		var o cloudagent.Outcome
 		if wait > 0 {
 			o, err = svc.Wait(r.Context(), t, mid, cloudagent.WaitFor(wait), true)
@@ -94,11 +114,14 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, o.Wire())
 		return mid, nil
 	}))
-	h("/v1/cloud/messages", "cloud-messages", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/messages", "cloud-messages", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		q := r.URL.Query()
 		t, err := svc.Session(r.Context(), q.Get("gw"), q.Get("account"), q.Get("session"))
 		if err != nil {
 			return "", err
+		}
+		if err := cc.mayUse(svc, t.Gateway.ID, t.Account, t.Session); err != nil {
+			return t.Session, err
 		}
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		list, err := svc.Messages(r.Context(), t, limit)
@@ -108,7 +131,7 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, map[string]any{"messages": list})
 		return t.Account + "/" + t.Session, nil
 	}))
-	h("/v1/cloud/stop", "cloud-stop", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/stop", "cloud-stop", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		if err := method(r, http.MethodPost); err != nil {
 			return "", err
 		}
@@ -120,6 +143,9 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		if err != nil {
 			return "", err
 		}
+		if err := cc.mayUse(svc, t.Gateway.ID, t.Account, t.Session); err != nil {
+			return t.Session, err
+		}
 		out, err := svc.Stop(r.Context(), t)
 		if err != nil {
 			return t.Session, err
@@ -127,7 +153,7 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, out)
 		return t.Account + "/" + t.Session, nil
 	}))
-	h("/v1/cloud/wait", "cloud-wait", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/wait", "cloud-wait", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		q := r.URL.Query()
 		var ids []string
 		for _, id := range strings.Split(q.Get("ids"), ",") {
@@ -143,24 +169,28 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, out)
 		return q.Get("ids"), nil
 	}))
-	h("/v1/cloud/status", "cloud-status", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+	h("/v1/cloud/status", "cloud-status", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		t := r.URL.Query().Get("target")
-		writeJSON(w, 200, svc.Status(c.tok.ID, t))
+		writeJSON(w, 200, svc.Status(r.Context(), c.tok.ID, t))
 		return t, nil
 	}))
-	h("/v1/cloud/workspaces", "cloud-workspaces", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
-		writeJSON(w, 200, map[string]any{"workspaces": s.cloudWorkspaces(c)})
+	h("/v1/cloud/workspaces", "cloud-workspaces", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
+		writeJSON(w, 200, map[string]any{"workspaces": s.cloudWorkspaces(c, cc)})
 		return "", nil
 	}))
 	h("/a2a/", "cloud-a2a", s.cloudA2A)
 }
 
-func (s *Server) cloudNew(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+func (s *Server) cloudNew(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 	var req proto.CloudNewReq
 	if err := decodeJSON(r, &req); err != nil {
 		return "", err
 	}
-	ws, err := s.cloudWorkspace(c, req.Workspace)
+	if err := cc.mayDispatch(); err != nil {
+		return firstOf(req.Agent, req.Account), err
+	}
+	req.Workspace = req.Workspace.Effective(req.NoWorkspace, req.Init == nil || *req.Init)
+	ws, err := s.cloudWorkspace(c, cc, req.Workspace)
 	if err != nil {
 		return string(req.Workspace), err
 	}
@@ -175,12 +205,10 @@ func (s *Server) cloudNew(w http.ResponseWriter, r *http.Request, c *reqCtx, svc
 // cloudA2A serves /a2a/{gw}/{agent} and its agent card.
 func (s *Server) cloudA2A(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 	svc, a, err := s.cloudOn()
-	if err == nil {
-		err = cloudBarred(c, svc)
-	}
 	if err != nil {
 		return "", err
 	}
+	cc := callerOf(c, svc)
 	rest, gw, agent, card, err := a2aPath(r)
 	if err != nil {
 		return rest, err
@@ -189,12 +217,12 @@ func (s *Server) cloudA2A(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 		return rest, s.a2aCard(w, r, a, gw, agent)
 	}
 	call := cloudagent.Call{Gateway: gw, Agent: agent, Tok: c.tok.ID, URL: s.a2aBase(r) + "/a2a/" + gw + "/" + agent, Init: func(sel proto.WorkspaceSel) cloudagent.InitFunc {
-		ws, err := s.cloudWorkspace(c, sel)
+		ws, err := s.cloudWorkspace(c, cc, sel)
 		if err != nil {
 			return func(string, string) (cloudagent.InitPrompt, error) { return cloudagent.InitPrompt{}, err }
 		}
 		return s.cloudInit(c, ws)
-	}}
+	}, MayNew: cc.mayDispatch, MayUse: func(gw, session string) error { return cc.mayUse(svc, gw, "", session) }}
 	if r.Method != http.MethodPost {
 		return rest, errf(proto.CodeBadRequest, "A2A 用 POST JSON-RPC; Agent Card 在 "+call.URL+cloudagent.CardPath)
 	}

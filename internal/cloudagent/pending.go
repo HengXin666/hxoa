@@ -38,6 +38,7 @@ type link struct {
 	Gateway  string              `json:"gw"`
 	Key      string              `json:"key"`
 	Agent    string              `json:"agent"`
+	Depth    int                 `json:"depth,omitempty"` // its dispatcher's depth plus one
 	Progress proto.CloudProgress `json:"progress"`
 }
 
@@ -237,6 +238,11 @@ func (p *pendStore) prune(now time.Time) {
 		used[x.TokenID] = true
 	}
 	p.items = keep
+	for id, l := range p.links {
+		if used[id] {
+			used[l.Tok] = true // a dispatcher's link keeps the depth of what it dispatched
+		}
+	}
 	for id := range p.links {
 		if !used[id] {
 			delete(p.links, id)

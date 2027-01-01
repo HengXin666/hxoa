@@ -1,6 +1,7 @@
 package cloudagent
 
 import (
+	"github.com/HengXin666/hxoa/internal/proto"
 	"math"
 	"regexp"
 	"sort"
@@ -10,15 +11,7 @@ import (
 
 // Meter is one quota reading of an account, normalized like HX-AIOA's
 // server/src/cloud-agent/quota.ts.
-type Meter struct {
-	ID      string  `json:"id"`
-	Label   string  `json:"label"`
-	Used    float64 `json:"used"`
-	Limit   float64 `json:"limit"`
-	Unit    string  `json:"unit"` // token, count or percent
-	Percent int     `json:"percent"`
-	ResetAt int64   `json:"reset_at,omitempty"` // unix seconds
-}
+type Meter = proto.CloudMeter
 
 var quotaPairs = []struct{ used, limit, id, label, unit string }{
 	{"dailyUsed", "dailyLimit", "daily", "今日额度", "token"},

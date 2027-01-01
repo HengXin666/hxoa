@@ -145,6 +145,15 @@ func (c *Client) Quota(ctx context.Context) ([]obj, error) {
 	return objs(out["quotas"]), nil
 }
 
+// AccountQuota reads one account's /accounts/{id}/quota answer.
+func (c *Client) AccountQuota(ctx context.Context, account string) (any, error) {
+	out, err := c.do(ctx, "GET", "/accounts/"+esc(account)+"/quota", nil)
+	if err != nil {
+		return nil, err
+	}
+	return out["quota"], nil
+}
+
 // Bots lists the raw bots.
 func (c *Client) Bots(ctx context.Context) ([]obj, error) {
 	out, err := c.do(ctx, "GET", "/bots", nil)

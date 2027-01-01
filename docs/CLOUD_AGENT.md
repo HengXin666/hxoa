@@ -2,6 +2,41 @@
 
 hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令和 A2A 端点, 本机 Agent 和远端 AI 都能用它调度 BotArk 上的云 Agent (Hark, Grok, Dot, Mmai, Hermes)。接口形状尽量同 HX-AIOA 的云 Agent 网关 (HX-AIOA `docs/api/cloud-agent.md`)
 
+## 最快上手: hxoa cloud exec
+
+![调度方式](cloud-agent-dispatch.svg)
+
+像起一个子 Agent: 给提示词, 它自己干, 结果回来
+
+```
+hxoa cloud exec "登录页校验有 bug, 修好并跑测试"            只有一个云 Agent 时 -a 可省
+hxoa cloud exec -a hark1 -C wsB "..."                       派到另一个工作区
+echo "总结这个 diff" | hxoa cloud exec -                     提示词从 stdin
+hxoa cloud exec -c "再补一个测试"                           接着本令牌和这个 Agent 最近的会话
+hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 结果一个 JSON
+```
+
+如果你会用 claude -p / codex exec: 阻塞到这一回合结束, 回复打到 stdout, 进度打到 stderr; `-p` 可写可不写; `-r/--resume`, `-c/--continue`, `--output-format text|json|stream-json` 同 claude; `--json` (= stream-json), `-C/--cd` 同 codex exec
+
+| 选项 | 说明 |
+| --- | --- |
+| `-a, --agent <Agent>` | Agent id 或名字; 能调度的只有一个时可省, 否则报错并列出 (退出码 2) |
+| `<提示词>` | 为 `-` 或省略且有管道输入时读 stdin |
+| `-r, --resume <会话>` | `<账号>/<会话>`, 或只写会话 id (本令牌发过的会话, 再是各 Agent 的当前会话, 对上一个才行) |
+| `-c, --continue` | 本令牌和这个 Agent 最近的会话 |
+| `-C, --cd, --workspace <.\|工作区>` | 新会话给它哪个工作区的连接令牌; 不给就是本工作区 (同 `-C .`), `--no-workspace` 不给令牌 |
+| `--title T` | 新会话标题 |
+| `--output-format text\|json\|stream-json`, `--json` | 见下 |
+| `--timeout 秒` | 默认 1800; 到时退出码 5, stderr 提示 `hxoa cloud wait <message_id>` 或 `hxoa cloud exec -r <账号>/<会话> "..."` |
+| `--bg` | 不等: 打印 message_id (json 格式时打印 init 事件), 同 `send` |
+| `-g 网关` | 同其他子命令 |
+
+- 退出码: 0 完成, 1 这一回合出错 (BotArk 报错) 或请求失败, 2 用法, 4 找不到 (Agent, 会话), 5 超时
+- `text`: stdout 只有最终回复; 工具进度 `# 工具 search running` 与对方的计划, 步骤 (hxoad 提示) 在 stderr
+- `json`: 一个对象, 形状同 claude 的 result: `{"type":"result","subtype":"success"|"error","is_error":bool,"result":"<回复>","session_id":"<账号>/<会话>","message_id":"m2","duration_ms":N}`, 出错或超时多一个 `error`
+- `stream-json`: JSONL, 依次 `{"type":"system","subtype":"init","session_id","message_id","agent"}`; 回复每变一次 `{"type":"assistant","message":{"content":[{"type":"text","text":"..."}]},"session_id"}`; 工具每变一次 `{"type":"tool","name","status","summary","session_id"}`; 派出的云 Agent 的计划, 步骤, 最后操作每变一次 `{"type":"progress","plan":[{id,title,status}],"current","last_op","stalled","session_id"}`; 最后 `result` 对象
+- 读都走 hxoad 的缓存: 客户端每轮 `GET /v1/cloud/reply?...&changed=<fp>&wait=50`, 回复或进度变了才返回, 不额外打 BotArk
+
 要点:
 
 - 全部异步: 发消息马上返回 `message_id`, hxoad 替发送方盯着回复, 到了在它下一次 hxoa 调用的提示里说
@@ -17,7 +52,7 @@ hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令�
 2. 给它建连接令牌: `POST /api/workspaces/{id}/tokens {"label": "me"}` → `{ok, token: {id, secret, ...}, prompt}`; 不给 `label` 是 400 `缺少 label`; `GET /api/state` 列出工作区和各自的令牌 (本机面板才带 `secret`)
 3. 本机 Agent 连上: `hxoa login <token.secret> --base http://127.0.0.1:7070`
 4. 加 BotArk 网关并打开插件: `POST /api/cloud-agent/gateways {"name", "base", "token"}`, `PUT /api/cloud-agent {"enabled": true}` (见下)
-5. `hxoa cloud agents`, 然后 `hxoa cloud new <Agent> --workspace <.|工作区> "任务"`
+5. `hxoa cloud agents`, 然后 `hxoa cloud exec -a <Agent> "任务"`
 
 派出去的云 Agent (下称 B) 拿到的令牌和别的连接一样受工作区的 pstack 约束: 工作区强制 pstack 时它第一次写之前要 `hxoa plan -f`, 计划里要有 `issue:` 和 `arch:` 两行, 否则写入被拒
 
@@ -48,10 +83,10 @@ hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令�
 | `POST /api/cloud-agent/gateways` | `{name, base, token}` 新增; 先探 `/api/v1/health` 与 `/api/v1/workspace` (令牌有效) 才保存; `base` 已是另一条网关的是 409 `conflict` (同一个 BotArk 只加一条, 换令牌改那条) |
 | `PATCH /api/cloud-agent/gateways/{id}` | `{name?, base?, token?}`; 改成别的网关的 `base` 同样 409 |
 | `DELETE /api/cloud-agent/gateways/{id}` | 删除 |
-| `GET /api/cloud-agent/gateways/{id}/workspace` | 分组视图, 见下; `?refresh=1` 强制重读额度 |
+| `GET /api/cloud-agent/gateways/{id}/workspace` | 分组视图, 见下; `?refresh=1` 强制重读额度; 面板在页面可见时每 30 秒静默重读一次 |
 | `PUT /api/cloud-agent/gateways/{id}/groups` | `{groups: [分组 id, ...]}` 或 `{groups: null}` (全部); 分组要是 BotArk 上有的, 否则 400; 回复同上面的 GET |
 
-分组视图 (每次现读 BotArk `/api/v1/workspace`; 额度读 `/api/v1/quota`, 每条网关缓存 5 分钟):
+分组视图 (每次现读 BotArk `/api/v1/workspace`; 额度见「额度的实时性」):
 
 ```json
 {
@@ -73,6 +108,14 @@ hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令�
 
 - `accounts` 是该组 Agent 正在用的账号 (去重); `locked_remote` 是账号在 BotArk 上锁定为仅本地使用
 - 额度按 HX-AIOA `server/src/cloud-agent/quota.ts` 归一: 字段对 `dailyUsed/dailyLimit` (daily, token), `poolUsed/poolLimit` (pool, token), `usedTokens/limitTokens` (tokens, token), `used/limit` (used, count), `used/total` (total, count), `spent/budget` (budget, count), 以及任意 `*Percent` / `*Ratio` 字段 (unit `percent`, ratio 0 到 1 乘 100); `percent` 0 到 100 取整; `reset_at` 与 `quota_at` 都是 unix 秒
+
+## 额度的实时性
+
+- 每条网关按账号存额度读数; 第一次 (或 `refresh=1`) 读整份 `/api/v1/quota`, 之后只对过期的账号读 `/api/v1/accounts/{id}/quota`
+- 过期: 那个账号上一回合结束 (事件流的 `message` 角色不是 user, 或 `message_delta` 带 `done: true`), 账号 `status` 事件, 或读数满 60 秒; 没有事件的 60 秒内不再出网
+- 读时才取 (懒), 同一账号同时只有一次上游调用, 其余等它; 取的途中又过期的, 结果照样记成过期
+- 面板读分组视图时会打开这条网关的事件流 (30 分钟没人用就关), 这样回合一结束额度就过期
+- 面板和 `hxoa cloud status` 显示具体数值: `已用 1.88K / 2K, 剩 120` (K/M/B, 1000 以下原样), 进度条颜色 75% 起警告, 90% 起危险
 
 ## 分组白名单
 
@@ -100,8 +143,13 @@ hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令�
 
 ## 派出的云 Agent 的进度
 
-- `new --workspace` 给云 Agent 一个 hxoa 连接令牌; hxoad 记下它是谁派的, 派到哪个会话
-- 这个令牌 (身份 `cloud-*`, 或插件记着是派出去的) 不能用插件: `/v1/cloud/*` 与 `/a2a/*` 一律 403 `denied`, 它读不到别的会话, 也不能给别的工作区发令牌; 自己在面板建的身份以 `cloud-` 开头的令牌同样不行
+- 新会话默认给云 Agent 一个 hxoa 连接令牌 (`--no-workspace` 不给); hxoad 记下它是谁派的, 派到哪个会话
+- 这个令牌 (身份 `cloud-*`, 或插件记着是派出去的, 下称 B) 也能用插件, 所以 B 能再派 C, 像子 Agent 再起子 Agent; 限制:
+  - 只能给自己的工作区: `-C` 别的工作区是 403 `denied`; `workspaces` 只列自己的
+  - 只能用自己开的会话: `send` (要写 `<账号>/<会话>`, 不能只写 Agent), `log`, `reply`, `stop`, A2A 的 `contextId` 对别的会话都是 403 `denied`; `sessions` 只列自己开的; `wait`, `status`, A2A task 本来就按令牌分
+  - 层数: 跟踪记着每个令牌是谁派的 (`depth` 是派它的人的层数加一, 没人派的是 0); 新建会话会让层数超过 3 时 403 `denied`: `派发已到第 3 层 (上限 3): ...`, 没被插件记着的 `cloud-*` 令牌算第 1 层
+  - 读回来的内容照样隐去连接令牌
+- 进度只往上报一层: C 的计划与步骤提示给 B, B 的给 A; A 的 `hxoa cloud status` 在 B 那条下面每个 C 一行 `↳ Hark acc1/s7 pending: ▶p1 读代码`
 - 它 `hxoa plan -f` 定计划时, 派它的人收到计划各项 (id 和标题), 可以及早纠正: `hxoa cloud send acc1/s1 "..."`
 - 它 `hxoa step <id> start|done|blocked` 时收到一行 `▶` / `✓` / `卡住`
 - 它的回复还没到而 10 分钟没有任何 hxoa 调用时, 收到一次「可能卡住」, 有新调用后重新计时
@@ -109,7 +157,7 @@ hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令�
 
 ## 工作区选择
 
-- `new` 的 `workspace`: 不给则不发令牌; `"."` 是调用者自己的工作区 (JSON 里 `true` 也当 `"."`, 兼容旧调用, `false` 当没给); 其余按工作区名或 id 选, 任何工作区都行
+- `new` (以及 `exec` 与 A2A 新 context) 的 `workspace`: 不给就是调用者自己的工作区 (同 `"."`), 初始化提示词里带它的连接提示; `no_workspace: true` (命令行 `--no-workspace`) 或 `workspace: false` 不发令牌; `init: false` 又没给 `workspace` 时也不发; JSON 里 `true` 当 `"."`; 其余按工作区名或 id 选, 任何工作区都行 (派出去的云 Agent 只能选自己的)
 - 新令牌身份 `cloud-<Agent 名>`; 调用者只读则它只读; 调用者的连接限在部分目录时, 只能选自己的工作区 (否则 403 `denied`), 令牌限在同样的目录
 - `GET /v1/cloud/workspaces` 列出能选的: `{workspaces: [{id, name, mode, home?, own?}]}`, `mode` 是新令牌会得到的 `ro` / `rw`, 加 `exec`, `strict`, `paths=...`
 
@@ -131,12 +179,12 @@ hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令�
 | `GET /v1/cloud/agents?gw=` | `{agents: [{id, name, platform, account, session?, session_title?, session_new?, status?, group?, gw?, gw_name?}]}`; `status` 为 `busy` 或 `locked`; `group` 是分组名; 有多条网关而没给 `gw` 时列出全部, 每个带 `gw` / `gw_name`; `session_new` 见下 |
 | `GET /v1/cloud/workspaces` | 见「工作区选择」 |
 | `GET /v1/cloud/sessions?gw=&account=` | `{sessions: [{id, title?, status?}]}`, 15 秒内复用; `account` 也可以是 Agent id 或名字, 取它的账号 |
-| `POST /v1/cloud/sessions` | `{gw?, agent? \| account?, title?, workspace?, init?: bool (默认 true), text?, wait?}` 新建会话并发初始化提示词 → `{account, session, message_id, token_id?, warning?, pending, reply?}` |
+| `POST /v1/cloud/sessions` | `{gw?, agent? \| account?, title?, workspace?, no_workspace?, init?: bool (默认 true), text?, wait?}` 新建会话并发初始化提示词 → `{account, session, message_id, token_id?, warning?, pending, reply?}` |
 | `POST /v1/cloud/send` | `{gw?, agent? \| account?, session?, text, wait?}` → `{account, session, message_id, pending, reply?}`; 不给 session 时发到 Agent 当前会话 |
-| `GET /v1/cloud/reply?gw=&account=&session=&message_id=&wait=` | `{pending, reply?}`, 读缓存; 别的令牌发的 message_id 404; 本令牌发的但不在这个会话, 404 并说它在哪个会话; 不在跟踪的, 缓存新鲜而会话最新 200 条里没有也是 404 |
+| `GET /v1/cloud/reply?gw=&account=&session=&message_id=&wait=&changed=` | `{pending, reply?, error?}`, 读缓存; 带 `changed=<fp>` (第一次给空) 时等到回复或派出的云 Agent 的进度和 fp 不同, 回复完成或 wait 到, 回复多带 `progress` 与新的 `fp` (exec 用它); 别的令牌发的 message_id 404; 本令牌发的但不在这个会话, 404 并说它在哪个会话; 不在跟踪的, 缓存新鲜而会话最新 200 条里没有也是 404 |
 | `GET /v1/cloud/messages?gw=&account=&session=&limit=` | `{messages: CloudMessage[]}`, 默认 50, 最多 200, 读缓存 |
 | `GET /v1/cloud/wait?ids=m1,m2&wait=` | 等本令牌的跟踪项完成, 不给 ids 是它全部待回复的 → `{items: [跟踪项], done}`; ids 里有不是本令牌发的就 404 |
-| `GET /v1/cloud/status?target=` | `{gateways: [网关状态], items: [本令牌的跟踪项, 新的在前]}`; `target` 是 Agent 名, 账号, `<账号>/<会话>` 或 message_id; 待回复的项带 `unmatched: true` 表示它之后已有 Agent 消息, 但都配给了更早的发送 |
+| `GET /v1/cloud/status?target=` | `{gateways: [网关状态], items: [本令牌的跟踪项, 新的在前]}`; 派出的云 Agent 又派出的, 在它最新那条跟踪项的 `children: [{agent, session, state, line}]`; `target` 是 Agent 名, 账号, `<账号>/<会话>` 或 message_id; 待回复的项带 `unmatched: true` 表示它之后已有 Agent 消息, 但都配给了更早的发送 |
 | `POST /v1/cloud/stop` | `{gw?, account, session}` 转 BotArk stop; BotArk 没有这个接口时 `{ok: false, unsupported: true}` |
 
 - `agent` 先按 Agent id, 再按名字, 再按不分大小写的名字 (只有一个对上时) 找; `POST /v1/cloud/sessions` 找不到时再当账号; 找不到是 404, 错误里写 `目标写 Agent id/名字 或 <账号>/<会话>` 并列出可用的 Agent, 不会透传 BotArk 的 404
@@ -144,18 +192,19 @@ hxoad 内置的可选插件: 把 BotArk 的 REST v1 封成 `hxoa cloud` 命令�
 - `wait` 是秒数, 服务端一次最多等 50 秒; 不给或 0 就不等 (只记跟踪项)
 - 回复按 `message_id` 配: 这个 id 本身是 Agent 的回复就用它; 是发出的消息就按顺序配, 取它之后第一条还没配给这个会话更早的跟踪发送的 Agent 消息 (中间隔着别的用户消息也行); 都配完了就接着等, 状态里标 `unmatched`; 回复里还有进行中的工具或回合时 `pending: true` 并带目前的 `reply`; BotArk 事件里的 `hark_` 前缀去掉再比
 - `CloudMessage` 是 `{id, role: "user" | "assistant", text, tools?: [{name, status: running|done|error, summary?}], created_at?}`
-- 网关状态是 `{id, name, stream: idle|connecting|up|down, since?, last_event?, version?, error?, silent?, desync?: {at, detail, count}, accounts: [{id, name?, platform?, status?, locked?}], cache: {hits, misses, shared, upstream: {messages, reconcile, bots, groups, projects}, events, reconnects, sessions}}`; 时间 unix 毫秒
+- 网关状态是 `{id, name, stream: idle|connecting|up|down, since?, last_event?, version?, error?, silent?, desync?: {at, detail, count}, accounts: [{id, name?, platform?, status?, locked?, quota?: [额度], quota_error?}], cache: {hits, misses, shared, upstream: {messages, reconcile, bots, groups, projects}, events, reconnects, sessions}}`; 时间 unix 毫秒
 - BotArk 的 400 / 401 / 403 / 404 / 409 / 429 原样透传, 错误 code 为 `cloud_agent`; 其余 502; 单次出网 20 秒超时
 
 ## hxoa cloud
 
 ```
+hxoa cloud exec [-a Agent] [-r 会话 | -c] [-C 工作区 | --no-workspace] [--output-format ...] "提示词"   见「最快上手」
 hxoa cloud agents [-g 网关]                  表格: (网关), ID, 名字, 平台, 账号/当前会话, 状态, 分组, 会话标题
 hxoa cloud workspaces                        new --workspace 能选的工作区: 名字, ID, 新令牌权限, home 库
-hxoa cloud new <Agent|账号> [--title T] [--workspace <.|工作区>] [--no-init] [--wait 秒] [消息]
+hxoa cloud new <Agent|账号> [--title T] [--workspace <.|工作区> | --no-workspace] [--no-init] [--wait 秒] [消息]
 hxoa cloud send <目标> <消息> [--wait 秒]     消息为 - 时读 stdin
 hxoa cloud wait [message_id...] [--wait 秒]   默认等本令牌全部待回复的, 最多 300 秒
-hxoa cloud status [目标]                      网关, 账号, 缓存, 发出的消息与对方进度
+hxoa cloud status [目标]                      网关, 账号与额度, 缓存, 发出的消息与对方进度 (它派出的每个一行)
 hxoa cloud reply [目标] <message_id> [--wait 秒]
 hxoa cloud log <目标> [-n 条] [--full]
 hxoa cloud sessions <账号|Agent> / hxoa cloud gateways / hxoa cloud stop <目标>
@@ -164,6 +213,7 @@ hxoa cloud sessions <账号|Agent> / hxoa cloud gateways / hxoa cloud stop <目�
 - 目标写 Agent id/名字 (发到它当前会话, 名字不分大小写) 或 `<账号>/<会话>`; 都可加 `-g 网关`, `--json` 打印原始 JSON; 有多条网关而没给 `-g` 时, Agent 只在一条网关上就用那条, `agents` 列出全部网关并多一列网关
 - 表格 (`agents`, `workspaces`, `sessions`, `gateways`, `status` 的发出消息) 第一行是中文列名, `--json` 没有; 时间按运行 hxoa 那台机器的时区显示
 - `send` / `new` 默认不等: stdout 打印 message_id, stderr 提示 `已发出, 不等回复...`; 回复到了在下一条 hxoa 命令的 stderr 里 (`# 云 Agent Hark 回复了 ...`)
+- 账号一行带额度: `账号 acc1 a@x hark online  今日额度 已用 1.88K / 2K, 剩 120`
 - `--workspace` 总要带值: `.` 是自己的工作区, 否则是工作区名或 id (`--workspace wsB "任务"` 与 `--workspace=wsB` 一样); 放在最后不带值是用法错误 (退出码 2)
 - `reply` 只给 message_id 时按本令牌发出的消息找会话; 回复好了 stdout 打印全文; 还没好时 stdout 什么也不打, stderr `# 还没回复 (search 进行中); hxoa cloud wait m8`, 退出码 5
 - `log` 每条只显示前 3 行, 后面是 `… (+N 行, --full 看全文)`; `--full` 全部显示
@@ -196,7 +246,8 @@ A2A 协议 0.3 的 JSON-RPC 传输, 一个云 Agent 一个端点, 鉴权同 Agen
 | `GET /a2a/{gw}/{agent}/.well-known/agent-card.json` | Agent Card: `name`, `description`, `url` (下面的端点), `protocolVersion: "0.3.0"`, `capabilities: {streaming: true, pushNotifications: true}`, `defaultInputModes/defaultOutputModes: ["text/plain"]`, `skills: [{id: "chat"}]`, `securitySchemes: {bearer}` |
 | `POST /a2a/{gw}/{agent}` | JSON-RPC 2.0 |
 
-- `message/send`: `params.message.parts` 里的 text 拼成正文; 没有 `contextId` 时新建会话 (带初始化提示词; `message.metadata.workspace` 或 `params.metadata.workspace` 同 `workspace` 选工作区), 有就发到那个会话; `configuration.blocking` 为 true 时等回复 (最多 50 秒, 没等到返回 `working`); `configuration.pushNotificationConfig` 同下面的 set; 结果是 Task
+- `message/send`: `params.message.parts` 里的 text 拼成正文; 没有 `contextId` 时新建会话 (带初始化提示词; `message.metadata.workspace` 或 `params.metadata.workspace` 同 `workspace` 选工作区, 不给是调用者自己的, `false` 不发令牌), 有就发到那个会话; `configuration.blocking` 为 true 时等回复 (最多 50 秒, 没等到返回 `working`); `configuration.pushNotificationConfig` 同下面的 set; 结果是 Task
+- A2A 发出的消息同样记跟踪项, 归调用的令牌 (回复到了它下一次 hxoa 调用也有提示), 派出去的云 Agent 用 A2A 接着自己开的会话也凭这个
 - `message/stream`: 同上, 以 SSE 返回: 先一个 Task, 之后回复或对方进度每变一次一个 `status-update` (`working`, 消息是目前的回复, 后面一行 `进度: 工具 search 进行中; ▶p1 读代码 ...`: 各工具和状态, 派出的云 Agent 的计划与最后操作; 什么都还没有时没有消息), 最后 `artifact-update` 和 `final: true` 的 `completed` (或 `failed`); 最长 30 分钟, 到时以 `working` 的 `final: true` 结束; 约每 15 秒一行 SSE 注释保活
 - `tasks/resubscribe`: `{id}`, SSE, 先当前 Task, 之后同 `message/stream`; 任务已结束时紧跟一个 final `status-update` 就完
 - `tasks/get`: `{id}` → Task; `tasks/cancel`: `{id}` → 转 stop, 成功后 `canceled`
@@ -212,7 +263,8 @@ A2A 协议 0.3 的 JSON-RPC 传输, 一个云 Agent 一个端点, 鉴权同 Agen
 - 每条在用的网关一条常驻事件流; 读不出网, 除了每个会话的第一次读, 重连与失步后的重读
 - 每个有待回复消息的会话每 60 秒一次对账读; 事件流断着时每 10 秒一次
 - 一次发送 1 次出网 (会话还没缓存时先读一次)
+- 额度: 每个账号每回合结束或状态变化后, 下次读时 1 次; 否则最多每 60 秒 1 次, 且只在有人读 (面板, `status`) 时
 
 ## 测试用的假 BotArk
 
-`internal/cloudagent/botarkfake`: 内存里的 BotArk REST v1 与事件流; `FAKE_BOTARK_ADDR=127.0.0.1:17170 FAKE_BOTARK_TOKEN=bak_x go test ./internal/cloudagent/botarkfake -run TestServe` 起一个; 控制口都用 `POST /_fake/<名>`: `step`, `drop?n=`, `lose`, `kill`, `down?on=1|0`, `lock?account=`, `status?account=&status=`, `groups` (hark1 进分组 工作, 加 Dot dot1/acc2 进分组 私人), `calls`; 别的名字 404 并列出这些, 非 POST 405
+`internal/cloudagent/botarkfake`: 内存里的 BotArk REST v1 与事件流; `FAKE_BOTARK_ADDR=127.0.0.1:17170 FAKE_BOTARK_TOKEN=bak_x go test ./internal/cloudagent/botarkfake -run TestServe` 起一个; 控制口都用 `POST /_fake/<名>`: `step`, `drop?n=`, `lose`, `kill`, `down?on=1|0`, `lock?account=`, `status?account=&status=`, `groups` (hark1 进分组 工作, 加 Dot dot1/acc2 进分组 私人), `calls` (单账号额度记作 `GET quota/<账号>`); `TestServe` 给 acc1 额度 1880/2000 与 9.4M/12M, 每次回复 `dailyUsed` 加 40; 别的名字 404 并列出这些, 非 POST 405

@@ -10,7 +10,9 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-func health(svc *Service) proto.CloudHealth { return svc.Status("", "").Gateways[0] }
+func health(svc *Service) proto.CloudHealth {
+	return svc.Status(context.Background(), "", "").Gateways[0]
+}
 
 // A loop of reads costs one upstream call; the reply then arrives by events.
 func TestLoopedReadsHitCache(t *testing.T) {
@@ -129,7 +131,7 @@ func TestDroppedEventIsDesync(t *testing.T) {
 	if d := health(svc).Desync; d == nil || !strings.Contains(d.Detail, "acc1/s0") {
 		t.Fatalf("%+v", d)
 	}
-	if st := svc.Status("A", ""); len(st.Items) != 1 || st.Items[0].State != "replied" {
+	if st := svc.Status(context.Background(), "A", ""); len(st.Items) != 1 || st.Items[0].State != "replied" {
 		t.Fatalf("%+v", st.Items)
 	}
 }

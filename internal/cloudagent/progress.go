@@ -14,7 +14,7 @@ func (s *Service) Link(tokenID, tok, gw, key, agent string) {
 	p := s.pend
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.links[tokenID] = &link{Tok: tok, Gateway: gw, Key: key, Agent: agent}
+	p.links[tokenID] = &link{Tok: tok, Gateway: gw, Key: key, Agent: agent, Depth: p.depthLocked(tok) + 1}
 	p.saveLocked()
 }
 

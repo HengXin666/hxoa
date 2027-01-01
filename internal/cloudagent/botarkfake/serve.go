@@ -27,6 +27,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(p) == 3 && p[0] == "accounts" && p[2] == "projects" {
 		route = r.Method + " projects"
 	}
+	if len(p) == 3 && p[0] == "accounts" && p[2] == "quota" {
+		route = r.Method + " quota/" + p[1]
+	}
 	if len(p) == 1 && p[0] == "events" {
 		f.count(route)
 		f.events(w, r)

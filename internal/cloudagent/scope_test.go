@@ -170,10 +170,10 @@ func TestUnmatchedStatus(t *testing.T) {
 	b, _ := svc.Send(ctx, proto.CloudSendReq{Account: "acc1", Session: "s0", Text: "second"}, "A")
 	f.Step()
 	eventually(t, "first replied", func() bool {
-		st := svc.Status("A", a.MessageID)
+		st := svc.Status(context.Background(), "A", a.MessageID)
 		return len(st.Items) == 1 && st.Items[0].State == "replied"
 	})
-	st := svc.Status("A", b.MessageID)
+	st := svc.Status(context.Background(), "A", b.MessageID)
 	if len(st.Items) != 1 || st.Items[0].State != "pending" || !st.Items[0].Unmatched {
 		t.Fatal(st.Items)
 	}

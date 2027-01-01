@@ -3,7 +3,6 @@ package cloudagent
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/HengXin666/hxoa/internal/proto"
 )
@@ -93,9 +92,6 @@ func (s *Service) accountAllowed(ctx context.Context, g Gateway, account string)
 	return closedGroup(g, groups, allowed)
 }
 
-// QuotaTTL is how long a gateway's quota read is reused by the panel.
-var QuotaTTL = 5 * time.Minute
-
 // PanelAgent, PanelAccount, PanelGroup and PanelWorkspace are the panel's
 // view of a gateway's groups: which may be dispatched, their agents, the
 // accounts those use and each account's quota.
@@ -132,34 +128,6 @@ type PanelWorkspace struct {
 	QuotaError string       `json:"quota_error,omitempty"`
 }
 
-type quotaCache struct {
-	rows map[string]accountQuota
-	at   time.Time
-	err  string
-	when time.Time // of the last try
-}
-
-// quotaOf is the gateway's /quota, reused for QuotaTTL unless refresh.
-func (s *Service) quotaOf(ctx context.Context, g Gateway, refresh bool) quotaCache {
-	s.mu.Lock()
-	q := s.quota[g.ID]
-	s.mu.Unlock()
-	if !refresh && !q.when.IsZero() && time.Since(q.when) < QuotaTTL {
-		return q
-	}
-	rows, err := g.client(s.HTTP).Quota(ctx)
-	q.when = time.Now()
-	if err != nil {
-		q.err = "额度读取失败: " + err.Error()
-	} else {
-		q.rows, q.at, q.err = quotaRows(rows), time.Now(), ""
-	}
-	s.mu.Lock()
-	s.quota[g.ID] = q
-	s.mu.Unlock()
-	return q
-}
-
 // PanelWorkspace reads a gateway's groups, bots and accounts from BotArk.
 func (s *Service) PanelWorkspace(ctx context.Context, id string, refresh bool) (PanelWorkspace, error) {
 	g, err := s.Store.Lookup(id)
@@ -170,12 +138,19 @@ func (s *Service) PanelWorkspace(ctx context.Context, id string, refresh bool) (
 	if err != nil {
 		return PanelWorkspace{}, err
 	}
-	q := s.quotaOf(ctx, g, refresh)
+	accounts := asObj(ws["accounts"])
+	var ids []string
+	for _, b := range objs(ws["bots"]) {
+		if a := agentOf(b); a.Account != "" {
+			ids = append(ids, a.Account)
+		}
+	}
+	s.hubFor(g).use(ctx) // its events mark quota stale when a turn settles
+	q := s.quotas(g).read(ctx, g.client(s.HTTP), ids, refresh)
 	out := PanelWorkspace{OK: true, Groups: []PanelGroup{}, QuotaError: q.err}
 	if !q.at.IsZero() {
 		out.QuotaAt = q.at.Unix()
 	}
-	accounts := asObj(ws["accounts"])
 	locked := lockedAccounts(ws)
 	group := func(id, name string) PanelGroup {
 		return PanelGroup{ID: id, Name: name, Allowed: g.allows(id), Agents: []PanelAgent{}, Accounts: []PanelAccount{}}

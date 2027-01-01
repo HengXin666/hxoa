@@ -1,4 +1,4 @@
-// One quota meter of a BotArk account: used / limit, percent and when it resets.
+// One quota meter of a BotArk account: used / limit and what is left, and when it resets.
 import { Progress } from "@hx/ui/ui/progress";
 import type { CloudQuota } from "@/lib/api";
 
@@ -9,11 +9,20 @@ export function quotaTone(percent: number): "default" | "warning" | "destructive
   return "default";
 }
 
-// 9,400,000 reads as 9.4M; small numbers keep their digits
-const num = (n: number) =>
-  Math.abs(n) >= 1e5
-    ? n.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 })
-    : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+/** 1,880 reads as 1.88K and 9,400,000 as 9.4M; below 1000 the number itself, same as hxoa cloud status */
+export function compact(n: number): string {
+  if (!Number.isFinite(n)) return "-";
+  const sign = n < 0 ? "-" : "";
+  let v = Math.abs(n);
+  let unit = "";
+  for (const u of ["K", "M", "B"]) {
+    if (v < 1000) break;
+    v /= 1000;
+    unit = u;
+  }
+  const digits = v >= 100 ? 0 : v >= 10 ? 1 : 2;
+  return sign + String(Number(v.toFixed(digits))) + unit;
+}
 
 /** reset_at comes as unix seconds or an ISO time; returns ms or null */
 export function toMs(t?: number | string): number | null {
@@ -49,14 +58,17 @@ export function QuotaMeter({ q }: { q: CloudQuota }) {
   const pct = Math.max(0, Math.min(100, Number.isFinite(q.percent) ? q.percent : q.limit > 0 ? (q.used / q.limit) * 100 : 0));
   const reset = toMs(q.reset_at);
   const tone = quotaTone(pct);
-  const unit = q.unit ? ` ${q.unit}` : "";
+  const left = Math.max(0, q.limit - q.used);
+  const used = `已用 ${compact(q.used)} / ${compact(q.limit)}`;
   return (
     <div className="grid gap-1">
       <div className="flex items-baseline gap-2 text-xs">
         <span className="shrink-0 font-medium">{q.label}</span>
-        <span className="text-muted-foreground min-w-0 truncate tabular-nums" title={`${q.used} / ${q.limit}${unit}`}>
-          {num(q.used)} / {num(q.limit)}
-          {unit}
+        <span
+          className="text-muted-foreground min-w-0 truncate tabular-nums"
+          title={`${q.used.toLocaleString()} / ${q.limit.toLocaleString()}${q.unit ? ` ${q.unit}` : ""}`}
+        >
+          {used}
         </span>
         <span
           className={
@@ -64,10 +76,10 @@ export function QuotaMeter({ q }: { q: CloudQuota }) {
             (tone === "destructive" ? "text-destructive font-medium" : tone === "warning" ? "text-warning font-medium" : "text-muted-foreground")
           }
         >
-          {Math.round(pct)}%
+          剩 {compact(left)}
         </span>
       </div>
-      <Progress value={pct} size="sm" tone={tone} aria-label={`${q.label} 已用 ${Math.round(pct)}%`} />
+      <Progress value={pct} size="sm" tone={tone} aria-label={`${q.label} ${used}, 剩 ${compact(left)}`} />
       {reset !== null && (
         <span className="text-muted-foreground text-xs" title={new Date(reset).toLocaleString()}>
           {until(reset)}重置 · {clock(reset)}

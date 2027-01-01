@@ -135,20 +135,16 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   旧的 hxoa ckpt plan "a; b" 和 --step N 还能用, 但不算结构化计划
 
 云 Agent (机主在面板「云 Agent」页 打开并加了 BotArk 网关才有; 没开时报 not_found; 全文 docs/CLOUD_AGENT.md)
-  hxoa cloud agents [-g 网关]                列出能调度的云 Agent (表格, 多条网关时多一列网关): ID, 名字, 平台, 账号/当前会话, 状态, 分组, 会话标题
-  hxoa cloud workspaces                      --workspace 能选的工作区和新令牌的权限
-  hxoa cloud new <Agent> [--title T] [--workspace <.|工作区>] "消息"
-      新建会话, 第一条消息带初始化提示词; --workspace 给它一个连接令牌: . 是本工作区, 或工作区名 / id (总要带值)
-      (你只读它就只读; 你限在部分目录就只能给本工作区, 目录同你的); 它的令牌不能再用 hxoa cloud
-  hxoa cloud send <目标> "消息"              目标写 Agent id/名字 或 <账号>/<会话>; 发出就返回 message_id, 不等 (消息为 - 时读 stdin)
-      回复到了, 你下一条任何 hxoa 命令的 stderr 会有 "# 云 Agent X 回复了 m8 (acc1/s1): ...";
-      对方拿 hxoa 令牌干活时, 它的计划, 步骤, 10 分钟没动静也这样告诉你; 计划理解错了就及早 send 纠正
-  hxoa cloud wait [message_id...] [--wait 300]  等回复 (默认本令牌全部待回复的) 并打印全文; 没等到退出码 5
-  hxoa cloud status [目标]                   网关事件流, 失步, 账号 (锁定), 缓存; 你发出的消息状态和对方进度
-  hxoa cloud reply [目标] <message_id>       读缓存; 还没回复时 stdout 空, stderr 提示, 退出码 5
-  hxoa cloud log <目标> [-n 20] [--full]     每条显示前 3 行, --full 看全文
-  hxoa cloud send/new 加 --wait 秒 就阻塞等; hxoa cloud stop <目标> / sessions <账号|Agent> / gateways
-  都可加 -g 网关 (多条网关时 Agent 只在一条上可省), --json; 分组没开放 (403 denied) 要机主在面板勾选; 远端 AI 走 A2A: /a2a/<网关>/<Agent>
+  hxoa cloud exec [-a Agent] "任务"          派一个云 Agent 去做, 阻塞到这一回合结束, 回复打到 stdout, 进度打到 stderr
+      如果你会用 claude -p / codex exec: 用法一样; -r/--resume <会话> 与 -c/--continue 接着说, --output-format text|json|stream-json
+      (--json 同 stream-json), -C/--cd <工作区> 选工作区, --timeout 秒 (默认 1800), --bg 不等; 提示词为 - 或管道输入时读 stdin
+      退出码 0 完成, 1 出错, 5 超时 (提示怎么续等); 只有一个云 Agent 时 -a 可省
+      新会话默认给它本工作区的连接令牌 (--no-workspace 不给), 它能读写, 跑命令, 也能再派云 Agent (最多 3 层);
+      它的计划与步骤报给你, 它派出去的各一行出现在 hxoa cloud status
+  hxoa cloud agents / workspaces / status [目标]   能调度的 Agent; -C 能选的工作区; 网关, 账号额度, 你发出的消息与对方进度
+  hxoa cloud send <目标> "消息" / new <Agent> "消息"   只发不等, 回复到了在你下一条 hxoa 命令的 stderr; 目标写 Agent 或 <账号>/<会话>
+  hxoa cloud wait [message_id...] / reply [目标] <message_id> / log <目标> [--full] / stop <目标> / sessions / gateways
+  都可加 -g 网关, --json; 分组没开放 (403 denied) 要机主在面板勾选; 远端 AI 走 A2A: /a2a/<网关>/<Agent>
 
 规则
   1. 改文件前先读; 冲突 (退出码 3) 就重新读, 在新内容上重做修改, 不要 --force.

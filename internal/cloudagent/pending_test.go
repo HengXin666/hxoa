@@ -127,7 +127,7 @@ func TestProgressNotices(t *testing.T) {
 	if c := n.count("可能卡住"); c != 1 {
 		t.Fatal("stalled notices", c)
 	}
-	st := svc.Status("A", k)
+	st := svc.Status(context.Background(), "A", k)
 	if len(st.Items) != 1 || st.Items[0].Progress == nil || st.Items[0].Progress.Current != "p1" || !st.Items[0].Progress.Stalled {
 		t.Fatalf("%+v", st.Items)
 	}
@@ -135,7 +135,7 @@ func TestProgressNotices(t *testing.T) {
 		t.Fatal(l)
 	}
 	svc.NoteOp("tokB", "read", "a.go")
-	if svc.Status("A", k).Items[0].Progress.Stalled {
+	if svc.Status(context.Background(), "A", k).Items[0].Progress.Stalled {
 		t.Fatal("an op must clear the stall")
 	}
 }

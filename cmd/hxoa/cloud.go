@@ -12,8 +12,12 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const cloudUsage = `hxoa cloud agents | workspaces | gateways | sessions <账号|Agent>
-hxoa cloud new <Agent|账号> [--title T] [--workspace <.|工作区>] [--no-init] [--wait 秒] [消息]
+const cloudUsage = execUsage + `
+
+如果你会用 claude -p / codex exec: -p 可省, -r/--resume 与 -c/--continue 同 claude, --output-format 同 claude, --json 与 -C/--cd 同 codex exec
+
+hxoa cloud agents | workspaces | gateways | sessions <账号|Agent>
+hxoa cloud new <Agent|账号> [--title T] [--workspace <.|工作区> | --no-workspace] [--no-init] [--wait 秒] [消息]
 hxoa cloud send <目标> <消息> [--wait 秒]       消息为 - 时读 stdin
 hxoa cloud wait [message_id...] [--wait 秒]     等本令牌发出的回复, 默认全部, 300 秒
 hxoa cloud status [目标]                         网关, 账号, 发出的消息与对方进度
@@ -62,6 +66,9 @@ func cmdCloud(c *config, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Println(cloudUsage)
 		return nil
+	}
+	if args[0] == "exec" {
+		return cmdCloudExec(c, args[1:])
 	}
 	f := parse(args[1:], "g", "gw", "wait", "w", "title", "n", "workspace")
 	cc := &cloudCmd{c: c, f: f, gw: f.str("g", "gw"), json: f.has("json")}
@@ -204,6 +211,10 @@ func (cc *cloudCmd) newSession() error {
 			return usage("--workspace 要带值: . 是你自己的工作区, 或工作区名 / id (hxoa cloud workspaces 列出)")
 		}
 		req.Workspace = proto.WorkspaceSel(ws)
+	}
+	req.NoWorkspace = cc.f.has("no-workspace")
+	if req.NoWorkspace && req.Workspace != "" {
+		return usage("--workspace 和 --no-workspace 只能选一个")
 	}
 	if cc.f.has("no-init") {
 		no := false

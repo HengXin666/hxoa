@@ -116,7 +116,7 @@ func (cc *cloudCmd) status() error {
 			if a.Locked {
 				lock = "  锁定为仅本地, 远程发不出去"
 			}
-			fmt.Printf("  账号 %s %s %s %s%s\n", a.ID, firstNonEmpty(a.Name, "-"), firstNonEmpty(a.Platform, "-"), firstNonEmpty(a.Status, "-"), lock)
+			fmt.Printf("  账号 %s %s %s %s%s%s\n", a.ID, firstNonEmpty(a.Name, "-"), firstNonEmpty(a.Platform, "-"), firstNonEmpty(a.Status, "-"), quotaLine(a), lock)
 		}
 		if g.Stream != "idle" {
 			c := g.Cache
@@ -143,9 +143,53 @@ func (cc *cloudCmd) status() error {
 		if p := it.Progress; p != nil {
 			rows = append(rows, []string{"", "进度: " + firstNonEmpty(p.Line(time.Now()), "还没有 hxoa 操作")})
 		}
+		for _, k := range it.Children {
+			rows = append(rows, []string{"", "↳ " + clipLine(strings.TrimSpace(firstNonEmpty(k.Agent, "云 Agent")+" "+k.Session+" "+k.State+": "+firstNonEmpty(k.Line, "还没有 hxoa 操作")), 100)})
+		}
 	}
 	table("message_id 状态 Agent 会话 发出 回复", rows)
 	return nil
+}
+
+// compact is 1880 as 1.88K and 9400000 as 9.4M; below 1000 the number itself.
+func compact(n float64) string {
+	sign := ""
+	if n < 0 {
+		sign, n = "-", -n
+	}
+	unit := ""
+	for _, u := range []string{"K", "M", "B"} {
+		if n < 1000 {
+			break
+		}
+		n, unit = n/1000, u
+	}
+	prec := 2
+	if n >= 100 {
+		prec = 0
+	} else if n >= 10 {
+		prec = 1
+	}
+	s := strconv.FormatFloat(n, 'f', prec, 64)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	}
+	return sign + s + unit
+}
+
+// quotaLine is "  今日额度 已用 1.88K / 2K, 剩 120" for each meter, "" without any.
+func quotaLine(a proto.CloudAccount) string {
+	var parts []string
+	for _, m := range a.Quota {
+		parts = append(parts, fmt.Sprintf("%s 已用 %s / %s, 剩 %s", m.Label, compact(m.Used), compact(m.Limit), compact(max(0, m.Limit-m.Used))))
+	}
+	if len(parts) == 0 && a.QuotaError != "" {
+		return "  额度读不出: " + clipLine(a.QuotaError, 60)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "  " + strings.Join(parts, "; ")
 }
 
 func clipLine(s string, n int) string {

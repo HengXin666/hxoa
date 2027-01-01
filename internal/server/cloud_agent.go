@@ -180,10 +180,11 @@ func cloudLabel(name string) string {
 
 // cloudWorkspace is the workspace a new session's agent gets a token for:
 // nil for none, the caller's own for ".", else any workspace by name or id,
-// except that a caller held to some paths may only hand out its own.
-func (s *Server) cloudWorkspace(c *reqCtx, sel proto.WorkspaceSel) (*Workspace, error) {
+// except that a caller held to some paths, or a dispatched cloud agent, may
+// only hand out its own.
+func (s *Server) cloudWorkspace(c *reqCtx, cc cloudCaller, sel proto.WorkspaceSel) (*Workspace, error) {
 	key := strings.TrimSpace(string(sel))
-	if key == "" {
+	if key == "" || sel == proto.WorkspaceNone {
 		return nil, nil
 	}
 	if key == "." || key == c.ws.ID || key == c.ws.Name {
@@ -193,6 +194,9 @@ func (s *Server) cloudWorkspace(c *reqCtx, sel proto.WorkspaceSel) (*Workspace, 
 	for _, byName := range []bool{false, true} {
 		for i := range list {
 			if !byName && list[i].ID == key || byName && list[i].Name == key {
+				if cc.cloud {
+					return nil, errf(proto.CodeDenied, "云 Agent 的令牌只能把自己的工作区交给它派的云 Agent: 去掉 -C, 或用 -C .")
+				}
 				if c.limited {
 					return nil, errf(proto.CodeDenied, "你的连接只开放了部分目录, 只能给云 Agent 本工作区的令牌: 用 --workspace .")
 				}
@@ -204,7 +208,7 @@ func (s *Server) cloudWorkspace(c *reqCtx, sel proto.WorkspaceSel) (*Workspace, 
 }
 
 // cloudWorkspaces lists what --workspace can name for c's caller.
-func (s *Server) cloudWorkspaces(c *reqCtx) []proto.CloudWorkspace {
+func (s *Server) cloudWorkspaces(c *reqCtx, cc cloudCaller) []proto.CloudWorkspace {
 	list, _ := s.Store.Snapshot()
 	names := map[string]string{}
 	for _, w := range list {
@@ -213,7 +217,7 @@ func (s *Server) cloudWorkspaces(c *reqCtx) []proto.CloudWorkspace {
 	out := []proto.CloudWorkspace{}
 	for _, w := range list {
 		own := w.ID == c.ws.ID
-		if c.limited && !own {
+		if (c.limited || cc.cloud) && !own {
 			continue
 		}
 		mode := "rw"

@@ -62,24 +62,41 @@ type CloudSession struct {
 
 // CloudNewReq opens a session; Init is true when absent.
 type CloudNewReq struct {
-	Gateway   string       `json:"gw,omitempty"`
-	Agent     string       `json:"agent,omitempty"`
-	Account   string       `json:"account,omitempty"`
-	Title     string       `json:"title,omitempty"`
-	Workspace WorkspaceSel `json:"workspace,omitempty"`
-	Init      *bool        `json:"init,omitempty"`
-	Text      string       `json:"text,omitempty"`
-	Wait      int          `json:"wait,omitempty"`
+	Gateway     string       `json:"gw,omitempty"`
+	Agent       string       `json:"agent,omitempty"`
+	Account     string       `json:"account,omitempty"`
+	Title       string       `json:"title,omitempty"`
+	Workspace   WorkspaceSel `json:"workspace,omitempty"` // "" is the caller's own, see Effective
+	NoWorkspace bool         `json:"no_workspace,omitempty"`
+	Init        *bool        `json:"init,omitempty"`
+	Text        string       `json:"text,omitempty"`
+	Wait        int          `json:"wait,omitempty"`
 }
 
-// WorkspaceSel names the workspace a new session's token is for: "" none,
-// "." the caller's own, else a workspace name or id; JSON true means ".".
+// WorkspaceSel names the workspace a new session's token is for: "" the
+// default, "." the caller's own, WorkspaceNone none, else a workspace name or
+// id; JSON true means "." and false none.
 type WorkspaceSel string
+
+// WorkspaceNone is no workspace: the agent gets no token.
+const WorkspaceNone WorkspaceSel = "-"
+
+// Effective is the workspace a new session gets: the caller's own unless
+// none was asked for, or the session has no init prompt to carry the token.
+func (w WorkspaceSel) Effective(none, init bool) WorkspaceSel {
+	switch {
+	case none || w == WorkspaceNone:
+		return ""
+	case w == "" && init:
+		return "."
+	}
+	return w
+}
 
 func (w *WorkspaceSel) UnmarshalJSON(b []byte) error {
 	var on bool
 	if json.Unmarshal(b, &on) == nil {
-		*w = ""
+		*w = WorkspaceNone
 		if on {
 			*w = "."
 		}
@@ -110,8 +127,11 @@ type CloudStopReq struct {
 
 // CloudReply is the reply to one sent message so far.
 type CloudReply struct {
-	Pending bool          `json:"pending"`
-	Reply   *CloudMessage `json:"reply,omitempty"`
+	Pending  bool           `json:"pending"`
+	Reply    *CloudMessage  `json:"reply,omitempty"`
+	Error    string         `json:"error,omitempty"`    // BotArk's error on a failed turn
+	Progress *CloudProgress `json:"progress,omitempty"` // the dispatched agent's, on a changed read
+	FP       string         `json:"fp,omitempty"`       // fingerprint of reply and progress, for changed=
 }
 
 // CloudSent answers a send or a new session.
@@ -167,6 +187,15 @@ type CloudItem struct {
 	TokenID   string         `json:"token_id,omitempty"`
 	Progress  *CloudProgress `json:"progress,omitempty"`
 	Unmatched bool           `json:"unmatched,omitempty"` // pending, though an assistant message follows it (claimed by an earlier send)
+	Children  []CloudChild   `json:"children,omitempty"`  // agents the dispatched agent dispatched in turn
+}
+
+// CloudChild is one agent a dispatched agent dispatched, in one line.
+type CloudChild struct {
+	Agent   string `json:"agent"`
+	Session string `json:"session"` // account/session
+	State   string `json:"state,omitempty"`
+	Line    string `json:"line,omitempty"` // its progress
 }
 
 // CloudWaited answers a wait: the items asked for and whether all settled.
@@ -177,11 +206,24 @@ type CloudWaited struct {
 
 // CloudAccount is one BotArk account as the event stream reports it.
 type CloudAccount struct {
-	ID       string `json:"id"`
-	Name     string `json:"name,omitempty"`
-	Platform string `json:"platform,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Locked   bool   `json:"locked,omitempty"` // locked for local use, remote sends refused
+	ID         string       `json:"id"`
+	Name       string       `json:"name,omitempty"`
+	Platform   string       `json:"platform,omitempty"`
+	Status     string       `json:"status,omitempty"`
+	Locked     bool         `json:"locked,omitempty"` // locked for local use, remote sends refused
+	Quota      []CloudMeter `json:"quota,omitempty"`
+	QuotaError string       `json:"quota_error,omitempty"`
+}
+
+// CloudMeter is one quota reading of an account.
+type CloudMeter struct {
+	ID      string  `json:"id"`
+	Label   string  `json:"label"`
+	Used    float64 `json:"used"`
+	Limit   float64 `json:"limit"`
+	Unit    string  `json:"unit"` // token, count or percent
+	Percent int     `json:"percent"`
+	ResetAt int64   `json:"reset_at,omitempty"` // unix seconds
 }
 
 // CloudDesync is the last time the event stream was found to have missed something.

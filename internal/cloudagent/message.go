@@ -170,7 +170,9 @@ type Outcome struct {
 }
 
 // Wire is the outcome as agents get it.
-func (o Outcome) Wire() proto.CloudReply { return proto.CloudReply{Pending: o.Pending, Reply: o.Reply} }
+func (o Outcome) Wire() proto.CloudReply {
+	return proto.CloudReply{Pending: o.Pending, Reply: o.Reply, Error: o.Failed}
+}
 
 func outcomeOf(list []entry, messageID string, tracked map[string]bool) Outcome {
 	e, ok, after := match(list, messageID, tracked)

@@ -18,6 +18,8 @@ func TestServe(t *testing.T) {
 	}
 	f := New(os.Getenv("FAKE_BOTARK_TOKEN"))
 	f.AutoStep, _ = time.ParseDuration(os.Getenv("FAKE_BOTARK_STEP"))
+	f.Quota = map[string]any{"acc1": map[string]any{"dailyUsed": 1880.0, "dailyLimit": 2000.0, "poolUsed": 9.4e6, "poolLimit": 1.2e7}}
+	f.QuotaPerReply = 40
 	f.Start()
 	t.Fatal(http.ListenAndServe(addr, f))
 }
