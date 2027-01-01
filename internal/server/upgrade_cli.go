@@ -76,7 +76,8 @@ const upgradeUsage = `用法: hxoad upgrade [vX.Y.Z] [--wait] [--also <目标>,.
   --also   同时升级别的机器, 和本机并行: <ssh 主机> 经 ssh 执行, hxoa:<profile> 经 HXOA_PROFILE=<profile> hxoa exec;
            那边用正在运行的 hxoad 执行同一条 upgrade (走那台机器自己的代理环境). 例: hxoad upgrade v2.35.0 --wait --also hxoa:vps
   网络: 有 HTTPS_PROXY / ALL_PROXY (http, socks5) 就走它; 没有就先试本机 HX-PXY (active.yaml 的 mixed-port, 否则 17897),
-        连得上 github.com 就经它下载; 都不行直连, 直连 60 秒没数据时再试 HX-PXY. HXOAD_UPGRADE_DIRECT=1 强制直连
+        连得上 github.com 就经它下载; 都不行直连 (日志写明原因), 直连卡住或出错时再探一次 HX-PXY (5 秒, 也试 17897),
+        通了就改走它; 资产 404 (还在上传) 或 5xx 退避重试最多 10 分钟, 不算失败次数. HXOAD_UPGRADE_DIRECT=1 强制直连
 `
 
 var tagRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)

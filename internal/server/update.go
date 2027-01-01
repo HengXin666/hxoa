@@ -275,19 +275,65 @@ var (
 	errCutShort = errors.New("cut short")
 )
 
-// downloadVia is downloadResume on an upgrade's route: a direct attempt that
-// stalls switches the route to HX-PXY when one answers, for one more try.
+// notYetWait is how long downloadVia keeps retrying an asset that answers
+// 404 (a release still uploading) or a 5xx; notYetPoll is the first pause
+// between those checks, doubling up to notYetPollMax. Tests shorten them.
+var (
+	notYetWait    = 10 * time.Minute
+	notYetPoll    = 3 * time.Second
+	notYetPollMax = 30 * time.Second
+)
+
+// errHTTP is a download answered with a status that is not the body.
+type errHTTP struct{ code int }
+
+func (e errHTTP) Error() string { return fmt.Sprintf("下载失败 HTTP %d", e.code) }
+
+// notYet reports an answer worth waiting out: 404 while a release's assets
+// are still being uploaded, or the server failing for a while.
+func notYet(err error) (int, bool) {
+	var h errHTTP
+	if errors.As(err, &h) && (h.code == 404 || h.code == 429 || h.code >= 500) {
+		return h.code, true
+	}
+	return 0, false
+}
+
+// downloadVia is downloadResume on an upgrade's route. A direct attempt that
+// fails at the transport (a stall, refused, reset, TLS, a timeout) switches
+// the route to HX-PXY once when one answers, and the proxy gets its own
+// tries. A 404 or 5xx is waited out with backoff for up to notYetWait
+// without using up a try: the release may still be uploading.
 func downloadVia(ctx context.Context, nt *upgradeNet, url, dst string, progress io.Writer) error {
 	var err error
 	switched := false
+	poll, waitUntil := notYetPoll, time.Time{}
 	for try := 1; try <= downloadTries; try++ {
 		if err = fetchRange(ctx, nt.client(0), url, dst, progress); err == nil || ctx.Err() != nil {
 			break
 		}
-		fmt.Fprintf(progress, "%s 第 %d/%d 次下载中断: %v\n", time.Now().Format("15:04:05"), try, downloadTries, err)
+		if code, ok := notYet(err); ok {
+			if waitUntil.IsZero() {
+				waitUntil = time.Now().Add(notYetWait)
+			}
+			if time.Now().Add(poll).Before(waitUntil) {
+				fmt.Fprintf(progress, "%s HTTP %d (发布可能还在上传), %v 后再试 (%s)\n", time.Now().Format("15:04:05"), code, poll, nt.note())
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(poll):
+				}
+				if poll *= 2; poll > notYetPollMax {
+					poll = notYetPollMax
+				}
+				try-- // not a failed try
+				continue
+			}
+		}
+		fmt.Fprintf(progress, "%s 第 %d/%d 次下载中断 (%s): %v\n", time.Now().Format("15:04:05"), try, downloadTries, nt.note(), err)
 		if transportErr(err) && !switched && nt.fallback(ctx, progress, directWhy(err)) {
 			switched = true
-			try-- // the proxy gets its own tries
+			try = 0 // the proxy gets its own tries
 		}
 	}
 	if err != nil {
@@ -341,7 +387,7 @@ func fetchRange(ctx context.Context, hc *http.Client, url, dst string, progress 
 		}
 		have = 0
 	case resp.StatusCode != http.StatusPartialContent:
-		return fmt.Errorf("下载失败 HTTP %d", resp.StatusCode)
+		return errHTTP{resp.StatusCode}
 	}
 	total := int64(-1)
 	if resp.ContentLength >= 0 {
