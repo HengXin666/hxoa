@@ -161,6 +161,11 @@ func (s *Server) mailHoldRoutes(mux *http.ServeMux) {
 			writeJSON(w, 400, map[string]any{"error": "need key (1 to 128 bytes), input object and window_ms 0 to 10000"})
 			return
 		}
+		// park before answering: headers back means the mail is in its batch, so a mail
+		// parked after another's headers arrived is never batched ahead of it.
+		ctx := r.Context()
+		m := &mailHeld{item: in.mailHoldItem, gone: func() bool { return ctx.Err() != nil }, out: make(chan any, 1)}
+		s.mailHold.add(m, window, in.Now)
 		// answer now: the Worker reads the headers as "the VPS is here", the reply comes when the batch is decided.
 		// The WAF / reverse proxy in front (nginx-like) passes headers on only with body bytes and may buffer:
 		// send one byte of JSON whitespace with the headers and ask it not to buffer (HX-AIOA #2021).
@@ -172,9 +177,6 @@ func (s *Server) mailHoldRoutes(mux *http.ServeMux) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		ctx := r.Context()
-		m := &mailHeld{item: in.mailHoldItem, gone: func() bool { return ctx.Err() != nil }, out: make(chan any, 1)}
-		s.mailHold.add(m, window, in.Now)
 		var reply any = map[string]any{"fallback": true}
 		select {
 		case reply = <-m.out:

@@ -97,9 +97,9 @@ func keys(items []mailHoldItem) string {
 func TestMailHoldBatchInOrderToLeader(t *testing.T) {
 	srv, adm, _ := holdSetup(t)
 	ctx := context.Background()
-	a := park(t, ctx, srv, adm, "a", 150, false)
-	b := park(t, ctx, srv, adm, "b", 150, false)
-	c := park(t, ctx, srv, adm, "c", 150, false)
+	a := park(t, ctx, srv, adm, "a", 5000, false)
+	b := park(t, ctx, srv, adm, "b", 5000, false)
+	c := park(t, ctx, srv, adm, "c", 5000, true)
 	lead := wait(t, a, time.Second)
 	if lead.Lead == "" || keys(lead.Items) != "a,b,c" {
 		t.Fatalf("leader got %+v", lead)
@@ -193,8 +193,8 @@ func TestMailHoldHeadersThroughProxy(t *testing.T) {
 func TestMailHoldNoReportFallsBack(t *testing.T) {
 	srv, adm, _ := holdSetup(t)
 	ctx := context.Background()
-	a := park(t, ctx, srv, adm, "a", 50, false)
-	b := park(t, ctx, srv, adm, "b", 50, false)
+	a := park(t, ctx, srv, adm, "a", 5000, false)
+	b := park(t, ctx, srv, adm, "b", 5000, true)
 	wait(t, a, time.Second)
 	if r := wait(t, b, 2*time.Second); !r.Fallback {
 		t.Fatalf("b without a report: %+v", r)
@@ -236,18 +236,38 @@ func TestMailHoldOneBatchOutAtATime(t *testing.T) {
 	holdDone(t, srv, adm, second.Lead, 1)
 }
 
-func TestMailHoldDropsRequestsThatGaveUp(t *testing.T) {
-	srv, adm, _ := holdSetup(t)
-	gone, cancel := context.WithCancel(context.Background())
-	a := park(t, gone, srv, adm, "a", 150, false)
-	_ = a
-	b := park(t, context.Background(), srv, adm, "b", 150, false)
-	cancel()
-	r := wait(t, b, time.Second)
-	if keys(r.Items) != "b" || r.Lead == "" {
-		t.Fatalf("a gave up and delivers itself; b leads alone: %+v", r)
+// gaveUp waits until hxoad has seen the parked request for key end.
+func gaveUp(t *testing.T, s *Server, key string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		s.mailHold.mu.Lock()
+		seen := false
+		if b := s.mailHold.open; b != nil {
+			for _, m := range b.held {
+				seen = seen || m.item.Key == key && m.gone()
+			}
+		}
+		s.mailHold.mu.Unlock()
+		if seen {
+			return
+		}
 	}
-	holdDone(t, srv, adm, r.Lead, 1)
+	t.Fatalf("hxoad never saw %s give up", key)
+}
+
+func TestMailHoldDropsRequestsThatGaveUp(t *testing.T) {
+	srv, adm, s := holdSetup(t)
+	gone, cancel := context.WithCancel(context.Background())
+	park(t, gone, srv, adm, "a", 5000, false)
+	b := park(t, context.Background(), srv, adm, "b", 5000, false)
+	cancel()
+	gaveUp(t, s, "a")
+	park(t, context.Background(), srv, adm, "c", 0, true)
+	r := wait(t, b, time.Second)
+	if keys(r.Items) != "b,c" || r.Lead == "" {
+		t.Fatalf("a gave up and delivers itself; b leads: %+v", r)
+	}
+	holdDone(t, srv, adm, r.Lead, 2)
 }
 
 func TestMailHoldBadRequests(t *testing.T) {
