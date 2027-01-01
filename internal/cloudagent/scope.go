@@ -20,6 +20,9 @@ func (p *pendStore) tracked(gw, key string) map[string]bool {
 	for _, x := range p.items {
 		if x.Gateway == gw && x.key() == key {
 			out[x.MessageID] = true
+			if x.InitID != "" {
+				out[x.InitID] = true // the connection prompt claims its own turn
+			}
 		}
 	}
 	return out
@@ -31,7 +34,7 @@ func (p *pendStore) owner(gw, mid, tok string) (*item, bool) {
 	defer p.mu.Unlock()
 	other := false
 	for _, x := range p.items {
-		if x.MessageID != mid || gw != "" && x.Gateway != gw {
+		if !x.is(mid) || gw != "" && x.Gateway != gw {
 			continue
 		}
 		if x.Tok == tok {

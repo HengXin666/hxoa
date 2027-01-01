@@ -139,7 +139,8 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
       如果你会用 claude -p / codex exec: 用法一样; -r/--resume <会话> 与 -c/--continue 接着说, --output-format text|json|stream-json
       (--json 同 stream-json), -C/--cd <工作区> 选工作区, --timeout 秒 (默认 1800), --bg 不等; 提示词为 - 或管道输入时读 stdin
       退出码 0 完成, 1 出错, 5 超时 (提示怎么续等); 只有一个云 Agent 时 -a 可省
-      新会话默认给它本工作区的连接令牌 (--no-workspace 不给), 第一条消息就是那个令牌的连接提示 (同面板建令牌时给的), 空一行接任务;
+      新会话默认给它本工作区的连接令牌 (--no-workspace 不给), 第一条消息只是那个令牌的连接提示 (同面板建令牌时给的),
+      它连上 (或那一回合结束, 或 10 分钟) 后才发任务 ("连上我的本地工作区之后再做:" 加任务); exec 等的, message_id 和回复都是任务那条;
       它能读写, 跑命令, 也能再派云 Agent (最多 3 层); 一回合有几条回复时全部拼起来 (空行隔开) 才算回复;
       它的计划与步骤报给你, 它派出去的各一行出现在 hxoa cloud status
   hxoa cloud agents / workspaces / status [目标]   能调度的 Agent; -C 能选的工作区; 网关, 账号额度, 你发出的消息与对方进度

@@ -139,6 +139,9 @@ func (cc *cloudCmd) status() error {
 	rows := [][]string{}
 	for _, it := range r.Items {
 		state := it.State
+		if it.Connecting != 0 {
+			state = "等连接 " + time.Since(time.UnixMilli(it.Connecting)).Round(time.Second).String()
+		}
 		if it.Unmatched {
 			state += "(有未认领的回复)"
 		}

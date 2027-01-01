@@ -157,18 +157,24 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 
 ## 工作区选择
 
-- `new` (以及 `exec` 与 A2A 新 context) 的 `workspace`: 不给就是调用者自己的工作区 (同 `"."`), 第一条消息开头是它的连接提示; `no_workspace: true` (命令行 `--no-workspace`) 或 `workspace: false` 不发令牌; `init: false` 又没给 `workspace` 时也不发; JSON 里 `true` 当 `"."`; 其余按工作区名或 id 选, 任何工作区都行 (派出去的云 Agent 只能选自己的)
+- `new` (以及 `exec` 与 A2A 新 context) 的 `workspace`: 不给就是调用者自己的工作区 (同 `"."`), 第一条消息是它的连接提示, 任务是第二条; `no_workspace: true` (命令行 `--no-workspace`) 或 `workspace: false` 不发令牌; `init: false` 又没给 `workspace` 时也不发; JSON 里 `true` 当 `"."`; 其余按工作区名或 id 选, 任何工作区都行 (派出去的云 Agent 只能选自己的)
 - 新令牌身份 `cloud-<Agent 名>`; 调用者只读则它只读; 调用者的连接限在部分目录时, 只能选自己的工作区 (否则 403 `denied`), 令牌限在同样的目录
 - `GET /v1/cloud/workspaces` 列出能选的: `{workspaces: [{id, name, mode, home?, own?}]}`, `mode` 是新令牌会得到的 `ro` / `rw`, 加 `exec`, `strict`, `paths=...`
 
-## 新会话的第一条消息
+## 新会话的两条消息
 
-- 给了工作区时 (默认就是自己的), 第一条消息就是给云 Agent 新建的那个令牌的连接提示, 和在面板上建令牌时给的完全一样 (`GET /api/tokens/{id}/prompt` 的同一个函数, 随连接提示各段的模板走), 空一行, 再接任务原文; 不加 Agent 名, 会话标题, 分隔线, 也不说这是经工具转发的
-- `--no-workspace` (或没有令牌) 时第一条消息就是任务原文
+- 给了工作区时 (默认就是自己的), 新会话发两条消息:
+  1. 第一条只是给云 Agent 新建的那个令牌的连接提示, 别的什么都没有; 和在面板上建令牌时给的完全一样 (`GET /api/tokens/{id}/prompt` 的同一个函数, 随连接提示各段的模板走); 不加 Agent 名, 会话标题, 分隔线, 也不说这是经工具转发的
+  2. 第二条是 `连上我的本地工作区之后再做:`, 空一行, 再接任务原文; 在 hxoad 第一次看到那个令牌认证 (Agent 用它调了任何 hxoa 命令) 时马上发出; 第一条的回合结束了令牌也没用过, 紧接着发 (它好回话或提问); 10 分钟两样都没发生也发
+- 第二条只发一次: 状态存在 `cloud-pending.json` 的跟踪项里, hxoad 重启不丢也不重发 (发到一半重启时, 先到上游找有没有这条, 有就认它); 发失败重试, 三次都失败这一项记 `failed`
+- 调用者拿到的 `message_id`, 跟踪项, `wait` / `reply` / `exec` 的输出都指第二条 (任务) 和它的回复, 不是连接提示那一回合; 任务还没发出时 `message_id` 是占位的 `task-<第一条的 id>`, 回复 `{pending: true, connecting: <开始等的时间>}`, 跟踪项带 `connecting`, `hxoa cloud status` 显示 `等连接 1m20s`; 发出后占位 id 照样能用 (`reply` 多回一个真的 `message_id`), 跟踪项换成真的 id
+- 连接提示那一回合的回复留在会话记录里 (`log` 看得到), 不当回复返回
+- `hxoa cloud exec` 一直等到任务回复完, 期间 stderr 说在等 Agent 连上本地工作区; `--bg` 打印占位 id
+- `--no-workspace` (或没有令牌) 时只有一条消息, 就是任务原文
 - 没有单独的「云 Agent 初始化」模板: 改第一条消息就改连接提示的各段 (面板「提示词」)
 - hxoad 还没有公网地址 (隧道没就绪) 时, 连接提示里的地址是本机的 `http://127.0.0.1:<Agent 端口>`, 回复带 `warning`, 命令行 stderr 打印 `# 隧道还没就绪, 连接提示里用的是本机地址, 只有同机的 Agent 能连`
 - 读回来的消息 (`log`, `reply`, 提示, A2A 的 task 与 artifact) 里的 hxoa 连接令牌 (`hx_` 加十六进制) 与 `--login` 的参数一律换成 `***`; BotArk 上存的原文不变
-- 连接提示和任务拼成一条发出, 只占一个回合
+- Agent 发来要转给 BotArk 的文字 (`new` / `send` / `exec` 的任务与消息, 会话标题, A2A 的 text part) 在 hxoad 里按脱敏规则整条还原成真名 (同名的别名在工作区里本来就有, 或严格模式, 也还原), BotArk 看到的是真仓库名和真地址; 连接提示是 hxoad 自己写的, 从不经过脱敏; 读回给 Agent 的 (`reply`, `log`, 状态里的回复开头) 照旧脱敏
 
 ## Agent 接口 (hxoa 令牌)
 
@@ -180,9 +186,9 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 | `GET /v1/cloud/agents?gw=` | `{agents: [{id, name, platform, account, session?, session_title?, session_new?, status?, group?, gw?, gw_name?}]}`; `status` 为 `busy` 或 `locked`; `group` 是分组名; 有多条网关而没给 `gw` 时列出全部, 每个带 `gw` / `gw_name`; `session_new` 见下 |
 | `GET /v1/cloud/workspaces` | 见「工作区选择」 |
 | `GET /v1/cloud/sessions?gw=&account=` | `{sessions: [{id, title?, status?}]}`, 15 秒内复用; `account` 也可以是 Agent id 或名字, 取它的账号 |
-| `POST /v1/cloud/sessions` | `{gw?, agent? \| account?, title?, workspace?, no_workspace?, init?: bool (默认 true), text?, wait?}` 新建会话并发第一条消息 (连接提示 + 空行 + text) → `{account, session, message_id, token_id?, warning?, pending, reply?}` |
+| `POST /v1/cloud/sessions` | `{gw?, agent? \| account?, title?, workspace?, no_workspace?, init?: bool (默认 true), text?, wait?}` 新建会话并发连接提示, text 等 Agent 连上再发 (见「新会话的两条消息」; 没有令牌时只发 text) → `{account, session, message_id, token_id?, warning?, pending, connecting?, reply?}` |
 | `POST /v1/cloud/send` | `{gw?, agent? \| account?, session?, text, wait?}` → `{account, session, message_id, pending, reply?}`; 不给 session 时发到 Agent 当前会话 |
-| `GET /v1/cloud/reply?gw=&account=&session=&message_id=&wait=&changed=` | `{pending, reply?, error?}`, 读缓存; 带 `changed=<fp>` (第一次给空) 时等到回复或派出的云 Agent 的进度和 fp 不同, 回复完成或 wait 到, 回复多带 `progress` 与新的 `fp` (exec 用它); 别的令牌发的 message_id 404; 本令牌发的但不在这个会话, 404 并说它在哪个会话; 不在跟踪的, 缓存新鲜而会话最新 200 条里没有也是 404 |
+| `GET /v1/cloud/reply?gw=&account=&session=&message_id=&wait=&changed=` | `{pending, reply?, error?, connecting?, message_id?}` (后两个见「新会话的两条消息」), 读缓存; 带 `changed=<fp>` (第一次给空) 时等到回复或派出的云 Agent 的进度和 fp 不同, 回复完成或 wait 到, 回复多带 `progress` 与新的 `fp` (exec 用它); 别的令牌发的 message_id 404; 本令牌发的但不在这个会话, 404 并说它在哪个会话; 不在跟踪的, 缓存新鲜而会话最新 200 条里没有也是 404 |
 | `GET /v1/cloud/messages?gw=&account=&session=&limit=` | `{messages: CloudMessage[]}`, 默认 50, 最多 200, 读缓存 |
 | `GET /v1/cloud/wait?ids=m1,m2&wait=` | 等本令牌的跟踪项完成, 不给 ids 是它全部待回复的 → `{items: [跟踪项], done}`; ids 里有不是本令牌发的就 404 |
 | `GET /v1/cloud/status?target=` | `{gateways: [网关状态], items: [本令牌的跟踪项, 新的在前]}`; 派出的云 Agent 又派出的, 在它最新那条跟踪项的 `children: [{agent, session, state, line}]`; `target` 是 Agent 名, 账号, `<账号>/<会话>` 或 message_id; 待回复的项带 `unmatched: true` 表示它之后已有 Agent 消息, 但都配给了更早的发送 |
@@ -252,7 +258,7 @@ A2A 协议 0.3 的 JSON-RPC 传输, 一个云 Agent 一个端点, 鉴权同 Agen
 | `GET /a2a/{gw}/{agent}/.well-known/agent-card.json` | Agent Card: `name`, `description`, `url` (下面的端点), `protocolVersion: "0.3.0"`, `capabilities: {streaming: true, pushNotifications: true}`, `defaultInputModes/defaultOutputModes: ["text/plain"]`, `skills: [{id: "chat"}]`, `securitySchemes: {bearer}` |
 | `POST /a2a/{gw}/{agent}` | JSON-RPC 2.0 |
 
-- `message/send`: `params.message.parts` 里的 text 拼成正文; 没有 `contextId` 时新建会话 (第一条消息开头是连接提示; `message.metadata.workspace` 或 `params.metadata.workspace` 同 `workspace` 选工作区, 不给是调用者自己的, `false` 不发令牌), 有就发到那个会话; `configuration.blocking` 为 true 时等回复 (最多 50 秒, 没等到返回 `working`); `configuration.pushNotificationConfig` 同下面的 set; 结果是 Task
+- `message/send`: `params.message.parts` 里的 text 拼成正文; 没有 `contextId` 时新建会话 (先发连接提示, 任务作第二条, Task 对应任务那条; `message.metadata.workspace` 或 `params.metadata.workspace` 同 `workspace` 选工作区, 不给是调用者自己的, `false` 不发令牌), 有就发到那个会话; `configuration.blocking` 为 true 时等回复 (最多 50 秒, 没等到返回 `working`); `configuration.pushNotificationConfig` 同下面的 set; 结果是 Task
 - A2A 发出的消息同样记跟踪项, 归调用的令牌 (回复到了它下一次 hxoa 调用也有提示), 派出去的云 Agent 用 A2A 接着自己开的会话也凭这个
 - `message/stream`: 同上, 以 SSE 返回: 先一个 Task, 之后回复或对方进度每变一次一个 `status-update` (`working`, 消息是目前的回复, 后面一行 `进度: 工具 search 进行中; ▶p1 读代码 ...`: 各工具和状态, 派出的云 Agent 的计划与最后操作; 什么都还没有时没有消息), 最后 `artifact-update` 和 `final: true` 的 `completed` (或 `failed`); 最长 30 分钟, 到时以 `working` 的 `final: true` 结束; 约每 15 秒一行 SSE 注释保活
 - `tasks/resubscribe`: `{id}`, SSE, 先当前 Task, 之后同 `message/stream`; 任务已结束时紧跟一个 final `status-update` 就完

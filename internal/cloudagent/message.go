@@ -218,14 +218,18 @@ func match(list []entry, messageID string, tracked map[string]bool) (t turn, ok,
 type Outcome struct {
 	Reply   *proto.CloudMessage
 	Pending bool
-	Failed  string    // BotArk's error on a finished reply
-	After   bool      // no reply yet, though an assistant message follows (claimed by an earlier send)
-	until   time.Time // pending only until this, when nothing changes before
+	Failed  string // BotArk's error on a finished reply
+	After   bool   // no reply yet, though an assistant message follows (claimed by an earlier send)
+	// MessageID is the task message a stand-in id names, once it went out;
+	// Connecting is set while it waits for the agent to connect.
+	MessageID  string
+	Connecting int64
+	until      time.Time // pending only until this, when nothing changes before
 }
 
 // Wire is the outcome as agents get it.
 func (o Outcome) Wire() proto.CloudReply {
-	return proto.CloudReply{Pending: o.Pending, Reply: o.Reply, Error: o.Failed}
+	return proto.CloudReply{Pending: o.Pending, Reply: o.Reply, Error: o.Failed, MessageID: o.MessageID, Connecting: o.Connecting}
 }
 
 // turnState is what the session says beyond its messages.

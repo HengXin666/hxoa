@@ -126,7 +126,10 @@ func TestLookupErrorsSayWhatToDo(t *testing.T) {
 	}
 }
 
-func TestNewSessionSendsInitJoinedWithText(t *testing.T) {
+// A new session with a prompt opens with the prompt alone; the task follows
+// as its own message (here once the prompt's turn ends) and is what the
+// caller's id and reply stand for.
+func TestNewSessionSendsPromptThenTask(t *testing.T) {
 	svc, f, _ := setup(t)
 	autostep(t, f)
 	var gotName, gotTitle string
@@ -140,13 +143,13 @@ func TestNewSessionSendsInitJoinedWithText(t *testing.T) {
 		t.Fatal(err)
 	}
 	posts := f.Sent()
-	if len(posts) != 1 || posts[0].Text != "INIT for Hark\n\nhi" || posts[0].Account != "acc1" || posts[0].Session != out.Session {
+	if len(posts) != 2 || posts[0].Text != "INIT for Hark" || posts[1].Text != TaskLead+"\n\nhi" || posts[0].Account != "acc1" || posts[0].Session != out.Session || posts[1].Session != out.Session {
 		t.Fatalf("%+v", posts)
 	}
 	if gotName != "Hark" || gotTitle != "T" || undone {
 		t.Fatal(gotName, gotTitle, undone)
 	}
-	if out.Pending || out.Reply == nil || out.Reply.Text != "echo: hi" || out.TokenID != "t1" {
+	if out.Pending || out.Reply == nil || out.Reply.Text != "echo: hi" || out.TokenID != "t1" || strings.HasPrefix(out.MessageID, "task-") {
 		t.Fatalf("%+v", out)
 	}
 	no := false
@@ -343,8 +346,8 @@ func TestA2ASendBlocking(t *testing.T) {
 	if parts[0].(map[string]any)["text"] != "echo: hello" {
 		t.Fatal(parts)
 	}
-	if p := f.Sent(); len(p) != 1 || p[0].Text != "init\n\nhello" {
-		t.Fatalf("new context must open a session with the init prompt: %+v", p)
+	if p := f.Sent(); len(p) != 2 || p[0].Text != "init" || p[1].Text != TaskLead+"\n\nhello" {
+		t.Fatalf("new context must open a session with the init prompt, then the task: %+v", p)
 	}
 	ctxID := res["contextId"].(string)
 	out = rpc(t, a, "message/send", map[string]any{"message": msg("again", ctxID)})
@@ -466,7 +469,7 @@ func TestHarkTurnFirstMessageOfNewSession(t *testing.T) {
 	if out.Pending || out.Reply == nil || out.Reply.Text != want {
 		t.Fatalf("%+v %+v", out, out.Reply)
 	}
-	if p := f.Sent(); len(p) != 1 || p[0].Text != "init\n\n修 bug" {
+	if p := f.Sent(); len(p) != 2 || p[0].Text != "init" || p[1].Text != TaskLead+"\n\n修 bug" {
 		t.Fatalf("%+v", p)
 	}
 	g := svc.Store.Gateways()[0]
@@ -498,7 +501,7 @@ func TestHarkTurnFirstMessageOfNewSession(t *testing.T) {
 	for _, m := range msgs {
 		roles = append(roles, m.Role)
 	}
-	if strings.Join(roles, ",") != "user,assistant,assistant,assistant,user,assistant,assistant,assistant" {
+	if strings.Join(roles, ",") != "user,assistant,assistant,assistant,user,assistant,assistant,assistant,user,assistant,assistant,assistant" {
 		t.Fatalf("log: %v", roles)
 	}
 }

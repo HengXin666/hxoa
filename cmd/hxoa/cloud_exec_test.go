@@ -61,6 +61,8 @@ type fakeHxoad struct {
 	reads   int
 	newReq  *proto.CloudNewReq
 	sendReq *proto.CloudSendReq
+	connect bool     // a new session answers with a stand-in whose task waits for the agent
+	asked   []string // the message_id of each reply read
 }
 
 func (f *fakeHxoad) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +77,10 @@ func (f *fakeHxoad) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/cloud/sessions":
 		f.newReq = &proto.CloudNewReq{}
 		json.NewDecoder(r.Body).Decode(f.newReq)
+		if f.connect {
+			enc.Encode(proto.CloudSent{Account: "acc1", Session: "s9", MessageID: "task-m1", TokenID: "tk", CloudReply: proto.CloudReply{Pending: true, Connecting: 1767000000000}})
+			break
+		}
 		enc.Encode(proto.CloudSent{Account: "acc1", Session: "s9", MessageID: "m1", TokenID: "tk"})
 	case "/v1/cloud/send":
 		f.sendReq = &proto.CloudSendReq{}
@@ -83,6 +89,7 @@ func (f *fakeHxoad) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/cloud/reply":
 		i := min(f.reads, len(f.replies)-1)
 		f.reads++
+		f.asked = append(f.asked, r.URL.Query().Get("message_id"))
 		enc.Encode(f.replies[i])
 	default:
 		http.NotFound(w, r)
@@ -210,5 +217,31 @@ func TestCompact(t *testing.T) {
 	a := proto.CloudAccount{Quota: []proto.CloudMeter{{Label: "今日额度", Used: 1880, Limit: 2000}}}
 	if got := quotaLine(a); got != "  今日额度 已用 1.88K / 2K, 剩 120" {
 		t.Fatal(got)
+	}
+}
+
+// A new session's task waits for the agent to connect: exec says so, blocks
+// through it, and its output names the task message and its reply only.
+func TestExecWaitsForConnect(t *testing.T) {
+	steps := func() []proto.CloudReply {
+		return append([]proto.CloudReply{{Pending: true, Connecting: 1767000000000, FP: "w"}, {Pending: true, MessageID: "m7", FP: "x"}}, replySteps(done("echo: task"))...)
+	}
+	f := &fakeHxoad{agents: []proto.CloudAgent{hark}, connect: true, replies: steps()}
+	out, errs, code := runExec(t, f, "--output-format", "json", "hi")
+	var res map[string]any
+	if json.Unmarshal([]byte(out), &res) != nil || code != 0 || res["message_id"] != "m7" || res["result"] != "echo: task" {
+		t.Fatal(code, out, errs)
+	}
+	if !strings.Contains(errs, "等 Hark 连上本地工作区") || !strings.Contains(errs, "任务已发出") || !strings.Contains(errs, "message_id m7") || strings.Contains(errs, "message_id task-m1") {
+		t.Fatal(errs)
+	}
+	if f.asked[0] != "task-m1" || f.asked[len(f.asked)-1] != "m7" {
+		t.Fatal(f.asked)
+	}
+	f = &fakeHxoad{agents: []proto.CloudAgent{hark}, connect: true, replies: steps()}
+	out, _, _ = runExec(t, f, "--json", "hi")
+	first := strings.SplitN(out, "\n", 2)[0]
+	if !strings.Contains(first, `"subtype":"init"`) || !strings.Contains(first, `"message_id":"m7"`) {
+		t.Fatal("the init event names the task message:", first)
 	}
 }

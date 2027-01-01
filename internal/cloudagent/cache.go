@@ -372,7 +372,7 @@ func (h *hub) sent(k, id, text string, mark int) {
 	if e == nil || id == "" || e.has(id) {
 		return
 	}
-	x := entry{msg: proto.CloudMessage{ID: id, Role: "user", Text: text}, local: true, seen: time.Now()}
+	x := entry{msg: proto.CloudMessage{ID: id, Role: "user", Text: Redact(text)}, local: true, seen: time.Now()} // redacted like what upstream reads give
 	if e.filling {
 		e.buf = append(e.buf, x)
 		return

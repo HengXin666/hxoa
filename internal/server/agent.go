@@ -199,6 +199,7 @@ func (s *Server) AgentHandler() http.Handler {
 				}
 			}
 			who, whoWS := tok, ws // the login, even when -H switches to its home token
+			s.cloudConnected(who.ID)
 			defer func() {
 				s.Conns.Record(who, whoWS, op, r.UserAgent(), time.Since(w.start), w.status, r.Context().Err() != nil, parseNet(r.Header.Get(proto.NetHeader)))
 			}()

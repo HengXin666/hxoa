@@ -39,6 +39,10 @@ func (s *Service) settleItems(h *hub, k string) bool {
 	any := false
 	list, _ := h.cached(k)
 	for _, it := range s.pend.pendingOn(h.g.ID, k) {
+		if it.Connecting != 0 {
+			s.initDone(h, k, list, it)
+			continue
+		}
 		o := s.outcome(h.g.ID, k, list, it.MessageID)
 		if o.Pending {
 			if !o.until.IsZero() {
@@ -115,12 +119,13 @@ func (s *Service) loop() {
 			return
 		case <-time.After(TickEvery):
 		}
-		s.tick(time.Now())
+		s.tick(Now())
 	}
 }
 
 func (s *Service) tick(now time.Time) {
 	s.pend.prune(now)
+	s.handoffs(now)
 	s.expire(now)
 	s.stalls(now)
 	seen := map[string]bool{}

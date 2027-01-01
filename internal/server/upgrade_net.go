@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,8 +26,12 @@ import (
 //   - a local HX-PXY that answers a CONNECT to github.com: its mixed-port
 //     (else port) from ~/.local/share/hx-pxy-client/runtime/active.yaml,
 //     else 17897
-//   - direct; when a direct attempt stalls (downloadIdle without a byte), the
-//     retry goes through HX-PXY if it answers by then
+//   - direct; when a direct attempt fails at the transport (a stall of
+//     downloadIdle without a byte, refused, reset, TLS, timeout) the next try
+//     goes through HX-PXY if it answers by then, for the download as for the
+//     latest-release lookup, SHA256SUMS and --wait's polling
+// socks5h is taken as socks5: Go 1.22's Transport knows only socks5, whose
+// dialer hands the host name to the proxy anyway.
 // doctor's proxy probe reads the same environment rule (envProxy).
 // --also targets run the upgrade there, with that machine's own environment.
 
@@ -61,7 +66,10 @@ func envProxy(host string) (*url.URL, string) {
 			continue
 		}
 		switch u.Scheme {
-		case "http", "https", "socks5", "socks5h":
+		case "socks5h":
+			u.Scheme = "socks5" // see the top of this file
+			return u, k
+		case "http", "https", "socks5":
 			return u, k
 		}
 	}
@@ -141,6 +149,7 @@ type upgradeNet struct {
 	forced  bool     // HXOAD_UPGRADE_DIRECT=1
 	fromEnv bool
 	tr      *http.Transport
+	log     io.Writer // where a switch to HX-PXY is told; nil is nowhere
 }
 
 // newUpgradeNet picks the route as described at the top of this file.
@@ -190,8 +199,16 @@ func (n *upgradeNet) client(timeout time.Duration) *http.Client {
 // stalled switches a direct route that was not forced to HX-PXY when it
 // answers now; it reports a switch.
 func (n *upgradeNet) stalled(ctx context.Context, progress io.Writer) bool {
+	return n.fallback(ctx, progress, "直连卡住")
+}
+
+// fallback is stalled for any direct failure, why saying which.
+func (n *upgradeNet) fallback(ctx context.Context, progress io.Writer, why string) bool {
 	if n == nil {
 		return false
+	}
+	if progress == nil {
+		progress = io.Discard
 	}
 	n.mu.Lock()
 	direct := n.proxy == nil && !n.forced
@@ -207,8 +224,65 @@ func (n *upgradeNet) stalled(ctx context.Context, progress io.Writer) bool {
 	n.proxy, n.how = &url.URL{Scheme: "http", Host: addr}, "经 HX-PXY http://"+addr
 	n.reset()
 	n.mu.Unlock()
-	fmt.Fprintf(progress, "%s 直连卡住, 改经 HX-PXY http://%s 续传\n", time.Now().Format("15:04:05"), addr)
+	fmt.Fprintf(progress, "%s %s, 改经 HX-PXY http://%s 续传\n", time.Now().Format("15:04:05"), why, addr)
 	return true
+}
+
+// transportErr reports a failure of the connection itself (refused, reset,
+// TLS, timeout, a stall), not an HTTP answer.
+func transportErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errStalled) || errors.Is(err, errCutShort) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var ue *url.Error
+	var ne net.Error
+	return errors.As(err, &ue) || errors.As(err, &ne)
+}
+
+// directWhy names a direct failure for the switch line.
+func directWhy(err error) string {
+	if errors.Is(err, errStalled) {
+		return "直连卡住"
+	}
+	return "直连出错 (" + clipErr(err) + ")"
+}
+
+func clipErr(err error) string {
+	s := err.Error()
+	if len(s) > 120 {
+		s = s[:120] + "…"
+	}
+	return s
+}
+
+// do sends a bodiless request on the current route; a direct attempt that
+// fails at the transport is sent once more through HX-PXY when it answers.
+// noRedirect keeps the first response of a redirect.
+func (n *upgradeNet) do(req *http.Request, timeout time.Duration, noRedirect bool) (*http.Response, error) {
+	send := func() (*http.Response, error) {
+		c := n.client(timeout)
+		if noRedirect {
+			c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		}
+		return c.Do(req.Clone(req.Context()))
+	}
+	resp, err := send()
+	if err != nil && transportErr(err) && req.Context().Err() == nil && n.fallback(req.Context(), n.logTo(), directWhy(err)) {
+		return send()
+	}
+	return resp, err
+}
+
+func (n *upgradeNet) logTo() io.Writer {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.log
 }
 
 // bare is a proxy URL without its user info, which may be a token.

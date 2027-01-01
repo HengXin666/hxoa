@@ -122,6 +122,7 @@ func (cc *cloudCmd) exec(o execOpts) error {
 		meta("%s", r.Warning)
 	}
 	sid := r.Account + "/" + r.Session
+	who := firstNonEmpty(name, "云 Agent")
 	out := &execOut{format: o.format, sid: sid, mid: r.MessageID}
 	if o.bg {
 		if o.format == "text" {
@@ -129,27 +130,54 @@ func (cc *cloudCmd) exec(o execOpts) error {
 		} else {
 			out.put(evInit{"system", "init", sid, r.MessageID, name})
 		}
-		meta("会话 %s, message_id %s; 等回复 hxoa cloud wait %s", sid, r.MessageID, r.MessageID)
+		if r.Connecting != 0 {
+			meta("会话 %s 已发连接提示, 任务等 %s 连上本地工作区后发出; %s 在任务发出后也指这条任务, 等回复 hxoa cloud wait %s", sid, who, r.MessageID, r.MessageID)
+		} else {
+			meta("会话 %s, message_id %s; 等回复 hxoa cloud wait %s", sid, r.MessageID, r.MessageID)
+		}
 		return nil
 	}
-	out.init(name)
-	meta("会话 %s, message_id %s; 等 %s 回复 (最多 %d 秒)", sid, r.MessageID, firstNonEmpty(name, "云 Agent"), o.timeout)
+	// the message id is the task's: while the task waits for the agent to
+	// connect, the init event and this line wait with it
+	connecting := r.Connecting != 0
+	announce := func() {
+		out.init(name)
+		meta("会话 %s, message_id %s; 等 %s 回复 (最多 %d 秒)", sid, out.mid, who, o.timeout)
+	}
+	if connecting {
+		meta("会话 %s 已发连接提示; 等 %s 连上本地工作区再发任务 (最多 10 分钟)", sid, who)
+	} else {
+		announce()
+	}
 	at := cloudTarget{account: r.Account, session: r.Session, gw: firstNonEmpty(cc.gw, t.gw)}
 	deadline := start.Add(time.Duration(o.timeout) * time.Second)
-	last := proto.CloudReply{Pending: true}
+	last := proto.CloudReply{Pending: true, Connecting: r.Connecting}
 	for last.Pending {
 		left := int(time.Until(deadline).Seconds())
 		if left <= 0 {
 			out.result(last, time.Since(start), "timeout")
-			return &exitErr{5, fmt.Sprintf("%d 秒内没等到回复; 续等 hxoa cloud wait %s, 或接着说 hxoa cloud exec -r %s \"...\"", o.timeout, r.MessageID, sid)}
+			return &exitErr{5, fmt.Sprintf("%d 秒内没等到回复; 续等 hxoa cloud wait %s, 或接着说 hxoa cloud exec -r %s \"...\"", o.timeout, out.mid, sid)}
 		}
 		q := cc.at(at)
-		q.Set("message_id", r.MessageID)
+		q.Set("message_id", out.mid)
 		q.Set("wait", strconv.Itoa(min(left, proto.CloudWaitMax)))
 		q.Set("changed", last.FP)
 		var next proto.CloudReply
 		if err := call(cc.c, "GET", "/v1/cloud/reply", q, nil, &next); err != nil {
 			return err
+		}
+		if connecting {
+			if next.Connecting != 0 {
+				meta("仍在等 %s 连上本地工作区 (已 %s)", who, time.Since(time.UnixMilli(next.Connecting)).Round(time.Second))
+				last = next
+				continue
+			}
+			connecting = false
+			if next.MessageID != "" {
+				out.mid = next.MessageID
+			}
+			meta("%s 已连上 (或等够了), 任务已发出", who)
+			announce()
 		}
 		out.step(last, next)
 		last = next

@@ -278,11 +278,16 @@ func (cc *cloudCmd) sent(path string, body any, wait int) error {
 			return err
 		}
 	}
+	if reply.MessageID != "" {
+		r.MessageID = reply.MessageID // the task went out while we waited
+	}
 	r.CloudReply = reply
 	if cc.json {
 		if err := printJSON(r); err != nil {
 			return err
 		}
+	} else if reply.Connecting != 0 {
+		meta("会话 %s 已发连接提示, 任务等 Agent 连上本地工作区后发出 (最多 10 分钟); message_id %s 之后也指这条任务", target, r.MessageID)
 	} else {
 		meta("会话 %s, message_id %s", target, r.MessageID)
 	}
@@ -292,6 +297,7 @@ func (cc *cloudCmd) sent(path string, body any, wait int) error {
 // waitReply polls reply in rounds of at most 50s until left seconds pass.
 func (cc *cloudCmd) waitReply(t cloudTarget, mid string, left int) (proto.CloudReply, error) {
 	deadline := time.Now().Add(time.Duration(left) * time.Second)
+	asked := mid
 	var r proto.CloudReply
 	r.Pending = true
 	for {
@@ -304,6 +310,12 @@ func (cc *cloudCmd) waitReply(t cloudTarget, mid string, left int) (proto.CloudR
 		q.Set("wait", strconv.Itoa(min(sec, proto.CloudWaitMax)))
 		if err := call(cc.c, "GET", "/v1/cloud/reply", q, nil, &r); err != nil {
 			return r, err
+		}
+		if r.MessageID != "" {
+			mid = r.MessageID
+		}
+		if mid != asked {
+			r.MessageID = mid
 		}
 		if !r.Pending {
 			return r, nil

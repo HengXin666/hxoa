@@ -20,11 +20,13 @@ type InitPrompt struct {
 // InitFunc renders the init prompt for a cloud agent and a session title.
 type InitFunc func(agentName, title string) (InitPrompt, error)
 
-// Joiner sits between the connection prompt and the caller's task: one blank line.
+// Joiner sits between TaskLead and the caller's task: one blank line.
 const Joiner = "\n\n"
 
-// NewSession opens a session on the agent's account, sends the init prompt
-// (joined with text) as one message and follows its reply for from.
+// NewSession opens a session on the agent's account and sends the init
+// prompt alone; the task follows as a second message once the agent has
+// connected (see handoff.go), and from follows the task's reply. Without an
+// init prompt the task is the only message.
 func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk InitFunc, from string) (proto.CloudSent, error) {
 	g, err := s.gatewayFor(ctx, req.Gateway, firstOf(req.Agent, req.Account))
 	if err != nil {
@@ -72,23 +74,23 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 		h.noteNew(bot, session, req.Title)
 	}
 	t := Target{Gateway: g, Account: account, Session: session}
-	text := strings.TrimSpace(req.Text)
+	task := strings.TrimSpace(req.Text)
 	var ip InitPrompt
 	if withInit {
 		if ip, err = mk(name, req.Title); err != nil {
 			return proto.CloudSent{}, err
 		}
-		if p := strings.TrimSpace(ip.Text); p != "" && text != "" {
-			text = p + Joiner + text
-		} else if p != "" {
-			text = p
-		}
 	}
+	prompt := strings.TrimSpace(ip.Text)
+	text := firstOf(prompt, task)
 	if text == "" {
 		if ip.Undo != nil {
 			ip.Undo()
 		}
 		return proto.CloudSent{Account: account, Session: session}, nil
+	}
+	if ip.TokenID != "" {
+		s.Link(ip.TokenID, from, g.ID, t.key(), name) // before the post: a connect during it counts
 	}
 	_, done := h.mark(t.key())
 	got, err := h.client().PostProject(ctx, account, session, text)
@@ -98,12 +100,18 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 		if ip.Undo != nil {
 			ip.Undo()
 		}
+		if ip.TokenID != "" {
+			s.unlink(ip.TokenID)
+		}
 		return proto.CloudSent{}, upstreamErr(err, account, "发消息")
 	}
-	if ip.TokenID != "" {
-		s.Link(ip.TokenID, from, g.ID, t.key(), name)
+	it := &item{Tok: from, CloudItem: proto.CloudItem{MessageID: canon(got.messageID), Gateway: g.ID, Account: t.Account, Session: t.Session,
+		Agent: name, State: "pending", At: Now().UnixMilli(), TokenID: ip.TokenID}}
+	if prompt != "" && task != "" {
+		it.InitID, it.Task = it.MessageID, TaskText(task)
+		it.MessageID, it.Connecting = StandIn(it.InitID), it.At
 	}
-	out, err := s.follow1(ctx, h, t, got.messageID, text, 0, name, ip.TokenID, from, req.Wait)
+	out, err := s.follow1(ctx, h, t, it, text, 0, from, req.Wait)
 	out.TokenID, out.Warning = ip.TokenID, ip.Warn
 	return out, err
 }

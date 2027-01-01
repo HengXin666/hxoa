@@ -357,19 +357,26 @@ func (s *Service) Send(ctx context.Context, req proto.CloudSendReq, from string)
 	t := Target{Gateway: g, Account: got.account, Session: got.session}
 	h.sent(t.key(), canon(got.messageID), req.Text, mark)
 	done()
-	return s.follow1(ctx, h, t, got.messageID, req.Text, mark, name, "", from, req.Wait)
+	it := &item{Tok: from, CloudItem: proto.CloudItem{MessageID: canon(got.messageID), Gateway: g.ID, Account: t.Account, Session: t.Session,
+		Agent: name, State: "pending", At: time.Now().UnixMilli()}}
+	return s.follow1(ctx, h, t, it, req.Text, mark, from, req.Wait)
 }
 
-// follow1 records a sent message in the cache, follows its reply and waits when asked.
-func (s *Service) follow1(ctx context.Context, h *hub, t Target, mid, text string, mark int, agent, tokenID, from string, wait int) (proto.CloudSent, error) {
-	mid = canon(mid)
-	out := proto.CloudSent{Account: t.Account, Session: t.Session, MessageID: mid, CloudReply: proto.CloudReply{Pending: true}}
-	if mid == "" || t.Account == "" || t.Session == "" {
+// follow1 records a sent message in the cache, follows the reply it (the
+// message, or the task a stand-in waits for) names and waits when asked.
+func (s *Service) follow1(ctx context.Context, h *hub, t Target, it *item, text string, mark int, from string, wait int) (proto.CloudSent, error) {
+	sentID := firstOf(it.InitID, it.MessageID)
+	mid := it.MessageID
+	out := proto.CloudSent{Account: t.Account, Session: t.Session, MessageID: mid, CloudReply: proto.CloudReply{Pending: true, Connecting: it.Connecting}}
+	if sentID == "" || t.Account == "" || t.Session == "" {
 		return out, nil
 	}
-	h.sent(t.key(), mid, text, mark)
-	s.pend.add(&item{Tok: from, CloudItem: proto.CloudItem{MessageID: mid, Gateway: t.Gateway.ID, Account: t.Account, Session: t.Session,
-		Agent: agent, State: "pending", At: time.Now().UnixMilli(), TokenID: tokenID}, checked: time.Now()})
+	h.sent(t.key(), sentID, text, mark)
+	it.checked = time.Now()
+	s.pend.add(it)
+	if it.Connecting != 0 && it.TokenID != "" && s.pend.seen(it.TokenID) {
+		s.due(it.Gateway, mid, "connected") // it connected while the prompt was being posted
+	}
 	s.settle(h, t.key())
 	if wait <= 0 {
 		return out, nil
@@ -387,6 +394,9 @@ func (s *Service) follow1(ctx context.Context, h *hub, t Target, mid, text strin
 		return out, err
 	}
 	out.CloudReply = o.Wire()
+	if o.MessageID != "" {
+		out.MessageID = o.MessageID // the task went out during the wait
+	}
 	return out, nil
 }
 
@@ -403,7 +413,15 @@ func (s *Service) Reply(ctx context.Context, t Target, messageID string) (Outcom
 	if err != nil {
 		return Outcome{}, err
 	}
-	o := s.outcome(t.Gateway.ID, t.key(), list, messageID)
+	asked := canon(strings.TrimSpace(messageID))
+	mid, waiting := s.pend.resolve(t.Gateway.ID, asked)
+	if waiting != nil {
+		return Outcome{Pending: true, Connecting: waiting.Connecting}, nil
+	}
+	o := s.outcome(t.Gateway.ID, t.key(), list, mid)
+	if mid != asked {
+		o.MessageID = mid
+	}
 	if !o.Pending {
 		s.settleItems(h, t.key()) // a turn that ended by going quiet has no event to settle it
 	}
@@ -487,7 +505,7 @@ func (s *Service) Status(ctx context.Context, tok, filter string) proto.CloudSta
 		out.Gateways = append(out.Gateways, hl)
 	}
 	for _, it := range mine {
-		if filter == "" || filter == it.Agent || filter == it.Account || filter == it.where() || canon(filter) == it.MessageID {
+		if filter == "" || filter == it.Agent || filter == it.Account || filter == it.where() || it.is(canon(filter)) {
 			if it.State == "pending" {
 				it.Unmatched = s.unmatched(it)
 			}

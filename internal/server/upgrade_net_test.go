@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -156,5 +158,132 @@ func TestStalledDirectSwitchesToHXPXY(t *testing.T) {
 	got, _ := os.ReadFile(dst)
 	if !bytes.Equal(got, body) || direct.Load() != 1 || hits.Load() != 1 || !strings.Contains(log.String(), "直连卡住, 改经 HX-PXY http://"+addr) {
 		t.Fatalf("%d bytes, direct %d, proxied %d\n%s", len(got), direct.Load(), hits.Load(), log.String())
+	}
+}
+
+// resetDirect is an origin that drops every direct connection at once and
+// serves what HX-PXY forwards: body, or a redirect for /latest.
+func resetDirect(t *testing.T, body []byte) (*httptest.Server, *atomic.Int32) {
+	var direct atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Via-Pxy") == "" {
+			direct.Add(1)
+			c, _, _ := w.(http.Hijacker).Hijack()
+			c.Close()
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/latest") {
+			w.Header().Set("Location", "/x/releases/tag/v9.9.9")
+			w.WriteHeader(302)
+			return
+		}
+		http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(body))
+	}))
+	t.Cleanup(origin.Close)
+	return origin, &direct
+}
+
+// directThenPXY is a route that starts direct, with HX-PXY up by the time it fails.
+func directThenPXY(t *testing.T) (*upgradeNet, *atomic.Int32, string) {
+	clearProxyEnv(t)
+	writeActive(t, "mixed-port: 1\n")
+	nt := newUpgradeNet(context.Background())
+	if nt.note() != "直连" {
+		t.Fatal(nt.note())
+	}
+	addr, hits := fakePXY(t)
+	_, port, _ := net.SplitHostPort(addr)
+	writeActive(t, "mixed-port: "+port+"\n")
+	return nt, hits, addr
+}
+
+// A direct download whose connection is refused or reset switches to HX-PXY
+// at once, without burning the direct retries.
+func TestDirectErrorSwitchesToHXPXY(t *testing.T) {
+	nt, hits, addr := directThenPXY(t)
+	body := bytes.Repeat([]byte("z"), 2<<20)
+	origin, direct := resetDirect(t, body)
+	var log bytes.Buffer
+	dst := filepath.Join(t.TempDir(), "hxoad")
+	if err := downloadVia(context.Background(), nt, origin.URL+"/hxoad", dst, &log); err != nil {
+		t.Fatal(err, log.String())
+	}
+	got, _ := os.ReadFile(dst)
+	if !bytes.Equal(got, body) || direct.Load() != 1 || hits.Load() != 1 || !strings.Contains(log.String(), "直连出错") || !strings.Contains(log.String(), "改经 HX-PXY http://"+addr) {
+		t.Fatalf("%d bytes, direct %d, proxied %d\n%s", len(got), direct.Load(), hits.Load(), log.String())
+	}
+	if !transportErr(fmt.Errorf("x%w", quiet(errCutShort))) || transportErr(errors.New("下载失败 HTTP 404")) {
+		t.Fatal("transportErr")
+	}
+}
+
+// The latest-release lookup (its redirect read), SHA256SUMS and --wait's
+// polling fall back to HX-PXY the same way.
+func TestLookupAndWaitFallBackToHXPXY(t *testing.T) {
+	nt, hits, _ := directThenPXY(t)
+	var log bytes.Buffer
+	nt.log = &log
+	origin, direct := resetDirect(t, []byte("sums"))
+	req, _ := http.NewRequestWithContext(context.Background(), "HEAD", origin.URL+"/x/releases/latest", nil)
+	resp, err := nt.do(req, 5*time.Second, true)
+	if err != nil || resp.StatusCode != 302 || !strings.HasSuffix(resp.Header.Get("Location"), "/tag/v9.9.9") {
+		t.Fatal(err, resp)
+	}
+	resp.Body.Close()
+	if direct.Load() != 1 || hits.Load() != 1 || !strings.Contains(log.String(), "直连出错") {
+		t.Fatal(direct.Load(), hits.Load(), log.String())
+	}
+
+	nt, hits, _ = directThenPXY(t)
+	origin, direct = resetDirect(t, []byte("sums"))
+	if s, err := fetchTextVia(context.Background(), nt, origin.URL+"/SHA256SUMS"); err != nil || s != "sums" || direct.Load() != 1 {
+		t.Fatal(s, err, direct.Load())
+	}
+
+	nt, hits, _ = directThenPXY(t)
+	origin, direct = resetDirect(t, []byte("bin"))
+	if err := waitRelease(context.Background(), nt, origin.URL+"/", io.Discard); err != nil || direct.Load() != 1 || hits.Load() != 2 {
+		t.Fatal(err, direct.Load(), hits.Load())
+	}
+}
+
+// socks5h (common in ALL_PROXY) is taken as socks5: Go 1.22's Transport
+// would otherwise speak HTTP CONNECT to the SOCKS port on every request.
+func TestSocks5hProxy(t *testing.T) {
+	clearProxyEnv(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	first := make(chan byte, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		b := make([]byte, 1)
+		c.Read(b)
+		first <- b[0]
+		c.Close()
+	}()
+	t.Setenv("ALL_PROXY", "socks5h://"+ln.Addr().String())
+	u, k := envProxy("github.com")
+	if u == nil || u.Scheme != "socks5" || k != "ALL_PROXY" {
+		t.Fatal(u, k)
+	}
+	nt := newUpgradeNet(context.Background())
+	if nt.note() != "经代理 socks5://"+ln.Addr().String()+" (ALL_PROXY)" {
+		t.Fatal(nt.note())
+	}
+	req, _ := http.NewRequest("GET", "http://example.invalid/", nil)
+	nt.client(2 * time.Second).Do(req)
+	select {
+	case b := <-first:
+		if b != 5 {
+			t.Fatalf("the proxy got %q, not a SOCKS5 greeting", b)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the proxy was never dialed")
 	}
 }

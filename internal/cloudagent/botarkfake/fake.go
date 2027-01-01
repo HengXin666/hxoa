@@ -61,11 +61,20 @@ type Fake struct {
 	drop    int
 	subs    map[*sub]bool
 	noEvt   bool
+	paused  bool
 }
 
-// Post is one message a caller sent.
+// Pause stops AutoStep's steps while on; Step still moves replies.
+func (f *Fake) Pause(on bool) {
+	f.mu.Lock()
+	f.paused = on
+	f.mu.Unlock()
+}
+
+// Post is one message a caller sent, and when it arrived.
 type Post struct {
 	Account, Session, Text string
+	At                     time.Time
 }
 
 type pending struct {
@@ -98,16 +107,21 @@ func New(token string) *Fake {
 // Start runs AutoStep when set; the func it returns stops it.
 func (f *Fake) Start() func() {
 	done := make(chan struct{})
-	if f.AutoStep > 0 {
+	if d := f.AutoStep; d > 0 {
 		go func() {
-			t := time.NewTicker(f.AutoStep)
+			t := time.NewTicker(d)
 			defer t.Stop()
 			for {
 				select {
 				case <-done:
 					return
 				case <-t.C:
-					f.Step()
+					f.mu.Lock()
+					paused := f.paused
+					f.mu.Unlock()
+					if !paused {
+						f.Step()
+					}
 				}
 			}
 		}()
@@ -315,7 +329,7 @@ func (f *Fake) post(account, session, text string) string {
 	id := f.next("m")
 	at := f.now()
 	f.msgs[k] = append(f.msgs[k], obj{"id": id, "role": "user", "text": text, "createdAt": at})
-	f.Posts = append(f.Posts, Post{account, session, text})
+	f.Posts = append(f.Posts, Post{account, session, text, time.Now()})
 	steps := f.defaultReply(text)
 	if f.Hark {
 		steps = f.harkReply(text)

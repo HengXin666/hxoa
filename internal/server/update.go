@@ -134,9 +134,7 @@ func assetName() string { return "hxoad-" + runtime.GOOS + "-" + runtime.GOARCH 
 func latestFromRedirect(ctx context.Context, nt *upgradeNet) (*release, error) {
 	base := "https://github.com/" + updateRepo + "/releases/"
 	req, _ := http.NewRequestWithContext(ctx, "HEAD", base+"latest", nil)
-	c := nt.client(20 * time.Second)
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Do(req)
+	resp, err := nt.do(req, 20*time.Second, true)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +152,7 @@ func latestFromAPI(ctx context.Context, nt *upgradeNet) (*release, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "hxoad")
-	resp, err := nt.client(20 * time.Second).Do(req)
+	resp, err := nt.do(req, 20*time.Second, false)
 	if err != nil {
 		return nil, err
 	}
@@ -270,8 +268,12 @@ func downloadResume(ctx context.Context, url, dst string, progress io.Writer) er
 	return downloadVia(ctx, nil, url, dst, progress)
 }
 
-// errStalled is an attempt that got no byte for downloadIdle.
-var errStalled = errors.New("stalled")
+// errStalled is an attempt that got no byte for downloadIdle; errCutShort
+// one whose connection ended before the whole body.
+var (
+	errStalled  = errors.New("stalled")
+	errCutShort = errors.New("cut short")
+)
 
 // downloadVia is downloadResume on an upgrade's route: a direct attempt that
 // stalls switches the route to HX-PXY when one answers, for one more try.
@@ -283,7 +285,7 @@ func downloadVia(ctx context.Context, nt *upgradeNet, url, dst string, progress 
 			break
 		}
 		fmt.Fprintf(progress, "%s 第 %d/%d 次下载中断: %v\n", time.Now().Format("15:04:05"), try, downloadTries, err)
-		if errors.Is(err, errStalled) && !switched && nt.stalled(ctx, progress) {
+		if transportErr(err) && !switched && nt.fallback(ctx, progress, directWhy(err)) {
 			switched = true
 			try-- // the proxy gets its own tries
 		}
@@ -369,7 +371,7 @@ func fetchRange(ctx context.Context, hc *http.Client, url, dst string, progress 
 		}
 		if done {
 			if total > 0 && have < total {
-				return fmt.Errorf("连接提前结束 (%d/%d 字节)", have, total)
+				return fmt.Errorf("连接提前结束 (%d/%d 字节)%w", have, total, quiet(errCutShort))
 			}
 			return nil
 		}

@@ -132,6 +132,10 @@ type CloudReply struct {
 	Error    string         `json:"error,omitempty"`    // BotArk's error on a failed turn
 	Progress *CloudProgress `json:"progress,omitempty"` // the dispatched agent's, on a changed read
 	FP       string         `json:"fp,omitempty"`       // fingerprint of reply and progress, for changed=
+	// MessageID is the task message's id when it was asked for by the id a
+	// new session answered with before its task went out (see CloudItem.Connecting).
+	MessageID  string `json:"message_id,omitempty"`
+	Connecting int64  `json:"connecting,omitempty"` // the task waits for the agent to connect, since (unix ms)
 }
 
 // CloudSent answers a send or a new session.
@@ -188,6 +192,10 @@ type CloudItem struct {
 	Progress  *CloudProgress `json:"progress,omitempty"`
 	Unmatched bool           `json:"unmatched,omitempty"` // pending, though an assistant message follows it (claimed by an earlier send)
 	Children  []CloudChild   `json:"children,omitempty"`  // agents the dispatched agent dispatched in turn
+	// Connecting is set while a new session's task waits for its agent to
+	// connect with the minted token (since, unix ms); MessageID is then a
+	// stand-in id that keeps working once the task has gone out.
+	Connecting int64 `json:"connecting,omitempty"`
 }
 
 // CloudChild is one agent a dispatched agent dispatched, in one line.

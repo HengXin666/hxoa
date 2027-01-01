@@ -244,9 +244,10 @@ func (s *Server) cloudWorkspaces(c *reqCtx, cc cloudCaller) []proto.CloudWorkspa
 
 // cloudInit renders the first message of a new session for c's caller: with
 // a workspace it mints a token there, read only when the caller is, and held
-// to the caller's paths in its own workspace, and the message opens with that
-// token's connection prompt, the same text the panel gives for a new token;
-// without one there is no prompt and the message is the task alone.
+// to the caller's paths in its own workspace, and the message is that
+// token's connection prompt and nothing else, the same text the panel gives
+// for a new token (the task follows once the agent connects); without one
+// there is no prompt and the task is the only message.
 func (s *Server) cloudInit(c *reqCtx, ws *Workspace) cloudagent.InitFunc {
 	return func(agentName, title string) (cloudagent.InitPrompt, error) {
 		var ip cloudagent.InitPrompt
@@ -299,6 +300,14 @@ func (s *Server) mintCloudToken(c *reqCtx, ws *Workspace, agentName string) (*To
 	}
 	s.tokenEvent("created", t, ws)
 	return t, nil
+}
+
+// cloudConnected tells the plugin a token authenticated: the first call with
+// a token minted for a new session sends that session's task.
+func (s *Server) cloudConnected(tokID string) {
+	if svc, _, err := s.cloud(); err == nil {
+		svc.Connected(tokID)
+	}
 }
 
 // cloudSaw feeds a dispatched agent's hxoa calls to its dispatcher's view.

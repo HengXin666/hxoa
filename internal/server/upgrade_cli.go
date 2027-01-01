@@ -90,6 +90,7 @@ func upgrade(tag string, wait bool, out io.Writer) error {
 	// only when no bytes arrive for downloadIdle.
 	ctx := context.Background()
 	nt := newUpgradeNet(ctx)
+	nt.log = out
 	if tag == "" {
 		r, err := latestReleaseVia(ctx, nt)
 		if err != nil {
@@ -112,6 +113,9 @@ func upgrade(tag string, wait bool, out io.Writer) error {
 	}
 	defer lf.Close()
 	progress := io.MultiWriter(out, lf)
+	nt.mu.Lock()
+	nt.log = progress
+	nt.mu.Unlock()
 	newBin := filepath.Join(dir, "hxoad")
 	if wait {
 		if err := waitRelease(ctx, nt, base, progress); err != nil {
@@ -177,7 +181,7 @@ func fetchTextVia(ctx context.Context, nt *upgradeNet, url string) (string, erro
 
 func get(ctx context.Context, nt *upgradeNet, url string) (int, []byte, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	resp, err := nt.client(time.Minute).Do(req)
+	resp, err := nt.do(req, time.Minute, false)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -196,7 +200,7 @@ func waitRelease(ctx context.Context, nt *upgradeNet, base string, progress io.W
 	ready := func(name string) bool {
 		req, _ := http.NewRequestWithContext(ctx, "GET", base+name, nil)
 		req.Header.Set("Range", "bytes=0-0")
-		resp, err := nt.client(20 * time.Second).Do(req)
+		resp, err := nt.do(req, 20*time.Second, false)
 		if err != nil {
 			return false
 		}

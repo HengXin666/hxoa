@@ -214,7 +214,7 @@ func (f *Fake) events(w http.ResponseWriter, r *http.Request) {
 }
 
 // Knobs are the smoke run's controls, all POST /_fake/<knob>.
-var Knobs = []string{"step", "drop?n=", "lose", "kill", "down?on=1|0", "lock?account=", "status?account=&status=", "groups", "calls", "hark?on=1|0", "fail502?account=&on=1|0", "accounts?n="}
+var Knobs = []string{"step", "drop?n=", "lose", "kill", "down?on=1|0", "lock?account=", "status?account=&status=", "groups", "calls", "hark?on=1|0", "fail502?account=&on=1|0", "accounts?n=", "posts"}
 
 // control serves the knobs; an unknown one is 404 with the list.
 func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +264,9 @@ func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 	case "accounts":
 		n, _ := strconv.Atoi(q.Get("n"))
 		f.ManyAccounts(n)
+	case "posts":
+		write(w, 200, f.Sent())
+		return
 	case "calls":
 		f.mu.Lock()
 		defer f.mu.Unlock()
