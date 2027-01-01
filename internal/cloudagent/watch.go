@@ -251,6 +251,9 @@ func (h *hub) diff(k string, up []entry) string {
 		case !ok && harmless(up[from:], i, stand):
 		case !ok:
 			return "漏了消息 " + u.msg.ID
+		case c.msg.Role != u.msg.Role && echoOfSend(c, u, up, stand):
+			// BotArk echoes a send as a user message under its reply's id;
+			// upstream has the reply there. Not a missed event.
 		case c.msg.Role != u.msg.Role:
 			return "消息 " + u.msg.ID + " 的角色不同"
 		case c.busy && !u.busy:
@@ -263,6 +266,24 @@ func (h *hub) diff(k string, up []entry) string {
 		return "缓存与上游没有共同的消息"
 	}
 	return ""
+}
+
+// echoOfSend is a cached user message under a reply's id whose text is one of
+// our sends: BotArk's send echo, which upstream keeps as the reply.
+func echoOfSend(c, u entry, up []entry, stand map[string]bool) bool {
+	if c.msg.Role != "user" || u.msg.Role != "assistant" {
+		return false
+	}
+	t := strings.TrimSpace(c.msg.Text)
+	if stand["text:"+t] {
+		return true
+	}
+	for _, x := range up { // the real copy of the send is upstream under its own id
+		if x.msg.Role == "user" && x.msg.ID != c.msg.ID && strings.TrimSpace(x.msg.Text) == t {
+			return true
+		}
+	}
+	return false
 }
 
 // harmless is an upstream message the cache may lack without having missed
