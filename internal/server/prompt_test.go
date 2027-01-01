@@ -38,7 +38,7 @@ func legacyPrompt(s *Server, ws *Workspace, t *Token) string {
 			"1. 按 home 库 AGENTS.md, 用 hxoa -H 读和这次任务相关的契约与说明\n" +
 			"2. 按项目库 AGENTS.md 的规则做; 进子目录或别的仓库前, 先读那里的 AGENTS.md\n" +
 			"3. 做了会影响其他模块的决定, 用 hxoa -H 写回 home 库\n\n" +
-			"stderr 出现 \"# ...\" 提示你读过的文件被改了 (两处都算) 时, 先重新读再继续。"
+			"hxoa 会在 stderr 用 \"# ...\" 提示你读过的文件被别人改了 (两处都算); 看到就重读那个文件再改。"
 	} else {
 		p += "连上后 hxoa ls 就能看到我的文件; 进入任何目录, 必须读取并严格遵从 AGENTS.md 规范 (除非用户明确要求拒绝)"
 	}
