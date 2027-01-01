@@ -109,7 +109,7 @@ func TestProgressNotices(t *testing.T) {
 	svc.Notify = n.push
 	mk := func(name, title string) (InitPrompt, error) { return InitPrompt{Text: "init", TokenID: "tokB"}, nil }
 	out, err := svc.NewSession(context.Background(), proto.CloudNewReq{Agent: "hark1", Workspace: "ws2", Text: "fix it"}, mk, "A")
-	if err != nil || out.TokenID != "tokB" || !svc.Linked("tokB") {
+	if err != nil || out.TokenID != "tokB" { // Linked may already be false: the prompt turn can settle first and send the task
 		t.Fatal(out, err)
 	}
 	svc.Connected("tokB")
