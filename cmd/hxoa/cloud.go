@@ -149,7 +149,7 @@ func (cc *cloudCmd) session(t cloudTarget) (cloudTarget, error) {
 		for _, a := range list {
 			ids = append(ids, a.ID+" ("+a.Name+")")
 		}
-		return t, &exitErr{4, "没有云 Agent " + t.agent + "; " + cloudHint + "; 可用的: " + strings.Join(ids, ", ")}
+		return t, &exitErr{4, "没有云 Agent " + t.agent + "; " + cloudHint + "; 可用的: " + idList(ids)}
 	}
 	if len(hits) > 1 {
 		var gws []string

@@ -115,12 +115,15 @@ type release struct {
 
 // latestRelease asks the GitHub API and, when it refuses (60 calls an hour
 // per IP, often used up on shared cloud IPs), follows the releases/latest redirect.
-func latestRelease(ctx context.Context) (*release, error) {
-	r, err := latestFromAPI(ctx)
+func latestRelease(ctx context.Context) (*release, error) { return latestReleaseVia(ctx, nil) }
+
+// latestReleaseVia is latestRelease on an upgrade's route; nil is the default one.
+func latestReleaseVia(ctx context.Context, nt *upgradeNet) (*release, error) {
+	r, err := latestFromAPI(ctx, nt)
 	if err == nil {
 		return r, nil
 	}
-	if r2, err2 := latestFromRedirect(ctx); err2 == nil {
+	if r2, err2 := latestFromRedirect(ctx, nt); err2 == nil {
 		return r2, nil
 	}
 	return nil, err
@@ -128,10 +131,11 @@ func latestRelease(ctx context.Context) (*release, error) {
 
 func assetName() string { return "hxoad-" + runtime.GOOS + "-" + runtime.GOARCH }
 
-func latestFromRedirect(ctx context.Context) (*release, error) {
+func latestFromRedirect(ctx context.Context, nt *upgradeNet) (*release, error) {
 	base := "https://github.com/" + updateRepo + "/releases/"
 	req, _ := http.NewRequestWithContext(ctx, "HEAD", base+"latest", nil)
-	c := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := nt.client(20 * time.Second)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
@@ -146,11 +150,11 @@ func latestFromRedirect(ctx context.Context) (*release, error) {
 	return &release{tag: tag, asset: base + "download/" + tag + "/" + assetName(), notes: loc}, nil
 }
 
-func latestFromAPI(ctx context.Context) (*release, error) {
+func latestFromAPI(ctx context.Context, nt *upgradeNet) (*release, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "hxoad")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := nt.client(20 * time.Second).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -263,12 +267,26 @@ const downloadTries = 3
 // bytes arrive for downloadIdle, and each retry resumes where it stopped.
 // Progress lines go to progress. A failed download leaves dst for a later resume.
 func downloadResume(ctx context.Context, url, dst string, progress io.Writer) error {
+	return downloadVia(ctx, nil, url, dst, progress)
+}
+
+// errStalled is an attempt that got no byte for downloadIdle.
+var errStalled = errors.New("stalled")
+
+// downloadVia is downloadResume on an upgrade's route: a direct attempt that
+// stalls switches the route to HX-PXY when one answers, for one more try.
+func downloadVia(ctx context.Context, nt *upgradeNet, url, dst string, progress io.Writer) error {
 	var err error
+	switched := false
 	for try := 1; try <= downloadTries; try++ {
-		if err = fetchRange(ctx, url, dst, progress); err == nil || ctx.Err() != nil {
+		if err = fetchRange(ctx, nt.client(0), url, dst, progress); err == nil || ctx.Err() != nil {
 			break
 		}
 		fmt.Fprintf(progress, "%s 第 %d/%d 次下载中断: %v\n", time.Now().Format("15:04:05"), try, downloadTries, err)
+		if errors.Is(err, errStalled) && !switched && nt.stalled(ctx, progress) {
+			switched = true
+			try-- // the proxy gets its own tries
+		}
 	}
 	if err != nil {
 		return err
@@ -280,7 +298,7 @@ func downloadResume(ctx context.Context, url, dst string, progress io.Writer) er
 	return nil
 }
 
-func fetchRange(ctx context.Context, url, dst string, progress io.Writer) error {
+func fetchRange(ctx context.Context, hc *http.Client, url, dst string, progress io.Writer) error {
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
@@ -296,7 +314,7 @@ func fetchRange(ctx context.Context, url, dst string, progress io.Writer) error 
 	defer idle.Stop()
 	stalled := func(err error) error {
 		if ctx.Err() != nil && !idle.Stop() {
-			return fmt.Errorf("%v 内没收到数据", downloadIdle)
+			return fmt.Errorf("%v 内没收到数据%w", downloadIdle, quiet(errStalled))
 		}
 		return err
 	}
@@ -304,7 +322,7 @@ func fetchRange(ctx context.Context, url, dst string, progress io.Writer) error 
 	if have > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return stalled(err)
 	}
@@ -426,3 +444,11 @@ func builtAfter(a, b string) bool {
 	sb, err2 := os.Stat(b)
 	return err1 == nil && err2 == nil && sa.ModTime().After(sb.ModTime())
 }
+
+// quiet wraps err so %w keeps it for errors.Is without printing it.
+func quiet(err error) error { return quietErr{err} }
+
+type quietErr struct{ err error }
+
+func (q quietErr) Error() string { return "" }
+func (q quietErr) Unwrap() error { return q.err }

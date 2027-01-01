@@ -120,6 +120,9 @@ func TestExecOutputs(t *testing.T) {
 	if code != 0 || out != "echo: hi\n" || !strings.Contains(errs, "工具 search running") || f.newReq.Agent != "hark1" || f.newReq.Workspace != "" || f.newReq.NoWorkspace {
 		t.Fatal(code, out, errs, f.newReq)
 	}
+	if f.sendReq != nil {
+		t.Fatal("exec without -r/-c sent to the agent's current session instead of opening a new one", f.sendReq)
+	}
 	f = &fakeHxoad{agents: []proto.CloudAgent{hark}, replies: replySteps(done("echo: hi"))}
 	out, _, code = runExec(t, f, "--output-format", "json", "-C", "wsB", "hi")
 	var res map[string]any

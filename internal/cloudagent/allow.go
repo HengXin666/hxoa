@@ -2,6 +2,7 @@ package cloudagent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/HengXin666/hxoa/internal/proto"
@@ -56,7 +57,7 @@ func denied(msg string, allowed []proto.CloudAgent) *Error {
 		ids = append(ids, a.ID+" ("+a.Name+")")
 	}
 	if len(ids) > 0 {
-		msg += "; 可用的: " + strings.Join(ids, ", ")
+		msg += "; 可用的: " + idList(ids)
 	} else {
 		msg += "; 现在没有可调度的云 Agent"
 	}
@@ -225,4 +226,12 @@ func (s *Service) SetGroups(ctx context.Context, id string, groups []string) (Pa
 		return PanelWorkspace{}, err
 	}
 	return s.PanelWorkspace(ctx, id, false)
+}
+
+// idList names at most 10 agents, then how many more; a BotArk may have hundreds.
+func idList(ids []string) string {
+	if len(ids) <= 10 {
+		return strings.Join(ids, ", ")
+	}
+	return strings.Join(ids[:10], ", ") + fmt.Sprintf(" 等 %d 个 (hxoa cloud agents 列出全部)", len(ids))
 }

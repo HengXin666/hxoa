@@ -15,6 +15,7 @@ import (
 func cloudSetup(t *testing.T) (*Server, http.Handler, *http.ServeMux, *botarkfake.Fake, *Token) {
 	t.Helper()
 	cloudagent.PollEvery = 5 * time.Millisecond
+	cloudagent.TurnQuiet, cloudagent.EmptyQuiet = 20*time.Millisecond, 50*time.Millisecond
 	s, _ := remoteServer(t)
 	ws, err := s.Store.AddWorkspace("W", t.TempDir(), false, false)
 	if err != nil {
@@ -101,9 +102,18 @@ func TestCloudAgentAdminAndNewSessionWithWorkspace(t *testing.T) {
 		t.Fatal(sent)
 	}
 	msg := sent[0].Text
-	head, text, ok := strings.Cut(msg, "\n\n---\n\n")
-	if !ok || text != "look at docs" || !strings.Contains(head, "Hark") || !strings.Contains(head, "修登录页") || !strings.Contains(head, nt.Secret) || strings.Contains(head, tok.Secret) {
+	// exactly the panel's prompt for that token, a blank line, then the task
+	if want := s.tokenPrompt(nws, nt) + "\n\nlook at docs"; msg != want {
+		t.Fatalf("first message:\n%s\n--- want ---\n%s", msg, want)
+	}
+	head := strings.TrimSuffix(msg, "\n\nlook at docs")
+	if !strings.Contains(head, nt.Secret) || strings.Contains(head, tok.Secret) || strings.Contains(msg, "---") {
 		t.Fatal(msg)
+	}
+	for _, relay := range []string{"hxoa 发给你", "云 Agent", "转发", "Hark", "修登录页"} {
+		if strings.Contains(head, relay) {
+			t.Fatalf("first message mentions %q: %s", relay, head)
+		}
 	}
 	if !strings.Contains(head, "只读") {
 		t.Fatal("connect prompt must carry the copied scope", head)
@@ -123,18 +133,40 @@ func TestCloudAgentAdminAndNewSessionWithWorkspace(t *testing.T) {
 	}
 }
 
-func TestCloudPromptSection(t *testing.T) {
-	if !isPromptSection("cloud") {
-		t.Fatal("cloud section missing")
+func TestCloudNoWorkspaceIsTaskOnly(t *testing.T) {
+	if isPromptSection("cloud") {
+		t.Fatal("the cloud section is gone: a new session opens with the connection prompt")
 	}
-	got := cloudPrompt(shippedPrompt("cloud"), map[string]string{"agent_name": "Dot", "session_title": "x", "connect": ""})
-	if !strings.Contains(got, "Dot") || strings.HasSuffix(got, "\n") || strings.Contains(got, "{{") {
-		t.Fatalf("%q", got)
+	s, h, admin, f, tok := cloudSetup(t)
+	bk := cloudBotark(t, s, f)
+	cloudDo(admin, "", "POST", "/api/cloud-agent/gateways", `{"name":"b","base":"`+bk.URL+`","token":"bak_good"}`)
+	cloudDo(admin, "", "PUT", "/api/cloud-agent", `{"enabled":true}`)
+	code, out := cloudDo(h, tok.Secret, "POST", "/v1/cloud/sessions", `{"agent":"hark1","no_workspace":true,"text":"just the task"}`)
+	if code != 200 || out["token_id"] != nil {
+		t.Fatal(code, out)
 	}
-	s, _ := remoteServer(t)
-	for _, p := range s.promptPreviews(nil) {
-		if p.Key != "cloud" && strings.Contains(p.Text, "云 Agent 插件") {
-			t.Fatal("cloud leaked into the connection prompt", p.Key)
+	if sent := f.Sent(); len(sent) != 1 || sent[0].Text != "just the task" {
+		t.Fatalf("%+v", sent)
+	}
+}
+
+// Each exec-style new session is its own BotArk project, never the agent's current one.
+func TestCloudNewSessionIsNewEveryTime(t *testing.T) {
+	s, h, admin, f, tok := cloudSetup(t)
+	bk := cloudBotark(t, s, f)
+	cloudDo(admin, "", "POST", "/api/cloud-agent/gateways", `{"name":"b","base":"`+bk.URL+`","token":"bak_good"}`)
+	cloudDo(admin, "", "PUT", "/api/cloud-agent", `{"enabled":true}`)
+	seen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		code, out := cloudDo(h, tok.Secret, "POST", "/v1/cloud/sessions", `{"agent":"hark1","no_workspace":true,"text":"t"}`)
+		if code != 200 || out["session"] == "s0" || seen[out["session"].(string)] {
+			t.Fatal(code, out)
+		}
+		seen[out["session"].(string)] = true
+	}
+	for _, p := range f.Sent() {
+		if p.Session == "s0" {
+			t.Fatal("sent to the current session", p)
 		}
 	}
 }

@@ -256,7 +256,10 @@ type CloudHealth struct {
 	Silent    bool           `json:"silent,omitempty"` // no event for long while replies are pending
 	Desync    *CloudDesync   `json:"desync,omitempty"`
 	Accounts  []CloudAccount `json:"accounts,omitempty"`
-	Cache     CloudCache     `json:"cache"`
+	// OtherAccounts counts the gateway's accounts status leaves out: those
+	// this token has not used, and those outside the allowed groups.
+	OtherAccounts int        `json:"other_accounts,omitempty"`
+	Cache         CloudCache `json:"cache"`
 }
 
 // CloudStatus answers GET /v1/cloud/status.

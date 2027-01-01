@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/HengXin666/hxoa/internal/proto"
 )
@@ -44,7 +45,14 @@ func (p *pendStore) owner(gw, mid, tok string) (*item, bool) {
 
 // outcome matches mid in a session's list against the session's tracked sends.
 func (s *Service) outcome(gw, key string, list []entry, mid string) Outcome {
-	return outcomeOf(list, mid, s.pend.tracked(gw, key))
+	st := turnState{now: time.Now()}
+	s.mu.Lock()
+	h := s.hubs[gw]
+	s.mu.Unlock()
+	if h != nil {
+		st.busy = h.busyIn(key)
+	}
+	return outcomeOf(list, mid, s.pend.tracked(gw, key), st)
 }
 
 // CheckReply refuses a reply read of a message another sender sent, or of

@@ -32,6 +32,9 @@ type sessEntry struct {
 }
 
 func (e *sessEntry) put(x entry) {
+	if x.seen.IsZero() {
+		x.seen = time.Now()
+	}
 	if e.filling {
 		e.buf = append(e.buf, x)
 		return
@@ -76,12 +79,39 @@ func accountOf(key string) string {
 
 // upsert puts x in list by id: a new id goes last, a known one is replaced,
 // except that a stale running delta never reopens a finished reply.
+//
+// A send's stand-in (local) never replaces anything. BotArk's Hark send
+// answers with the id of the reply, and echoes the sent message under that
+// id as a user message: when the reply arrives with the same id, the user
+// entry stays, as a stand-in, with the reply right after it; an echo after
+// the reply is dropped. A new assistant message ends any earlier one still
+// streaming: BotArk does not always send the last delta of a message when
+// the agent moves on to the next.
 func upsert(list []entry, x entry) []entry {
+	real, ph := -1, -1
 	for i := range list {
 		if list[i].msg.ID != x.msg.ID {
 			continue
 		}
-		old := list[i]
+		if list[i].local {
+			ph = i
+		} else if real < 0 {
+			real = i
+		}
+	}
+	switch {
+	case x.local && (real >= 0 || ph >= 0):
+		return list
+	case x.local:
+		return capped(append(list, x))
+	case real >= 0 && list[real].msg.Role != x.msg.Role:
+		if list[real].msg.Role == "assistant" {
+			return list
+		}
+		list[real].local = true
+		return capped(insertAt(endStreams(list, x), real+1, x))
+	case real >= 0:
+		old := list[real]
 		if x.delta && x.busy && !old.busy && old.msg.Role == "assistant" {
 			return list
 		}
@@ -91,14 +121,64 @@ func upsert(list []entry, x entry) []entry {
 		if len(x.msg.Tools) == 0 && len(old.msg.Tools) > 0 {
 			x.msg.Tools = settleTools(old.msg.Tools, x.busy)
 		}
-		list[i] = x
+		if !old.seen.IsZero() && (x.seen.IsZero() || x.msg.Text == old.msg.Text && x.busy == old.busy && len(x.msg.Tools) == len(old.msg.Tools)) {
+			x.seen = old.seen
+		}
+		list[real] = x
+		return list
+	case ph >= 0 && x.msg.Role == "user":
+		list[ph] = x
+		return list
+	case ph >= 0:
+		list[ph].seen = x.seen
+		return capped(insertAt(endStreams(list, x), ph+1, x))
+	}
+	return capped(append(endStreams(list, x), x))
+}
+
+// endStreams settles the still-streaming messages a new assistant message x follows.
+func endStreams(list []entry, x entry) []entry {
+	if x.msg.Role != "assistant" {
 		return list
 	}
-	list = append(list, x)
+	for i := range list {
+		if e := &list[i]; e.delta && e.busy && e.msg.Role == "assistant" && e.msg.ID != x.msg.ID {
+			e.busy = false
+			e.msg.Tools = settleTools(e.msg.Tools, false)
+		}
+	}
+	return list
+}
+
+func insertAt(list []entry, i int, x entry) []entry {
+	return append(list[:i:i], append([]entry{x}, list[i:]...)...)
+}
+
+func capped(list []entry) []entry {
 	if len(list) > CacheDepth {
 		list = list[len(list)-CacheDepth:]
 	}
 	return list
+}
+
+// visible is list as a log shows it: a stand-in whose id BotArk gave to the
+// reply shows as the sent message with no id (BotArk's events never carry
+// its own).
+func visible(list []entry) []entry {
+	real := map[string]bool{}
+	for _, e := range list {
+		if !e.local {
+			real[e.msg.ID] = true
+		}
+	}
+	out := make([]entry, 0, len(list))
+	for _, e := range list {
+		if e.local && real[e.msg.ID] {
+			e.msg.ID = ""
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func settleTools(in []proto.CloudTool, busy bool) []proto.CloudTool {
@@ -111,6 +191,27 @@ func settleTools(in []proto.CloudTool, busy bool) []proto.CloudTool {
 		}
 	}
 	return out
+}
+
+// stamp dates what a read brought: as before when the cache had it unchanged,
+// now when it is new or changed since, and by its own time on a first read.
+func stamp(list, was []entry, now time.Time) {
+	old := map[string]entry{}
+	for _, e := range was {
+		if !e.local {
+			old[e.msg.ID] = e
+		}
+	}
+	for i := range list {
+		e := &list[i]
+		if o, ok := old[e.msg.ID]; ok && o.msg.Text == e.msg.Text && o.busy == e.busy {
+			e.seen = o.seen
+		} else if len(was) > 0 {
+			e.seen = now
+		} else if e.msg.CreatedAt > 0 {
+			e.seen = time.UnixMilli(e.msg.CreatedAt)
+		}
+	}
 }
 
 // deltaEntry is a message_delta (full text so far) as an assistant message.
@@ -175,6 +276,7 @@ func (h *hub) messages(ctx context.Context, account, session string) ([]entry, e
 	e.filling = false
 	if err == nil {
 		list := order(normalizeAll(rows))
+		stamp(list, e.list, time.Now())
 		for _, x := range e.buf {
 			list = upsert(list, x)
 		}
@@ -270,7 +372,7 @@ func (h *hub) sent(k, id, text string, mark int) {
 	if e == nil || id == "" || e.has(id) {
 		return
 	}
-	x := entry{msg: proto.CloudMessage{ID: id, Role: "user", Text: text}}
+	x := entry{msg: proto.CloudMessage{ID: id, Role: "user", Text: text}, local: true, seen: time.Now()}
 	if e.filling {
 		e.buf = append(e.buf, x)
 		return
@@ -278,7 +380,7 @@ func (h *hub) sent(k, id, text string, mark int) {
 	if mark < 0 || mark > len(e.list) {
 		mark = len(e.list)
 	}
-	e.list = append(e.list[:mark:mark], append([]entry{x}, e.list[mark:]...)...)
+	e.list = insertAt(e.list, mark, x)
 	h.notifyLocked()
 }
 

@@ -48,7 +48,9 @@ type hub struct {
 	groups    []obj
 	accounts  map[string]obj
 	locked    map[string]bool
-	activity  map[string]string // account/session -> what the agent is doing
+	activity  map[string]string    // account/session -> what the agent is doing
+	activeAt  map[string]time.Time // account/session -> when activity last said busy
+	quietAt   map[string]time.Time // account/session -> when a settle is due for a turn going quiet
 	sess      map[string]*sessEntry
 	flights   map[string]*flight
 	projects  map[string]projCache
@@ -62,7 +64,7 @@ type hub struct {
 
 func newHub(svc *Service, g Gateway) *hub {
 	return &hub{svc: svc, g: g, state: streamIdle, sess: map[string]*sessEntry{}, flights: map[string]*flight{},
-		projects: map[string]projCache{}, sending: map[string][]string{}, made: map[string]madeSess{}, activity: map[string]string{}, changed: make(chan struct{}),
+		projects: map[string]projCache{}, sending: map[string][]string{}, made: map[string]madeSess{}, activity: map[string]string{}, activeAt: map[string]time.Time{}, changed: make(chan struct{}),
 		stats: proto.CloudCache{Upstream: map[string]int64{}}}
 }
 
@@ -231,8 +233,13 @@ func (h *hub) onEvent(ev sseEvent) {
 		k := str(d["accountId"]) + "/" + firstStr(d, "projectId", "conversationId")
 		if d["busy"] == true {
 			h.activity[k] = clip(str(d["text"]), 120)
+			h.activeAt[k] = time.Now()
 		} else {
 			delete(h.activity, k)
+			delete(h.activeAt, k)
+		}
+		if h.sess[k] != nil {
+			dirty = append(dirty, k) // a turn waiting on it may end now
 		}
 	case "message_delta":
 		if d["done"] == true {
@@ -319,6 +326,14 @@ func (h *hub) setSnapLocked(s obj) {
 		}
 	}
 	h.locked = lockedAccounts(s)
+}
+
+// busyIn reports BotArk saying the agent is at work in session k.
+func (h *hub) busyIn(k string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at, ok := h.activeAt[k]
+	return ok && time.Since(at) < ActivityStale
 }
 
 // upLocked reports a live stream; the caller holds h.mu.

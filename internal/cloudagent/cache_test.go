@@ -10,8 +10,16 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
+// health is the first gateway's whole health, every account listed.
 func health(svc *Service) proto.CloudHealth {
-	return svc.Status(context.Background(), "", "").Gateways[0]
+	g := svc.Store.Gateways()[0]
+	svc.mu.Lock()
+	h := svc.hubs[g.ID]
+	svc.mu.Unlock()
+	if h == nil {
+		return proto.CloudHealth{ID: g.ID, Name: g.Name, Stream: streamIdle}
+	}
+	return h.health()
 }
 
 // A loop of reads costs one upstream call; the reply then arrives by events.

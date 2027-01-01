@@ -30,6 +30,19 @@ type Fake struct {
 	// Reply gives the successive states of the reply to text; nil is a
 	// running tool, then "echo: <last line>".
 	Reply func(text string) []obj
+	// Hark makes sends behave like BotArk's Hark platform: the send answers
+	// with the reply's id (responseMessageId) and echoes the sent text as a
+	// user message under that id, while the transcript keeps the sent message
+	// under its own id; the default reply is an empty placeholder whose last
+	// delta never comes, then a short conclusion, then a long report, each its
+	// own message, with activity events around the turn.
+	Hark bool
+	// Fail502, when set, answers POST /accounts/{id}/projects for these
+	// accounts with Cloudflare's plain "error code: 502" and creates nothing.
+	Fail502 map[string]bool
+	// QuotaAllDelay makes GET /quota (which BotArk answers by asking every
+	// account upstream) this slow.
+	QuotaAllDelay time.Duration
 	// AutoStep, when set before Start, steps every reply on a timer.
 	AutoStep time.Duration
 	// PingEvery is the stream's keepalive comment interval.
@@ -58,8 +71,10 @@ type Post struct {
 type pending struct {
 	key, account, session string
 	id                    string
+	ids                   map[int]string // message slot -> id; slot 0 is id
 	steps                 []obj
 	at                    int // next step; the message is in msgs once at > 0
+	hark                  bool
 }
 
 type evt struct {
@@ -200,6 +215,33 @@ func (f *Fake) TwoGroups() {
 	f.emit(obj{"type": "snapshot", "snapshot": f.snapshot()})
 }
 
+// ManyAccounts adds n accounts bulk1..bulkN, each the active account of its
+// own bot in group grp_bulk (批量), with a quota, and announces the snapshot.
+func (f *Fake) ManyAccounts(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Quota == nil {
+		f.Quota = map[string]any{}
+	}
+	has := false
+	for _, g := range f.Groups {
+		has = has || g["id"] == "grp_bulk"
+	}
+	if !has {
+		f.Groups = append(f.Groups, obj{"id": "grp_bulk", "name": "批量"})
+	}
+	for i := 1; i <= n; i++ {
+		id := "bulk" + strconv.Itoa(i)
+		if f.Accounts[id] != nil {
+			continue
+		}
+		f.Accounts[id] = obj{"id": id, "platformId": "hark", "handle": id + "@x", "status": "online"}
+		f.Bots = append(f.Bots, obj{"id": "bot_" + id, "name": "Bulk" + strconv.Itoa(i), "platformId": "hark", "activeAccountId": id, "activeSessionId": "b0", "groupId": "grp_bulk"})
+		f.Quota[id] = map[string]any{"dailyUsed": float64(i), "dailyLimit": float64(1000)}
+	}
+	f.emit(obj{"type": "snapshot", "snapshot": f.snapshot()})
+}
+
 // SetStatus changes an account's status and emits a status event.
 func (f *Fake) SetStatus(account, status string) {
 	f.mu.Lock()
@@ -249,6 +291,22 @@ func (f *Fake) defaultReply(text string) []obj {
 	}
 }
 
+// harkReply is Hark's shape of a turn; keys starting with _ steer Step: _m
+// is the message slot, _done ends that message, _silent changes the
+// transcript without an event.
+func (f *Fake) harkReply(text string) []obj {
+	line := strings.TrimSpace(text)
+	if i := strings.LastIndex(line, "\n"); i >= 0 {
+		line = line[i+1:]
+	}
+	return []obj{
+		{"_m": 0, "role": "assistant", "text": "", "toolCalls": []any{obj{"name": "search", "status": "running"}}},
+		{"_m": 0, "_silent": true, "role": "assistant", "text": "", "toolCalls": []any{obj{"name": "search", "status": "completed"}}},
+		{"_m": 1, "_done": true, "role": "assistant", "text": "结论: " + line},
+		{"_m": 2, "_done": true, "role": "assistant", "text": "报告: " + line + "\n第二行\n第三行"},
+	}
+}
+
 func (f *Fake) post(account, session, text string) string {
 	if f.msgs == nil {
 		f.msgs = map[string][]obj{}
@@ -259,11 +317,20 @@ func (f *Fake) post(account, session, text string) string {
 	f.msgs[k] = append(f.msgs[k], obj{"id": id, "role": "user", "text": text, "createdAt": at})
 	f.Posts = append(f.Posts, Post{account, session, text})
 	steps := f.defaultReply(text)
+	if f.Hark {
+		steps = f.harkReply(text)
+	}
 	if f.Reply != nil {
 		steps = f.Reply(text)
 	}
+	rid := f.next("r")
 	if len(steps) > 0 {
-		f.pending = append(f.pending, &pending{key: k, account: account, session: session, id: f.next("r"), steps: steps})
+		f.pending = append(f.pending, &pending{key: k, account: account, session: session, id: rid, ids: map[int]string{0: rid}, steps: steps, hark: f.Hark})
+	}
+	if f.Hark {
+		// BotArk's Hark send: the echo and the answer carry the reply's id, and the echo names the project as its botId
+		f.emit(obj{"type": "message", "botId": session, "message": obj{"id": rid, "botId": session, "accountId": account, "role": "user", "text": text, "createdAt": at}})
+		return rid
 	}
 	// like BotArk: the sent message goes out without its project
 	f.emit(obj{"type": "message", "botId": "hark1", "message": obj{"id": id, "accountId": account, "role": "user", "text": text, "createdAt": at}})
@@ -278,15 +345,24 @@ func (f *Fake) Step() {
 		if p.at >= len(p.steps) {
 			continue
 		}
-		m := obj{}
-		for key, v := range p.steps[p.at] {
-			m[key] = v
+		step := p.steps[p.at]
+		slot, _ := step["_m"].(int)
+		id, ok := p.ids[slot]
+		if !ok {
+			id = f.next("r")
+			p.ids[slot] = id
 		}
-		m["id"] = p.id
+		m := obj{}
+		for key, v := range step {
+			if !strings.HasPrefix(key, "_") {
+				m[key] = v
+			}
+		}
+		m["id"] = id
 		list := f.msgs[p.key]
 		found := false
 		for i := range list {
-			if list[i]["id"] == p.id {
+			if list[i]["id"] == id {
 				m["createdAt"] = list[i]["createdAt"]
 				list[i], found = m, true
 			}
@@ -295,16 +371,34 @@ func (f *Fake) Step() {
 			m["createdAt"] = f.now()
 			f.msgs[p.key] = append(list, m)
 		}
-		p.at++
-		done := p.at == len(p.steps)
-		ev := obj{"type": "message_delta", "accountId": p.account, "projectId": p.session, "messageId": "hark_" + p.id, "text": m["text"], "full": true, "done": done}
-		if tc, ok := m["toolCalls"]; ok {
-			ev["tools"] = tc
+		if p.hark && p.at == 0 {
+			f.emit(obj{"type": "activity", "accountId": p.account, "projectId": p.session, "conversationId": p.session, "busy": true, "text": "Thinking"})
 		}
-		f.emit(ev)
+		p.at++
+		last := p.at == len(p.steps)
+		done := last
+		if p.hark {
+			done = step["_done"] == true
+		}
+		if step["_silent"] != true {
+			ev := obj{"type": "message_delta", "accountId": p.account, "projectId": p.session, "messageId": "hark_" + id, "text": m["text"], "full": true, "done": done}
+			if tc, ok := m["toolCalls"]; ok {
+				ev["tools"] = tc
+			}
+			f.emit(ev)
+		}
 		if done {
-			f.spend(p.account)
-			f.emit(obj{"type": "message", "botId": "hark1", "message": obj{"id": "hark_" + p.id, "accountId": p.account, "role": "bot", "text": m["text"], "createdAt": m["createdAt"]}})
+			if last {
+				f.spend(p.account)
+			}
+			bot := "hark1"
+			if p.hark {
+				bot = p.session
+			}
+			f.emit(obj{"type": "message", "botId": bot, "message": obj{"id": "hark_" + id, "accountId": p.account, "role": "bot", "text": m["text"], "createdAt": m["createdAt"]}})
+		}
+		if p.hark && last {
+			f.emit(obj{"type": "activity", "accountId": p.account, "projectId": p.session, "conversationId": p.session, "busy": false})
 		}
 	}
 }

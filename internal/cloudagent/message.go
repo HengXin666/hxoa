@@ -28,9 +28,11 @@ func Redact(s string) string {
 // entry is a normalized message plus what matching needs beyond the wire shape.
 type entry struct {
 	msg    proto.CloudMessage
-	busy   bool   // a tool or the job is still running
-	failed string // the error BotArk recorded on it
-	delta  bool   // from a message_delta event
+	busy   bool      // a tool or the job is still running
+	failed string    // the error BotArk recorded on it
+	delta  bool      // from a message_delta event
+	local  bool      // stands in for a sent message whose id BotArk gave to the reply (Hark: responseMessageId)
+	seen   time.Time // when hxoad last saw it change; zero for an old message read from upstream
 }
 
 func toolStatus(s string) string {
@@ -125,48 +127,100 @@ func order(list []entry) []entry {
 	return out
 }
 
-// match finds the reply to messageID in an ordered list: the id itself when it
-// is a reply, else, pairing by order, the first assistant message after it
-// that no earlier tracked send has claimed. after reports an assistant
-// message after it at all, so a refused match can be told from none yet.
-func match(list []entry, messageID string, tracked map[string]bool) (e entry, ok, after bool) {
-	messageID = canon(messageID)
-	claimed := map[int]bool{}
+// Turn-end knobs; tests shorten them. BotArk may answer one send with
+// several assistant messages (Hark: an empty placeholder, a short conclusion,
+// then a long report), so a turn nothing has ended yet is done only when it
+// is quiet: no running tool or stream, the agent not reported busy, and no
+// change for TurnQuiet (EmptyQuiet when it has no text at all).
+var (
+	TurnQuiet     = 10 * time.Second
+	EmptyQuiet    = 2 * time.Minute
+	ActivityStale = 10 * time.Minute // a busy activity report older than this no longer holds a turn open
+)
+
+// turn is the assistant messages answering one send, in order.
+type turn struct {
+	list   []entry
+	closed bool // a later message (a user message or another send's reply) ends it
+}
+
+// match finds the turn answering messageID in an ordered list. BotArk's send
+// answers with the id of the reply's first assistant message on Hark and of
+// the sent message elsewhere: an assistant message with the id starts the
+// turn; else the sent message does, and pairing by order, the turn is the
+// next run of assistant messages no earlier tracked send has claimed
+// (untracked user messages in between do not count). Several tracked sends
+// queued before one run take one message each, the last one the rest. after
+// reports assistant messages after a sent message that all went to earlier
+// sends, so a refused match can be told from none yet.
+func match(list []entry, messageID string, tracked map[string]bool) (t turn, ok, after bool) {
+	mid := canon(messageID)
+	claims := func(id string) bool { return id == mid || tracked[id] }
+	anchor := map[string]int{}
 	for i, x := range list {
-		mine := x.msg.ID == messageID
-		if mine && x.msg.Role == "assistant" {
-			return x, true, true
-		}
-		if x.msg.Role != "user" || !mine && !tracked[x.msg.ID] {
-			continue
-		}
-		for j := i + 1; j < len(list); j++ {
-			if list[j].msg.Role != "assistant" {
-				continue
+		if x.msg.Role == "assistant" && !x.local {
+			if _, seen := anchor[x.msg.ID]; !seen {
+				anchor[x.msg.ID] = i
 			}
-			after = after || mine
-			if claimed[j] {
-				continue
-			}
-			claimed[j] = true
-			if mine {
-				return list[j], true, true
-			}
-			break
-		}
-		if mine {
-			return entry{}, false, after
 		}
 	}
-	return entry{}, false, false
+	starts := func(j int) bool { // another tracked send's reply starts at j
+		id := list[j].msg.ID
+		return claims(id) && anchor[id] == j
+	}
+	runEnd := func(i int) int {
+		j := i
+		for j < len(list) && list[j].msg.Role == "assistant" && (j == i || !starts(j)) {
+			j++
+		}
+		return j
+	}
+	if i, found := anchor[mid]; found {
+		j := runEnd(i)
+		return turn{list: list[i:j], closed: j < len(list)}, true, true
+	}
+	var queue []string
+	for i := 0; i < len(list); {
+		x := list[i]
+		if x.msg.Role == "user" {
+			if _, hasReply := anchor[x.msg.ID]; claims(x.msg.ID) && !hasReply {
+				queue = append(queue, x.msg.ID)
+			}
+			i++
+			continue
+		}
+		j := runEnd(i)
+		if starts(i) { // that send's own reply
+			i = j
+			continue
+		}
+		run := list[i:j]
+		for k, id := range queue {
+			var part turn
+			switch {
+			case k >= len(run):
+			case k < len(queue)-1:
+				part = turn{list: run[k : k+1], closed: true}
+			default:
+				part = turn{list: run[k:], closed: j < len(list)}
+			}
+			if id == mid {
+				return part, part.list != nil, true
+			}
+		}
+		queue = nil
+		i = j
+	}
+	return turn{}, false, false
 }
 
 // Outcome is where the reply to one message stands.
 type Outcome struct {
 	Reply   *proto.CloudMessage
 	Pending bool
-	Failed  string // BotArk's error on a finished reply
-	After   bool   // no reply yet, though an assistant message follows (claimed by an earlier send)
+	Failed  string    // BotArk's error on a finished reply
+	After   bool      // no reply yet, though an assistant message follows (claimed by an earlier send)
+	until   time.Time // pending only until this, when nothing changes before
 }
 
 // Wire is the outcome as agents get it.
@@ -174,15 +228,64 @@ func (o Outcome) Wire() proto.CloudReply {
 	return proto.CloudReply{Pending: o.Pending, Reply: o.Reply, Error: o.Failed}
 }
 
-func outcomeOf(list []entry, messageID string, tracked map[string]bool) Outcome {
-	e, ok, after := match(list, messageID, tracked)
+// turnState is what the session says beyond its messages.
+type turnState struct {
+	now  time.Time
+	busy bool // BotArk reports the agent busy in this session
+}
+
+// joined is a turn as one reply: its non-empty texts, a blank line apart, and
+// all its tools; the id is its last message's.
+func joined(t turn) proto.CloudMessage {
+	last := t.list[len(t.list)-1]
+	m := proto.CloudMessage{ID: last.msg.ID, Role: "assistant", CreatedAt: t.list[0].msg.CreatedAt}
+	var texts []string
+	for _, e := range t.list {
+		if strings.TrimSpace(e.msg.Text) != "" {
+			texts = append(texts, e.msg.Text)
+		}
+		m.Tools = append(m.Tools, e.msg.Tools...)
+	}
+	m.Text = strings.Join(texts, "\n\n")
+	return m
+}
+
+func outcomeOf(list []entry, messageID string, tracked map[string]bool, st turnState) Outcome {
+	t, ok, after := match(list, messageID, tracked)
 	if !ok {
 		return Outcome{Pending: true, After: after}
 	}
-	m := e.msg
-	o := Outcome{Reply: &m, Pending: e.busy}
-	if !e.busy {
-		o.Failed = e.failed
+	m := joined(t)
+	o := Outcome{Reply: &m}
+	var busy bool
+	var changed time.Time
+	for _, e := range t.list {
+		busy = busy || e.busy
+		if e.seen.After(changed) {
+			changed = e.seen
+		}
+	}
+	last := t.list[len(t.list)-1]
+	switch {
+	case busy:
+		o.Pending = true
+	case last.failed != "":
+		o.Failed = last.failed
+	case t.closed:
+	case st.busy:
+		o.Pending = true
+	default:
+		need := TurnQuiet
+		if strings.TrimSpace(m.Text) == "" {
+			need = EmptyQuiet
+		}
+		if st.now.IsZero() {
+			st.now = time.Now()
+		}
+		o.Pending = !changed.IsZero() && st.now.Sub(changed) < need
+		if o.Pending {
+			o.until = changed.Add(need)
+		}
 	}
 	return o
 }

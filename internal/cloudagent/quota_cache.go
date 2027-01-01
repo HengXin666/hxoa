@@ -144,6 +144,60 @@ func (b *quotaBook) read(ctx context.Context, c *Client, ids []string, refresh b
 	return out
 }
 
+// readEach is read that fetches each missing or stale account on its own,
+// at most 8 at a time, and gives up waiting when ctx ends.
+func (b *quotaBook) readEach(ctx context.Context, c *Client, ids []string) quotaView {
+	b.mu.Lock()
+	var need []string
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if e := b.rows[id]; e == nil || time.Since(e.at) >= QuotaMaxAge {
+			need = append(need, id)
+		}
+	}
+	marks := map[string]int{}
+	for k, v := range b.marks {
+		marks[k] = v
+	}
+	b.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sem := make(chan struct{}, 8)
+		var wg sync.WaitGroup
+		for _, id := range need {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(id string) {
+				defer func() { <-sem; wg.Done() }()
+				b.once(context.WithoutCancel(ctx), id, func() {
+					if !b.fresh(id) {
+						b.fetchOne(context.WithoutCancel(ctx), c, id, marks[id])
+					}
+				})
+			}(id)
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := quotaView{rows: map[string]accountQuota{}}
+	for id := range seen {
+		if e := b.rows[id]; e != nil {
+			out.rows[id] = e.q
+		}
+	}
+	return out
+}
+
 func (b *quotaBook) empty() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

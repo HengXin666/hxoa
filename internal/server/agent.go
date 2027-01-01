@@ -15,7 +15,7 @@ import (
 
 // ServerVersion is a var so release builds set it with -ldflags -X
 // (scripts/ci-build.sh); scripts/ci-version.sh rewrites this line.
-var ServerVersion = "hxoad/2.40.0"
+var ServerVersion = "hxoad/2.40.1"
 
 type Server struct {
 	Store  *Store

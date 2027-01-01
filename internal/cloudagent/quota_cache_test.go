@@ -125,3 +125,34 @@ func TestChangedLongPoll(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+// With hundreds of accounts, status lists the ones this token used, counts the
+// rest, reads quota only for those listed and never the whole /quota.
+func TestStatusListsUsedAccountsFast(t *testing.T) {
+	svc, f, _ := setup(t)
+	f.ManyAccounts(758) // 759 with acc1
+	f.Quota["acc1"] = map[string]any{"dailyUsed": 5.0, "dailyLimit": 10.0}
+	f.QuotaAllDelay = 3 * time.Second // what asking all 759 upstream costs
+	autostep(t, f)
+	ctx := context.Background()
+	if _, err := svc.Send(ctx, proto.CloudSendReq{Agent: "Bulk7", Text: "hi", Wait: 5}, "A"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	st := svc.Status(ctx, "A", "")
+	took := time.Since(start)
+	g := st.Gateways[0]
+	if took > 2*time.Second || len(g.Accounts) != 1 || g.Accounts[0].ID != "bulk7" || g.OtherAccounts != 758 {
+		t.Fatalf("%v %+v other=%d", took, g.Accounts, g.OtherAccounts)
+	}
+	if len(g.Accounts[0].Quota) == 0 || g.Accounts[0].Quota[0].Used != 7 {
+		t.Fatalf("quota %+v", g.Accounts[0])
+	}
+	if f.Calls("GET quota") != 0 || f.Calls("GET quota/bulk7") != 1 || f.Calls("GET quota/acc1") != 0 {
+		t.Fatal("quota reads", f.Calls("GET quota"), f.Calls("GET quota/bulk7"))
+	}
+	if st := svc.Status(ctx, "B", ""); len(st.Gateways[0].Accounts) != 0 || st.Gateways[0].OtherAccounts != 759 {
+		t.Fatalf("another token used none: %+v", st.Gateways[0].Accounts)
+	}
+	t.Logf("status with 759 accounts: %v", took)
+}

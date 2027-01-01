@@ -118,6 +118,9 @@ func (cc *cloudCmd) status() error {
 			}
 			fmt.Printf("  账号 %s %s %s %s%s%s\n", a.ID, firstNonEmpty(a.Name, "-"), firstNonEmpty(a.Platform, "-"), firstNonEmpty(a.Status, "-"), quotaLine(a), lock)
 		}
+		if g.OtherAccounts > 0 {
+			fmt.Printf("  另有 %d 个账号没列出 (本令牌没发过, 或分组没开放); 各组账号与额度看面板「云 Agent」\n", g.OtherAccounts)
+		}
 		if g.Stream != "idle" {
 			c := g.Cache
 			var up []string

@@ -20,8 +20,8 @@ type InitPrompt struct {
 // InitFunc renders the init prompt for a cloud agent and a session title.
 type InitFunc func(agentName, title string) (InitPrompt, error)
 
-// Joiner sits between the init prompt and the caller's text.
-const Joiner = "\n\n---\n\n"
+// Joiner sits between the connection prompt and the caller's task: one blank line.
+const Joiner = "\n\n"
 
 // NewSession opens a session on the agent's account, sends the init prompt
 // (joined with text) as one message and follows its reply for from.
@@ -32,7 +32,7 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 	}
 	withInit := req.Init == nil || *req.Init
 	if req.Workspace != "" && !withInit {
-		return proto.CloudSent{}, badRequest("workspace 要和初始化提示词一起用, 去掉 init: false")
+		return proto.CloudSent{}, badRequest("workspace 要和连接提示一起发, 去掉 init: false")
 	}
 	h := s.hubFor(g)
 	account, name := strings.TrimSpace(req.Account), ""
@@ -65,7 +65,7 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 	}
 	session, err := h.client().CreateProject(ctx, account, req.Title)
 	if err != nil {
-		return proto.CloudSent{}, upstreamErr(err, account)
+		return proto.CloudSent{}, upstreamErr(err, account, "建会话")
 	}
 	h.created(account, session)
 	if bot.ID != "" {
@@ -98,7 +98,7 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 		if ip.Undo != nil {
 			ip.Undo()
 		}
-		return proto.CloudSent{}, upstreamErr(err, account)
+		return proto.CloudSent{}, upstreamErr(err, account, "发消息")
 	}
 	if ip.TokenID != "" {
 		s.Link(ip.TokenID, from, g.ID, t.key(), name)

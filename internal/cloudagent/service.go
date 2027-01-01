@@ -3,6 +3,7 @@ package cloudagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -221,7 +222,7 @@ func (s *Service) agent(ctx context.Context, g Gateway, key string) (proto.Cloud
 	if len(ids) == 0 {
 		return proto.CloudAgent{}, notFound("网关 " + g.Name + " 上没有云 Agent " + key + ", 这条网关上还没有任何云 Agent: 先在 BotArk 里加一个")
 	}
-	return proto.CloudAgent{}, notFound("网关 " + g.Name + " 上没有云 Agent " + key + "; " + TargetHint + "; 可用的: " + strings.Join(ids, ", ") + " (hxoa cloud agents 列出)")
+	return proto.CloudAgent{}, notFound("网关 " + g.Name + " 上没有云 Agent " + key + "; " + TargetHint + "; 可用的: " + idList(ids) + map[bool]string{true: " (hxoa cloud agents 列出)"}[len(ids) <= 10])
 }
 
 // Sessions lists an account's sessions; an agent id or name means its account.
@@ -281,11 +282,24 @@ func (h *hub) checkAccount(account string) error {
 	return nil
 }
 
-// upstreamErr turns BotArk's lock refusal into the same clear error.
-func upstreamErr(err error, account string) error {
+// upstreamErr turns BotArk's lock refusal into the same clear error, and a
+// gateway error (Cloudflare's "error code: 502", no answer) into one that
+// names the account and the step that failed.
+func upstreamErr(err error, account, step string) error {
 	var e *Error
-	if errors.As(err, &e) && e.Upstream == LockedCode {
+	if !errors.As(err, &e) {
+		return err
+	}
+	if e.Upstream == LockedCode {
 		return lockedErr(firstOf(account, "这个"))
+	}
+	if e.Gateway() && step != "" {
+		how := "没有应答"
+		if !e.noAnswer {
+			how = fmt.Sprintf("HTTP %d", e.HTTP)
+		}
+		return &Error{Status: 502, Code: proto.CodeCloudAgent, HTTP: e.HTTP, noAnswer: e.noAnswer,
+			Msg: fmt.Sprintf("BotArk 给账号 %s %s失败 (%s), 换个 Agent 或稍后再试", firstOf(account, "?"), step, how)}
 	}
 	return err
 }
@@ -335,7 +349,7 @@ func (s *Service) Send(ctx context.Context, req proto.CloudSendReq, from string)
 		got, err = c.PostProject(ctx, account, session, req.Text)
 	}
 	if err != nil {
-		return proto.CloudSent{}, upstreamErr(err, account)
+		return proto.CloudSent{}, upstreamErr(err, account, "发消息")
 	}
 	if got.session != session {
 		mark = -1
@@ -384,11 +398,16 @@ func (s *Service) Reply(ctx context.Context, t Target, messageID string) (Outcom
 	if err := s.accountAllowed(ctx, t.Gateway, t.Account); err != nil {
 		return Outcome{}, err
 	}
-	list, err := s.hubFor(t.Gateway).messages(ctx, t.Account, t.Session)
+	h := s.hubFor(t.Gateway)
+	list, err := h.messages(ctx, t.Account, t.Session)
 	if err != nil {
 		return Outcome{}, err
 	}
-	return s.outcome(t.Gateway.ID, t.key(), list, messageID), nil
+	o := s.outcome(t.Gateway.ID, t.key(), list, messageID)
+	if !o.Pending {
+		s.settleItems(h, t.key()) // a turn that ended by going quiet has no event to settle it
+	}
+	return o, nil
 }
 
 // Messages is the newest messages of a session, 50 by default and 200 at most.
@@ -404,6 +423,7 @@ func (s *Service) Messages(ctx context.Context, t Target, limit int) ([]proto.Cl
 	if err != nil {
 		return nil, err
 	}
+	list = visible(list)
 	if len(list) > limit {
 		list = list[len(list)-limit:]
 	}
@@ -426,10 +446,19 @@ func (s *Service) Stop(ctx context.Context, t Target) (proto.CloudStopped, error
 	return proto.CloudStopped{OK: ok, Unsupported: !ok}, nil
 }
 
+// StatusQuotaBudget bounds the quota reads of one status call; an account
+// whose reading is not back by then shows a timeout instead.
+var StatusQuotaBudget = 1500 * time.Millisecond
+
 // Status is every gateway's health and the sender's followed items;
 // filter, when set, keeps items of that agent, account or account/session.
+// A gateway lists only the accounts of allowed groups that tok's sends used,
+// with their quota, and counts the rest: a BotArk can hold hundreds.
 func (s *Service) Status(ctx context.Context, tok, filter string) proto.CloudStatus {
 	out := proto.CloudStatus{Gateways: []proto.CloudHealth{}, Items: []proto.CloudItem{}}
+	mine := s.pend.mine(tok)
+	qctx, cancel := context.WithTimeout(ctx, StatusQuotaBudget)
+	defer cancel()
 	for _, g := range s.Store.Gateways() {
 		s.mu.Lock()
 		h := s.hubs[g.ID]
@@ -439,10 +468,25 @@ func (s *Service) Status(ctx context.Context, tok, filter string) proto.CloudSta
 			continue
 		}
 		hl := h.health()
-		s.withQuota(ctx, g, hl.Accounts)
+		used := map[string]bool{}
+		for _, it := range mine {
+			if it.Gateway == g.ID {
+				used[it.Account] = true
+			}
+		}
+		allowed := s.allowedAccounts(qctx, g)
+		var keep []proto.CloudAccount
+		for _, a := range hl.Accounts {
+			if used[a.ID] && (allowed == nil || allowed[a.ID]) {
+				keep = append(keep, a)
+			}
+		}
+		hl.OtherAccounts = len(hl.Accounts) - len(keep)
+		hl.Accounts = keep
+		s.withQuota(qctx, g, hl.Accounts)
 		out.Gateways = append(out.Gateways, hl)
 	}
-	for _, it := range s.pend.mine(tok) {
+	for _, it := range mine {
 		if filter == "" || filter == it.Agent || filter == it.Account || filter == it.where() || canon(filter) == it.MessageID {
 			if it.State == "pending" {
 				it.Unmatched = s.unmatched(it)
@@ -454,7 +498,26 @@ func (s *Service) Status(ctx context.Context, tok, filter string) proto.CloudSta
 	return out
 }
 
-// withQuota fills each account's quota from the gateway's book.
+// allowedAccounts is the accounts bots of allowed groups use; nil when every group is.
+func (s *Service) allowedAccounts(ctx context.Context, g Gateway) map[string]bool {
+	if g.Groups == nil {
+		return nil
+	}
+	out := map[string]bool{}
+	all, ok, err := s.roster(ctx, g)
+	if err != nil {
+		return out
+	}
+	for i, a := range all {
+		if ok[i] && a.Account != "" {
+			out[a.Account] = true
+		}
+	}
+	return out
+}
+
+// withQuota fills each account's quota from the gateway's book, reading
+// only these accounts (never the whole /quota, which asks every account).
 func (s *Service) withQuota(ctx context.Context, g Gateway, list []proto.CloudAccount) {
 	if len(list) == 0 {
 		return
@@ -463,10 +526,12 @@ func (s *Service) withQuota(ctx context.Context, g Gateway, list []proto.CloudAc
 	for _, a := range list {
 		ids = append(ids, a.ID)
 	}
-	v := s.quotas(g).read(ctx, g.client(s.HTTP), ids, false)
+	v := s.quotas(g).readEach(ctx, g.client(s.HTTP), ids)
 	for i := range list {
 		if r, ok := v.rows[list[i].ID]; ok {
 			list[i].Quota, list[i].QuotaError = r.meters, r.err
+		} else if ctx.Err() != nil {
+			list[i].QuotaError = "额度读取超时"
 		} else if v.err != "" {
 			list[i].QuotaError = v.err
 		}

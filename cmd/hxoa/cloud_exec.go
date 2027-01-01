@@ -214,12 +214,12 @@ func defaultAgent(list []proto.CloudAgent, key string) (proto.CloudAgent, error)
 		case 1:
 			return list[0], nil
 		}
-		return proto.CloudAgent{}, usage("有多个云 Agent, 用 -a 选一个: " + strings.Join(ids, ", "))
+		return proto.CloudAgent{}, usage("有多个云 Agent, 用 -a 选一个: " + idList(ids))
 	}
 	hits := pickAgent(list, key)
 	switch len(hits) {
 	case 0:
-		return proto.CloudAgent{}, &exitErr{4, "没有云 Agent " + key + "; 可用的: " + strings.Join(ids, ", ")}
+		return proto.CloudAgent{}, &exitErr{4, "没有云 Agent " + key + "; 可用的: " + idList(ids)}
 	case 1:
 		return hits[0], nil
 	}
@@ -263,4 +263,12 @@ func (cc *cloudCmd) bareSession(id string) (cloudTarget, string, error) {
 		return cloudTarget{}, "", &exitErr{4, "找不到会话 " + id + ": 写 --resume <账号>/<会话> (hxoa cloud status 列出你开过的)"}
 	}
 	return cloudTarget{}, "", usage("会话 " + id + " 在多个账号上: " + strings.Join(where, ", ") + "; 写 --resume <账号>/<会话>")
+}
+
+// idList names at most 10 agents, then how many more; a BotArk may have hundreds.
+func idList(ids []string) string {
+	if len(ids) <= 10 {
+		return strings.Join(ids, ", ")
+	}
+	return strings.Join(ids[:10], ", ") + fmt.Sprintf(" 等 %d 个 (hxoa cloud agents 列出全部)", len(ids))
 }

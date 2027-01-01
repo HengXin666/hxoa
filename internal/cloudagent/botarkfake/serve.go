@@ -35,6 +35,12 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.events(w, r)
 		return
 	}
+	if route == "GET quota" && len(p) == 1 {
+		f.mu.Lock()
+		d := f.QuotaAllDelay
+		f.mu.Unlock()
+		time.Sleep(d)
+	}
 	var body obj
 	if r.Method == "POST" {
 		json.NewDecoder(r.Body).Decode(&body)
@@ -92,6 +98,12 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, obj{"ok": true, "accountId": p[1], "projects": rows})
 	case len(p) == 3 && p[0] == "accounts" && p[2] == "projects" && r.Method == "POST":
 		if f.locked(w, p[1]) {
+			return
+		}
+		if f.Fail502[p[1]] {
+			w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
+			w.WriteHeader(502)
+			w.Write([]byte("error code: 502"))
 			return
 		}
 		id := f.next("s")
@@ -202,7 +214,7 @@ func (f *Fake) events(w http.ResponseWriter, r *http.Request) {
 }
 
 // Knobs are the smoke run's controls, all POST /_fake/<knob>.
-var Knobs = []string{"step", "drop?n=", "lose", "kill", "down?on=1|0", "lock?account=", "status?account=&status=", "groups", "calls"}
+var Knobs = []string{"step", "drop?n=", "lose", "kill", "down?on=1|0", "lock?account=", "status?account=&status=", "groups", "calls", "hark?on=1|0", "fail502?account=&on=1|0", "accounts?n="}
 
 // control serves the knobs; an unknown one is 404 with the list.
 func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +250,20 @@ func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 		f.SetStatus(q.Get("account"), q.Get("status"))
 	case "groups":
 		f.TwoGroups()
+	case "hark":
+		f.mu.Lock()
+		f.Hark = q.Get("on") != "0"
+		f.mu.Unlock()
+	case "fail502":
+		f.mu.Lock()
+		if f.Fail502 == nil {
+			f.Fail502 = map[string]bool{}
+		}
+		f.Fail502[q.Get("account")] = q.Get("on") != "0"
+		f.mu.Unlock()
+	case "accounts":
+		n, _ := strconv.Atoi(q.Get("n"))
+		f.ManyAccounts(n)
 	case "calls":
 		f.mu.Lock()
 		defer f.mu.Unlock()
