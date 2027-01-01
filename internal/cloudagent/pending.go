@@ -26,6 +26,7 @@ var (
 type item struct {
 	Tok string `json:"tok"`
 	proto.CloudItem
+	handoff
 	checked time.Time // last reconcile
 	quiet   bool      // had its one check for passing ExpectQuiet
 }
@@ -39,6 +40,7 @@ type link struct {
 	Key      string              `json:"key"`
 	Agent    string              `json:"agent"`
 	Depth    int                 `json:"depth,omitempty"` // its dispatcher's depth plus one
+	Seen     int64               `json:"seen,omitempty"`  // when the token first authenticated (unix ms)
 	Progress proto.CloudProgress `json:"progress"`
 }
 
@@ -54,12 +56,13 @@ type pendStore struct {
 	items   []*item
 	links   map[string]*link // by minted token id
 	waiting map[string]int   // sender -> open waits, which take its notices
+	posting map[string]bool  // gw+" "+stand-in id -> its task is being posted now
 	changed chan struct{}
 	dirty   bool
 }
 
 func openPend(dir string) *pendStore {
-	p := &pendStore{path: filepath.Join(dir, PendingFile), links: map[string]*link{}, waiting: map[string]int{}, changed: make(chan struct{})}
+	p := &pendStore{path: filepath.Join(dir, PendingFile), links: map[string]*link{}, waiting: map[string]int{}, posting: map[string]bool{}, changed: make(chan struct{})}
 	if dir == "" {
 		p.path = ""
 		return p
@@ -102,7 +105,7 @@ func (p *pendStore) add(it *item) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, x := range p.items {
-		if x.Gateway == it.Gateway && x.MessageID == it.MessageID {
+		if x.Gateway == it.Gateway && x.is(it.MessageID) {
 			return
 		}
 	}
@@ -192,7 +195,7 @@ func (p *pendStore) update(gw, mid string, fn func(*item) bool) (item, bool, boo
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, x := range p.items {
-		if x.Gateway == gw && x.MessageID == mid {
+		if x.Gateway == gw && x.is(mid) {
 			if !fn(x) {
 				return *x, false, false
 			}
@@ -267,7 +270,7 @@ func (s *Service) WaitItems(ctx context.Context, tok string, ids []string, d tim
 	if len(ids) == 0 {
 		for _, x := range p.items {
 			if x.Tok == tok && x.State == "pending" {
-				want[x.MessageID] = true
+				want[firstOf(x.Alias, x.MessageID)] = true
 			}
 		}
 	}
@@ -282,7 +285,7 @@ func (s *Service) WaitItems(ctx context.Context, tok string, ids []string, d tim
 		p.mu.Lock()
 		out := proto.CloudWaited{Items: []proto.CloudItem{}, Done: true}
 		for _, x := range p.items {
-			if x.Tok == tok && want[x.MessageID] {
+			if x.Tok == tok && (want[x.MessageID] || x.Alias != "" && want[x.Alias]) {
 				out.Items = append(out.Items, x.CloudItem)
 				out.Done = out.Done && x.State != "pending"
 			}

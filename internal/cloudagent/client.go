@@ -26,6 +26,8 @@ type Error struct {
 	Code     string
 	Msg      string
 	Upstream string // BotArk's own error code, when it answered one
+	HTTP     int    // the status BotArk (or the gateway in front of it) answered
+	noAnswer bool   // the call got no answer at all
 }
 
 func (e *Error) Error() string { return e.Msg }
@@ -55,8 +57,38 @@ func (g Gateway) client(hc *http.Client) *Client {
 
 type obj = map[string]any
 
+// GetRetries are the waits before each extra try of a GET that met a gateway
+// error or no answer; POSTs are never sent twice, since the first may have
+// created a session or sent a message. Tests shorten them.
+var GetRetries = []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
+
+// gatewayStatus is a status the gateway in front of BotArk (Cloudflare)
+// answers when BotArk itself did not: bad gateway, unavailable, timeouts.
+func gatewayStatus(code int) bool {
+	return code == 502 || code == 503 || code == 504 || code >= 520 && code <= 530
+}
+
+// Gateway reports an error from the gateway in front of BotArk, or no answer at all.
+func (e *Error) Gateway() bool { return e.Upstream == "" && (e.noAnswer || gatewayStatus(e.HTTP)) }
+
 // do calls BotArk and decodes its JSON; a failure never carries the token.
+// A GET that meets a gateway error or no answer is tried again, per GetRetries.
 func (c *Client) do(ctx context.Context, method, path string, body any) (obj, error) {
+	for i := 0; ; i++ {
+		out, err := c.do1(ctx, method, path, body)
+		e, ok := err.(*Error)
+		if err == nil || method != http.MethodGet || !ok || !e.Gateway() || i >= len(GetRetries) || ctx.Err() != nil {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return out, err
+		case <-time.After(GetRetries[i]):
+		}
+	}
+}
+
+func (c *Client) do1(ctx context.Context, method, path string, body any) (obj, error) {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -78,7 +110,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (obj, er
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, &Error{Status: 502, Code: proto.CodeCloudAgent, Msg: "连不上云端: " + strings.ReplaceAll(err.Error(), c.Token, "***")}
+		return nil, &Error{Status: 502, Code: proto.CodeCloudAgent, noAnswer: true, Msg: "连不上云端: " + strings.ReplaceAll(err.Error(), c.Token, "***")}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -87,7 +119,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (obj, er
 	if resp.StatusCode < 300 && jerr == nil && out["ok"] != false {
 		return out, nil
 	}
-	e := &Error{Status: 502, Code: proto.CodeCloudAgent}
+	e := &Error{Status: 502, Code: proto.CodeCloudAgent, HTTP: resp.StatusCode}
 	msg := ""
 	if eo, ok := out["error"].(map[string]any); ok {
 		msg, e.Upstream = str(eo["message"]), str(eo["code"])
@@ -100,6 +132,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (obj, er
 	e.Msg = fmt.Sprintf("云端接口返回 %d", resp.StatusCode)
 	if msg != "" {
 		e.Msg += ": " + msg
+	} else if jerr != nil && gatewayStatus(resp.StatusCode) {
+		// not BotArk's JSON: the gateway in front of it (Cloudflare "error code: 502") answered
+		e.Msg = fmt.Sprintf("BotArk 前面的网关返回 HTTP %d", resp.StatusCode)
+		if t := strings.TrimSpace(string(raw)); t != "" && len(t) <= 80 && !strings.Contains(t, "<") {
+			e.Msg += " (" + t + ")"
+		}
 	}
 	if resp.StatusCode < 300 {
 		e.Msg = "云端回复不是预期的 JSON"

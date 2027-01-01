@@ -12,7 +12,7 @@ import { Skeleton } from "@hx/ui/ui/skeleton";
 import { Switch } from "@hx/ui/ui/switch";
 import { api, type CloudAgent, type CloudGateway } from "@/lib/api";
 import { hrefOf, navigate } from "@/lib/routes";
-import { PROMPT_PREVIEWS } from "@/components/prompts/PromptsView";
+import { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import { useConfirm } from "@/components/confirm";
 import CloudGroupsView from "@/components/cloud/CloudGroupsView";
 import { Mono } from "@/components/ui/mono";
@@ -83,7 +83,7 @@ export default function CloudAgentView({ run, gateway }: { run: Run; gateway?: s
   }
 
   const selected = v?.gateways.find((g) => g.id === gateway);
-  const promptHref = hrefOf({ kind: "prompts", section: "cloud", preview: PROMPT_PREVIEWS[0] });
+  const promptHref = hrefOf({ kind: "prompts", section: PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS[0] });
 
   return (
     <section className="grid gap-6">
@@ -151,16 +151,15 @@ export default function CloudAgentView({ run, gateway }: { run: Run; gateway?: s
 
           <div className="bg-card flex flex-wrap items-center gap-4 rounded-xl border p-5 text-sm">
             <div className="min-w-0 flex-1">
-              <div className="font-medium">初始化提示词</div>
+              <div className="font-medium">新会话的第一条消息</div>
               <p className="text-muted-foreground mt-1 leading-relaxed">
-                新建会话时的第一条消息, 和连接提示的各段在同一处改。变量: <Mono>{"{{agent_name}}"}</Mono>, <Mono>{"{{session_title}}"}</Mono>,{" "}
-                <Mono>{"{{connect}}"}</Mono> (只有带 --workspace 时才有)。
+                就是给它新建的令牌的连接提示 (和在面板上建令牌时给的一样), 空一行后接任务; <Mono>--no-workspace</Mono> 时只有任务。
               </p>
             </div>
             <Button variant="outline" asChild>
               <a href={promptHref}>
                 <ScrollText />
-                编辑提示词
+                编辑连接提示
               </a>
             </Button>
           </div>

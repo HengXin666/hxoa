@@ -112,6 +112,10 @@ func TestProgressNotices(t *testing.T) {
 	if err != nil || out.TokenID != "tokB" || !svc.Linked("tokB") {
 		t.Fatal(out, err)
 	}
+	svc.Connected("tokB")
+	eventually(t, "task sent", func() bool {
+		return len(svc.Status(context.Background(), "A", "").Items) == 1 && svc.Status(context.Background(), "A", "").Items[0].Connecting == 0
+	})
 	k := out.Account + "/" + out.Session
 	svc.NotePlan("tokB", []proto.CloudStep{{ID: "p1", Title: "读代码"}, {ID: "p2", Title: "改"}})
 	if !n.has("A: 云 Agent Hark (" + k + ") 定了计划:\n  p1 读代码\n  p2 改\n理解有偏差就现在纠正") {

@@ -81,6 +81,17 @@ var maskRaw = map[string]map[string]bool{
 	"patch": {"lines": true, "old": true, "new": true},
 }
 
+// maskFull are the fields of an op whose text leaves this machine for a
+// cloud agent (BotArk): the task, a message, an A2A text part, a session
+// title. They get the whole reverse mapping, natural aliases and strict
+// connections included, so BotArk sees the real names; the connection
+// prompt hxoad writes itself never passes through masking.
+var maskFull = map[string]map[string]bool{
+	"cloud-sessions": {"text": true, "title": true},
+	"cloud-send":     {"text": true},
+	"cloud-a2a":      {"text": true},
+}
+
 // maskPathKeys are fields naming a file or directory on this machine; they
 // are resolved against the disk (maskSet.inPath)
 var maskPathKeys = map[string]bool{"path": true, "from": true, "to": true, "dir": true}
@@ -91,6 +102,7 @@ type inbound struct {
 	m    *maskSet
 	root string
 	raw  map[string]bool
+	full map[string]bool // fields mapped by maskSet.inbound, see maskFull
 	// literal keeps free text as the AI wrote it: on a strict connection an
 	// alias in a command, commit message or issue body never becomes the secret
 	literal bool
@@ -111,6 +123,8 @@ func (in *inbound) walk(v any, key string) (any, error) {
 		switch {
 		case in.raw[key]:
 			return x, nil
+		case in.full[key]:
+			return in.m.inbound(x)
 		case maskPathKeys[key]:
 			return in.path(x)
 		}
@@ -151,7 +165,7 @@ func (in *inbound) walk(v any, key string) (any, error) {
 func maskRequest(c *reqCtx, r *http.Request, op string) error {
 	m := c.mask
 	// a natural alias in free text stays literal without a word to the AI
-	in := &inbound{m: m, root: c.root, raw: maskRaw[op], literal: c.strict}
+	in := &inbound{m: m, root: c.root, raw: maskRaw[op], full: maskFull[op], literal: c.strict}
 	q := r.URL.Query()
 	for k, vals := range q {
 		if maskQuerySkip[k] {

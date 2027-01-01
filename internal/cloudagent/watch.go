@@ -28,10 +28,26 @@ func (s *Service) notify(tok, msg string) {
 
 // settle moves the pending items of one session along with the cache.
 func (s *Service) settle(h *hub, k string) {
+	s.settleItems(h, k)
+	for _, fn := range s.watchers() {
+		fn(h.g.ID, k)
+	}
+}
+
+// settleItems settles what the cache of k now answers; it reports a change.
+func (s *Service) settleItems(h *hub, k string) bool {
+	any := false
 	list, _ := h.cached(k)
 	for _, it := range s.pend.pendingOn(h.g.ID, k) {
+		if it.Connecting != 0 {
+			s.initDone(h, k, list, it)
+			continue
+		}
 		o := s.outcome(h.g.ID, k, list, it.MessageID)
 		if o.Pending {
+			if !o.until.IsZero() {
+				h.settleAt(k, o.until)
+			}
 			continue
 		}
 		got, changed, taken := s.pend.update(h.g.ID, it.MessageID, func(x *item) bool {
@@ -45,13 +61,33 @@ func (s *Service) settle(h *hub, k string) {
 			}
 			return true
 		})
+		any = any || changed
 		if changed && !taken {
 			s.notify(got.Tok, settledNotice(got))
 		}
 	}
-	for _, fn := range s.watchers() {
-		fn(h.g.ID, k)
+	return any
+}
+
+// settleAt settles session k again at t, when its turn goes quiet; one timer per session.
+func (h *hub) settleAt(k string, t time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.quietAt == nil {
+		h.quietAt = map[string]time.Time{}
 	}
+	if at, ok := h.quietAt[k]; ok && !at.After(t) {
+		return
+	}
+	h.quietAt[k] = t
+	time.AfterFunc(time.Until(t)+time.Millisecond, func() {
+		h.mu.Lock()
+		if h.quietAt[k] == t {
+			delete(h.quietAt, k)
+		}
+		h.mu.Unlock()
+		h.svc.settle(h, k)
+	})
 }
 
 func (it item) where() string { return it.Account + "/" + it.Session }
@@ -83,12 +119,13 @@ func (s *Service) loop() {
 			return
 		case <-time.After(TickEvery):
 		}
-		s.tick(time.Now())
+		s.tick(Now())
 	}
 }
 
 func (s *Service) tick(now time.Time) {
 	s.pend.prune(now)
+	s.handoffs(now)
 	s.expire(now)
 	s.stalls(now)
 	seen := map[string]bool{}
@@ -100,6 +137,12 @@ func (s *Service) tick(now time.Time) {
 		h, err := s.hubByID(it.Gateway)
 		if err != nil {
 			s.giveUp(it, "网关已删除")
+			continue
+		}
+		if s.settleItems(h, it.key()) { // a turn that went quiet ends with no event
+			for _, fn := range s.watchers() {
+				fn(h.g.ID, it.key())
+			}
 			continue
 		}
 		go s.follow(h, it, now)
@@ -184,11 +227,16 @@ func (h *hub) diff(k string, up []entry) string {
 	cached := clone(e.list)
 	h.mu.Unlock()
 	by := map[string]entry{}
+	stand := map[string]bool{} // ids and texts of our sends' stand-ins
 	for _, c := range cached {
+		if c.local {
+			stand[c.msg.ID], stand["text:"+strings.TrimSpace(c.msg.Text)] = true, true
+			continue
+		}
 		by[c.msg.ID] = c
 	}
 	from := 0
-	if len(cached) > 0 {
+	if len(by) > 0 {
 		from = len(up)
 		for i, u := range up {
 			if _, ok := by[u.msg.ID]; ok {
@@ -197,9 +245,10 @@ func (h *hub) diff(k string, up []entry) string {
 			}
 		}
 	}
-	for _, u := range up[from:] {
+	for i, u := range up[from:] {
 		c, ok := by[u.msg.ID]
 		switch {
+		case !ok && harmless(up[from:], i, stand):
 		case !ok:
 			return "漏了消息 " + u.msg.ID
 		case c.msg.Role != u.msg.Role:
@@ -210,10 +259,22 @@ func (h *hub) diff(k string, up []entry) string {
 			return "回复 " + u.msg.ID + " 的内容不同"
 		}
 	}
-	if len(cached) > 0 && from == len(up) && len(up) > 0 {
+	if len(by) > 0 && from == len(up) && len(up) > 0 {
 		return "缓存与上游没有共同的消息"
 	}
 	return ""
+}
+
+// harmless is an upstream message the cache may lack without having missed
+// anything: the real copy of a sent message the cache holds a stand-in for
+// (BotArk's events carry it under the reply's id, or not at all), or an
+// empty finished placeholder, which BotArk does not relay.
+func harmless(up []entry, i int, stand map[string]bool) bool {
+	u := up[i]
+	if u.msg.Role == "user" {
+		return stand[u.msg.ID] || stand["text:"+strings.TrimSpace(u.msg.Text)] || i+1 < len(up) && stand[up[i+1].msg.ID]
+	}
+	return stand[u.msg.ID] && strings.TrimSpace(u.msg.Text) == "" || strings.TrimSpace(u.msg.Text) == "" && len(u.msg.Tools) == 0 && !u.busy && u.failed == ""
 }
 
 // expire gives up on replies older than ItemMaxAge.

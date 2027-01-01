@@ -242,28 +242,30 @@ func (s *Server) cloudWorkspaces(c *reqCtx, cc cloudCaller) []proto.CloudWorkspa
 	return out
 }
 
-// cloudInit renders the cloud section for c's caller; with a workspace it
-// mints a token there, read only when the caller is, and held to the
-// caller's paths in its own workspace.
+// cloudInit renders the first message of a new session for c's caller: with
+// a workspace it mints a token there, read only when the caller is, and held
+// to the caller's paths in its own workspace, and the message is that
+// token's connection prompt and nothing else, the same text the panel gives
+// for a new token (the task follows once the agent connects); without one
+// there is no prompt and the task is the only message.
 func (s *Server) cloudInit(c *reqCtx, ws *Workspace) cloudagent.InitFunc {
 	return func(agentName, title string) (cloudagent.InitPrompt, error) {
 		var ip cloudagent.InitPrompt
-		connect := ""
-		if ws != nil {
-			t, err := s.mintCloudToken(c, ws, agentName)
-			if err != nil {
-				return ip, err
-			}
-			ip.TokenID = t.ID
-			ip.Undo = func() { s.Store.DeleteToken(t.ID) }
-			base := s.PublicURL()
-			if base == "" && s.Tunnel != nil {
-				base = s.Tunnel.Local()
-				ip.Warn = "隧道还没就绪, 连接提示里用的是本机地址, 只有同机的 Agent 能连"
-			}
-			connect = s.promptAt(ws, t, firstOf(base, "<隧道地址还没就绪>"))
+		if ws == nil {
+			return ip, nil
 		}
-		ip.Text = cloudPrompt(s.promptTemplates()["cloud"], map[string]string{"agent_name": agentName, "session_title": firstOf(title, "未命名"), "connect": connect})
+		t, err := s.mintCloudToken(c, ws, agentName)
+		if err != nil {
+			return ip, err
+		}
+		ip.TokenID = t.ID
+		ip.Undo = func() { s.Store.DeleteToken(t.ID) }
+		base := s.PublicURL()
+		if base == "" && s.Tunnel != nil {
+			base = s.Tunnel.Local()
+			ip.Warn = "隧道还没就绪, 连接提示里用的是本机地址, 只有同机的 Agent 能连"
+		}
+		ip.Text = s.tokenPromptAt(ws, t, firstOf(base, "<隧道地址还没就绪>"))
 		return ip, nil
 	}
 }
@@ -298,6 +300,14 @@ func (s *Server) mintCloudToken(c *reqCtx, ws *Workspace, agentName string) (*To
 	}
 	s.tokenEvent("created", t, ws)
 	return t, nil
+}
+
+// cloudConnected tells the plugin a token authenticated: the first call with
+// a token minted for a new session sends that session's task.
+func (s *Server) cloudConnected(tokID string) {
+	if svc, _, err := s.cloud(); err == nil {
+		svc.Connected(tokID)
+	}
 }
 
 // cloudSaw feeds a dispatched agent's hxoa calls to its dispatcher's view.

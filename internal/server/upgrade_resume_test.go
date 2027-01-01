@@ -98,7 +98,7 @@ func TestWaitReleaseUntilAssetsAppear(t *testing.T) {
 	}))
 	defer srv.Close()
 	var log bytes.Buffer
-	if err := waitRelease(context.Background(), srv.URL+"/", &log); err != nil {
+	if err := waitRelease(context.Background(), nil, srv.URL+"/", &log); err != nil {
 		t.Fatal(err)
 	}
 	if hits.Load() < 6 || strings.Count(log.String(), "还没发布") != 1 {

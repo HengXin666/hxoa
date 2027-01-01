@@ -59,6 +59,7 @@ func UpgradeCLI(args []string, out io.Writer) int {
 		}
 	}
 	if len(also) > 0 {
+		// each --also target runs the upgrade with its own environment and HX-PXY
 		return upgradeAll(tag, wait, also, out)
 	}
 	if err := upgrade(tag, wait, out); err != nil {
@@ -73,7 +74,9 @@ const upgradeUsage = `用法: hxoad upgrade [vX.Y.Z] [--wait] [--also <目标>,.
   下载 60 秒没收到数据才算失败, 断了按 Range 续传; 进度和结果写在 ` + upgradeLog + `
   --wait   该版本还没发布 (资产还没传上去) 就每 3 秒查一次, 等到再装; 合入后马上跑, 发布一出就换上
   --also   同时升级别的机器, 和本机并行: <ssh 主机> 经 ssh 执行, hxoa:<profile> 经 HXOA_PROFILE=<profile> hxoa exec;
-           那边用正在运行的 hxoad 执行同一条 upgrade. 例: hxoad upgrade v2.35.0 --wait --also hxoa:vps
+           那边用正在运行的 hxoad 执行同一条 upgrade (走那台机器自己的代理环境). 例: hxoad upgrade v2.35.0 --wait --also hxoa:vps
+  网络: 有 HTTPS_PROXY / ALL_PROXY (http, socks5) 就走它; 没有就先试本机 HX-PXY (active.yaml 的 mixed-port, 否则 17897),
+        连得上 github.com 就经它下载; 都不行直连, 直连 60 秒没数据时再试 HX-PXY. HXOAD_UPGRADE_DIRECT=1 强制直连
 `
 
 var tagRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
@@ -86,8 +89,10 @@ func upgrade(tag string, wait bool, out io.Writer) error {
 	// No overall deadline: a slow link may take many minutes; download fails
 	// only when no bytes arrive for downloadIdle.
 	ctx := context.Background()
+	nt := newUpgradeNet(ctx)
+	nt.log = out
 	if tag == "" {
-		r, err := latestRelease(ctx)
+		r, err := latestReleaseVia(ctx, nt)
 		if err != nil {
 			return err
 		}
@@ -108,18 +113,21 @@ func upgrade(tag string, wait bool, out io.Writer) error {
 	}
 	defer lf.Close()
 	progress := io.MultiWriter(out, lf)
+	nt.mu.Lock()
+	nt.log = progress
+	nt.mu.Unlock()
 	newBin := filepath.Join(dir, "hxoad")
 	if wait {
-		if err := waitRelease(ctx, base, progress); err != nil {
+		if err := waitRelease(ctx, nt, base, progress); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintf(progress, "%s == 下载 %s %s (%s)\n", time.Now().Format("15:04:05"), tag, assetName(), proxyNote(base))
-	if err := downloadResume(ctx, base+assetName(), newBin, progress); err != nil {
+	fmt.Fprintf(progress, "%s == 下载 %s %s (%s)\n", time.Now().Format("15:04:05"), tag, assetName(), nt.note())
+	if err := downloadVia(ctx, nt, base+assetName(), newBin, progress); err != nil {
 		fmt.Fprintf(progress, "%s 下载失败: %v (再跑同一条命令会续传)\n", time.Now().Format("15:04:05"), err)
 		return fmt.Errorf("下载 %s: %w", assetName(), err)
 	}
-	sums, err := fetchText(ctx, base+"SHA256SUMS")
+	sums, err := fetchTextVia(ctx, nt, base+"SHA256SUMS")
 	if err != nil {
 		return fmt.Errorf("下载 SHA256SUMS: %w", err)
 	}
@@ -149,7 +157,9 @@ func upgrade(tag string, wait bool, out io.Writer) error {
 
 // fetchText GETs a small file. CI replaces SHA256SUMS when it adds the
 // other platforms to a release, so a 404 gets two more tries.
-func fetchText(ctx context.Context, url string) (string, error) {
+func fetchText(ctx context.Context, url string) (string, error) { return fetchTextVia(ctx, nil, url) }
+
+func fetchTextVia(ctx context.Context, nt *upgradeNet, url string) (string, error) {
 	var err error
 	for try := 0; try < 3; try++ {
 		if try > 0 {
@@ -157,7 +167,7 @@ func fetchText(ctx context.Context, url string) (string, error) {
 		}
 		var code int
 		var raw []byte
-		if code, raw, err = get(ctx, url); err == nil && code == 200 {
+		if code, raw, err = get(ctx, nt, url); err == nil && code == 200 {
 			return string(raw), nil
 		} else if err == nil {
 			err = fmt.Errorf("HTTP %d", code)
@@ -169,9 +179,9 @@ func fetchText(ctx context.Context, url string) (string, error) {
 	return "", err
 }
 
-func get(ctx context.Context, url string) (int, []byte, error) {
+func get(ctx context.Context, nt *upgradeNet, url string) (int, []byte, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
+	resp, err := nt.do(req, time.Minute, false)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -186,11 +196,11 @@ var releasePoll = 3 * time.Second
 // waitRelease returns once the release under base has this platform's
 // binary and SHA256SUMS, checking every releasePoll for up to 30 minutes.
 // A release page that does not exist yet answers 404.
-func waitRelease(ctx context.Context, base string, progress io.Writer) error {
+func waitRelease(ctx context.Context, nt *upgradeNet, base string, progress io.Writer) error {
 	ready := func(name string) bool {
 		req, _ := http.NewRequestWithContext(ctx, "GET", base+name, nil)
 		req.Header.Set("Range", "bytes=0-0")
-		resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		resp, err := nt.do(req, 20*time.Second, false)
 		if err != nil {
 			return false
 		}
@@ -210,7 +220,7 @@ func waitRelease(ctx context.Context, base string, progress io.Writer) error {
 	return errors.New("30 分钟内没等到发布")
 }
 
-// proxyNote says how a request to url leaves this process, for the upgrade log.
+// proxyNote says how a request to url leaves this process on the default route.
 func proxyNote(url string) string {
 	req, _ := http.NewRequest("GET", url, nil)
 	if p, err := http.ProxyFromEnvironment(req); err == nil && p != nil {

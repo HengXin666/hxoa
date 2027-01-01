@@ -141,14 +141,18 @@ func (m *TunnelManager) tailscaleProbe(ctx context.Context) DoctorProbe {
 	return p
 }
 
-// proxyEnvProbe notes proxy variables, which cloudflared ignores for its edge connection.
+// proxyEnvProbe notes proxy variables, which cloudflared ignores for its edge
+// connection, and says how hxoad upgrade reaches GitHub by the same rule
+// upgrade itself uses (envProxy: HTTPS_PROXY, then ALL_PROXY, http or socks5).
 func proxyEnvProbe() DoctorProbe {
-	p := DoctorProbe{Key: "proxyenv", Name: "代理环境变量", OK: true, Detail: "没有设置"}
-	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
-		if v := os.Getenv(k); v != "" {
-			p.Detail = k + " 已设置; cloudflared 连边缘不走它, 只有 TUN 模式的代理能接管隧道流量"
-			return p
-		}
+	p := DoctorProbe{Key: "proxyenv", Name: "代理环境变量", OK: true}
+	switch u, k := envProxy("github.com"); {
+	case os.Getenv("HXOAD_UPGRADE_DIRECT") == "1":
+		p.Detail = "HXOAD_UPGRADE_DIRECT=1: hxoad upgrade 直连"
+	case u != nil:
+		p.Detail = k + " 已设置; cloudflared 连边缘不走它, 只有 TUN 模式的代理能接管隧道流量; hxoad upgrade 经 " + bare(u)
+	default:
+		p.Detail = "没有设置; hxoad upgrade 先试本机 HX-PXY http://" + hxpxyAddr() + ", 连不上再直连"
 	}
 	return p
 }

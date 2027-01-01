@@ -15,7 +15,7 @@ import (
 
 // ServerVersion is a var so release builds set it with -ldflags -X
 // (scripts/ci-build.sh); scripts/ci-version.sh rewrites this line.
-var ServerVersion = "hxoad/2.40.0"
+var ServerVersion = "hxoad/2.40.1"
 
 type Server struct {
 	Store  *Store
@@ -199,6 +199,7 @@ func (s *Server) AgentHandler() http.Handler {
 				}
 			}
 			who, whoWS := tok, ws // the login, even when -H switches to its home token
+			s.cloudConnected(who.ID)
 			defer func() {
 				s.Conns.Record(who, whoWS, op, r.UserAgent(), time.Since(w.start), w.status, r.Context().Err() != nil, parseNet(r.Header.Get(proto.NetHeader)))
 			}()

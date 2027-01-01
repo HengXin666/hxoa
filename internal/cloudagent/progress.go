@@ -18,6 +18,15 @@ func (s *Service) Link(tokenID, tok, gw, key, agent string) {
 	p.saveLocked()
 }
 
+// unlink forgets a link whose session never got its prompt.
+func (s *Service) unlink(tokenID string) {
+	p := s.pend
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.links, tokenID)
+	p.saveLocked()
+}
+
 // Linked reports a token minted for a dispatched cloud agent.
 func (s *Service) Linked(tokenID string) bool {
 	p := s.pend
@@ -139,7 +148,7 @@ func (s *Service) stalls(now time.Time) {
 		}
 		var it *item
 		for _, x := range p.items {
-			if x.TokenID == id && x.State == "pending" && (it == nil || x.At > it.At) {
+			if x.TokenID == id && x.State == "pending" && x.Connecting == 0 && (it == nil || x.At > it.At) {
 				it = x
 			}
 		}
