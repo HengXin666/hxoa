@@ -25,8 +25,9 @@ func (s *Server) AdminHandler(static fs.FS) http.Handler {
 	s.maskRoutes(mux)    // panel only: desensitization rules
 	s.strictRoutes(mux)  // panel only: strict mode's temporary global switch
 	s.maskRemoteRoutes(mux)
-	s.gitDisguiseRoutes(mux) // panel only: per path git disguise
-	s.ghAppRoutes(mux)       // panel only: GitHub App status and off
+	s.gitDisguiseRoutes(mux)     // panel only: per path git disguise
+	s.ghAppRoutes(mux)           // panel only: GitHub App status and off
+	s.cloudAgentAdminRoutes(mux) // panel only: cloud agent switch and gateways
 	s.traceRoute(mux)
 	mux.Handle("/", spa(static))
 	s.Auth.Routes(mux)
@@ -257,6 +258,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Keep   bool     `json:"keep"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
+		if strings.TrimSpace(in.Label) == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "缺少 label: 连接的身份名, 字母数字 . _ -, 最长 32"})
+			return
+		}
 		lvl, err := parsePstack(in.Pstack)
 		if err != nil {
 			fail(w, err)

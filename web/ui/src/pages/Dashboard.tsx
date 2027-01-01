@@ -1,7 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { Activity, Eye, BookOpen, Radar, CircleUser, FolderGit2, Github, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone, EyeOff } from "lucide-react";
-import { Button as HxButton } from "@hx/ui/ui/button";
+import { Activity, Bot, Eye, BookOpen, Radar, CircleUser, FolderGit2, Github, Globe, KeyRound, LogOut, Plus, ScrollText, ShieldCheck, Smartphone, EyeOff } from "lucide-react";
 import { api, ApiError, type AuthInfo, type Op, type State } from "@/lib/api";
 import { share } from "@/lib/share";
 import { ScrollParent } from "@/lib/scrollParent";
@@ -26,6 +25,8 @@ import PromptDialog from "@/components/PromptDialog";
 import RemoteAdminView from "@/components/RemoteAdminView";
 import MaskView from "@/components/MaskView";
 import GhAppView from "@/components/GhAppView";
+import CloudAgentView from "@/components/CloudAgentView";
+import HeadNav from "@/components/HeadNav";
 import UpdateButton from "@/components/UpdateButton";
 import UpdateView, { useUpdateInfo } from "@/components/UpdateView";
 import ObserveView from "@/components/observe/ObserveView";
@@ -117,30 +118,40 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
           <FolderGit2 className="size-4" />
         </div>
         <span className="hidden font-semibold sm:inline">hxoa</span>
-        <nav className="scrollbar-none flex min-w-0 items-center gap-1 overflow-x-auto sm:ml-4">
-          <HeadTab
-            active={current?.kind === "observe"}
-            onClick={() => setView({ kind: "observe", tab: "tasks", range: "7d", agent: "" })}
-            icon={<Eye />}
-            label="观测"
-          />
-          <HeadTab active={current?.kind === "activity"} onClick={() => setView({ kind: "activity" })} icon={<Radar />} label="实时活动" />
-          <HeadTab active={current?.kind === "net"} onClick={() => setView({ kind: "net" })} icon={<Globe />} label="公网访问">
-            {health && (
-              <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
-            )}
-          </HeadTab>
-          <HeadTab active={current?.kind === "remote"} onClick={() => setView({ kind: "remote" })} icon={<Smartphone />} label="远程管理" />
-          <HeadTab active={current?.kind === "ghapp"} onClick={() => setView({ kind: "ghapp" })} icon={<Github />} label="GitHub App" />
-          <HeadTab active={current?.kind === "mask"} onClick={() => setView({ kind: "mask" })} icon={<EyeOff />} label="脱敏" />
-          <HeadTab
-            active={current?.kind === "prompts"}
-            onClick={() => setView({ kind: "prompts", section: PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS[0] })}
-            icon={<ScrollText />}
-            label="提示词"
-          />
-          <HeadTab active={current?.kind === "ops"} onClick={() => setView({ kind: "ops" })} icon={<Activity />} label="操作记录" />
-        </nav>
+        <HeadNav
+          items={[
+            {
+              id: "observe",
+              active: current?.kind === "observe",
+              onSelect: () => setView({ kind: "observe", tab: "tasks", range: "7d", agent: "" }),
+              icon: <Eye />,
+              label: "观测",
+            },
+            { id: "activity", active: current?.kind === "activity", onSelect: () => setView({ kind: "activity" }), icon: <Radar />, label: "实时活动" },
+            {
+              id: "net",
+              active: current?.kind === "net",
+              onSelect: () => setView({ kind: "net" }),
+              icon: <Globe />,
+              label: "公网访问",
+              extra: health && (
+                <span className={cn("size-2 rounded-full", health.tone === "ok" ? "bg-success" : health.tone === "bad" ? "bg-destructive" : "bg-amber-500")} />
+              ),
+            },
+            { id: "remote", active: current?.kind === "remote", onSelect: () => setView({ kind: "remote" }), icon: <Smartphone />, label: "远程管理" },
+            { id: "ghapp", active: current?.kind === "ghapp", onSelect: () => setView({ kind: "ghapp" }), icon: <Github />, label: "GitHub App" },
+            { id: "cloud", active: current?.kind === "cloud", onSelect: () => setView({ kind: "cloud" }), icon: <Bot />, label: "云 Agent" },
+            { id: "mask", active: current?.kind === "mask", onSelect: () => setView({ kind: "mask" }), icon: <EyeOff />, label: "脱敏" },
+            {
+              id: "prompts",
+              active: current?.kind === "prompts",
+              onSelect: () => setView({ kind: "prompts", section: PROMPT_SECTIONS[0], preview: PROMPT_PREVIEWS[0] }),
+              icon: <ScrollText />,
+              label: "提示词",
+            },
+            { id: "ops", active: current?.kind === "ops", onSelect: () => setView({ kind: "ops" }), icon: <Activity />, label: "操作记录" },
+          ]}
+        />
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {down && <Badge variant="destructive">后端不可用</Badge>}
           <AlertToggle on={alertPref.on} onChange={alertPref.set} />
@@ -250,6 +261,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             {state && current?.kind === "net" && <NetworkView tunnel={state.tunnel} publicUrl={state.public_url} reach={state.reach} run={run} />}
             {state && current?.kind === "remote" && <RemoteAdminView run={run} publicUrl={state.public_url} />}
             {state && current?.kind === "ghapp" && <GhAppView run={run} />}
+            {state && current?.kind === "cloud" && <CloudAgentView run={run} gateway={current.gateway} />}
             {state && current?.kind === "mask" && <MaskView run={run} workspaces={workspaces} />}
             {state && current?.kind === "update" && <UpdateView server={state.server} upd={upd} />}
             {current?.kind === "observe" && !current.session && (
@@ -327,35 +339,5 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
       />
       <AccountDialog open={account} onOpenChange={setAccount} auth={auth} onSaved={onAuthChange} />
     </div>
-  );
-}
-
-// One header tab; below lg only its icon shows, the label stays as the tooltip.
-function HeadTab({
-  active,
-  onClick,
-  icon,
-  label,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  children?: React.ReactNode;
-}) {
-  return (
-    <HxButton
-      variant="ghost"
-      size="sm"
-      onClick={onClick}
-      title={label}
-      aria-current={active ? "page" : undefined}
-      className={cn("gap-1.5 px-2.5 font-normal", active ? "bg-muted text-foreground font-medium" : "text-muted-foreground")}
-    >
-      {icon}
-      <span className="hidden lg:inline">{label}</span>
-      {children}
-    </HxButton>
   );
 }

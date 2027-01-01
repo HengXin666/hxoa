@@ -13,6 +13,7 @@ export type View =
   | { kind: "mask" }
   | { kind: "update" }
   | { kind: "ghapp" }
+  | { kind: "cloud"; gateway?: string }
   | ({ kind: "activity" } & ActivityRoute)
   | { kind: "prompts"; section: string; preview: string }
   | { kind: "observe"; session?: string; ep?: number; tab: Tab; range: Range; agent: string };
@@ -42,6 +43,10 @@ const ROUTES: { [K in Kind]: Route<K> } = {
   mask: bare("mask"),
   update: bare("update"),
   ghapp: bare("ghapp"),
+  cloud: {
+    parse: ([gateway, ...more]) => (more.length ? null : { kind: "cloud", gateway: gateway || undefined }),
+    format: (v) => ({ rest: v.gateway ? [v.gateway] : [] }),
+  },
   activity: {
     parse: ([agent, ...more], q) =>
       more.length

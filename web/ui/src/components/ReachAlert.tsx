@@ -99,7 +99,7 @@ export function AlertToggle({ on, onChange }: { on: boolean; onChange: (v: boole
       title={ok ? "公网断开和恢复时弹浏览器通知" : "浏览器通知只在 https 或 localhost 下可用"}
     >
       <BellRing className="size-4" />
-      <span className="hidden xl:inline">断线提醒</span>
+      <span className="hidden min-[1440px]:inline">断线提醒</span>
       <Switch checked={on && ok} disabled={!ok} onCheckedChange={onChange} aria-label="断线提醒" />
     </label>
   );

@@ -15,7 +15,7 @@ import (
 
 // ServerVersion is a var so release builds set it with -ldflags -X
 // (scripts/ci-build.sh); scripts/ci-version.sh rewrites this line.
-var ServerVersion = "hxoad/2.39.1"
+var ServerVersion = "hxoad/2.40.0"
 
 type Server struct {
 	Store  *Store
@@ -47,6 +47,7 @@ type Server struct {
 	aioa      aioaRelay  // AIOA listen / patrol read replica per hxc token (aioa_relay.go)
 	desk      deskState  // the KDE desktop hxoa desk drives, when there is one (desk.go)
 	ghApp     ghAppState // the GitHub App commands act as, when set up (ghapp_env.go)
+	cloudAg   cloudAgent // the optional BotArk cloud agent plugin (cloud_agent.go)
 	// Alert receives a container copy that went quiet with unpushed edits; nil sends nothing
 	Alert Alerter
 }
@@ -136,6 +137,14 @@ func statusFor(code string) int {
 }
 
 func writeErr(w http.ResponseWriter, err error) {
+	var he interface {
+		HTTPStatus() int
+		ErrCode() string
+	}
+	if errors.As(err, &he) {
+		writeJSON(w, he.HTTPStatus(), proto.Error{Error: err.Error(), Code: he.ErrCode()})
+		return
+	}
 	var ae *apiErr
 	if errors.As(err, &ae) {
 		writeJSON(w, statusFor(ae.code), proto.Error{Error: ae.msg, Code: ae.code, Current: ae.current})
@@ -159,6 +168,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.tasks.store = s.Store
 	s.tasks.mu.Unlock()
 	s.startActivity()
+	go s.cloud() // followed cloud replies resume after a restart
 	s.startPush()
 	s.startWatch()
 	s.startSync()
@@ -173,7 +183,9 @@ func (s *Server) AgentHandler() http.Handler {
 			secret := bearer(r)
 			tok, ws := s.Store.Auth(secret, clientIP(r))
 			if tok == nil {
-				writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
+				if !s.cloudNoAuth(w, r, secret) {
+					writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
+				}
 				return
 			}
 			if ws.Mirror != nil && ws.Mirror.State != MirrorReady {
@@ -271,6 +283,7 @@ func (s *Server) AgentHandler() http.Handler {
 				s.track(c, op, paths)
 				s.actOp(c, op, target, paths)
 				s.observe(c, op, r, paths)
+				s.cloudSaw(who.ID, op, target)
 			} else {
 				s.conflictEvent(c, op, err, paths)
 			}
@@ -536,6 +549,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return "", err
 		}
+		s.cloudCkpt(c, &req)
 		if strings.TrimSpace(req.Phase) == "plan" && req.Plan != nil && c.ws.Workers {
 			warn = append(warn, onPlanBranch(c.root, workerBranch(c.tok), req.Plan.Issue)...)
 		}
@@ -573,6 +587,7 @@ func (s *Server) AgentHandler() http.Handler {
 	h("/v1/ws/push", "ws-push", s.wsPush)
 	h("/v1/ws/run", "ws-run", s.wsRun)
 	h("/v1/ws/beat", "ws-beat", s.wsBeat)
+	s.cloudAgentRoutes(h) // BotArk cloud agents, 404 while the plugin is off (cloud_agent_api.go)
 	admin := s.RemoteAdminHandler()
 	mux.Handle(adminPrefix, s.maskAdmin(admin))
 	mux.Handle(adminPrefixOld, s.maskAdmin(admin))

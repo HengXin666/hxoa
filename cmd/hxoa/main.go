@@ -346,7 +346,9 @@ func main() {
 	if errors.As(err, &ee) {
 		code = ee.code
 	}
-	fmt.Fprintln(os.Stderr, "hxoa: "+err.Error())
+	if msg := err.Error(); msg != "" { // an empty exitErr has already said it
+		fmt.Fprintln(os.Stderr, "hxoa: "+msg)
+	}
 	os.Exit(code)
 }
 
@@ -474,6 +476,8 @@ func run(args []string) error {
 		return cmdShot(c, rest)
 	case "desk":
 		return cmdDesk(c, rest)
+	case "cloud":
+		return cmdCloud(c, rest)
 	}
 	return usage("未知命令 " + cmd + ", 运行 hxoa guide 查看用法")
 }

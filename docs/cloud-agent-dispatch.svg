@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="980" viewBox="0 0 1280 980" font-family="'Noto Sans CJK SC','Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2563eb"/></marker>
+    <style>
+      .t{fill:#0f172a;font-size:15px}
+      .s{fill:#475569;font-size:13px}
+      .h{fill:#0f172a;font-size:17px;font-weight:700}
+      .c{font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;font-size:13px;fill:#0f172a}
+      .cm{font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;font-size:12px;fill:#64748b}
+      .box{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.5}
+      .code{fill:#f1f5f9;stroke:#e2e8f0}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+      .n{stroke:#2563eb;stroke-width:1.6;fill:none;stroke-dasharray:6 4}
+      .tag{font-size:12px;font-weight:700}
+    </style>
+  </defs>
+  <rect width="1280" height="980" fill="#f8fafc"/>
+  <text x="40" y="48" class="h" style="font-size:22px">hxoa 云 Agent 调度: 主 Agent 规划, 子 Agent 实现</text>
+  <text x="40" y="74" class="s">主 Agent 拆任务、定验收; 子 Agent (BotArk 上的 Hark / Grok / Dot …) 连同一个工作区去实现, 计划和进度自动回报</text>
+
+  <!-- top row: roles -->
+  <rect x="40" y="100" width="300" height="200" rx="10" class="box"/>
+  <rect x="40" y="100" width="300" height="34" rx="10" fill="#1e293b"/><rect x="40" y="120" width="300" height="14" fill="#1e293b"/>
+  <text x="56" y="123" fill="#fff" class="tag" style="font-size:14px">主 Agent A · 本机 · 规划</text>
+  <text x="56" y="160" class="t">拆任务, 写清验收标准</text>
+  <text x="56" y="186" class="t">按复杂度选用法 (下方)</text>
+  <text x="56" y="212" class="t">看子 Agent 的计划, 及时纠偏</text>
+  <text x="56" y="238" class="t">审结果, 决定合入</text>
+  <text x="56" y="276" class="cm">令牌: 自己的 hxoa 令牌</text>
+
+  <rect x="490" y="100" width="300" height="200" rx="10" class="box"/>
+  <rect x="490" y="100" width="300" height="34" rx="10" fill="#2563eb"/><rect x="490" y="120" width="300" height="14" fill="#2563eb"/>
+  <text x="506" y="123" fill="#fff" class="tag" style="font-size:14px">hxoad · 云 Agent 插件</text>
+  <text x="506" y="160" class="t">每条网关一条事件流, 实时缓存</text>
+  <text x="506" y="186" class="t">登记待回复, 到了就通知</text>
+  <text x="506" y="212" class="t">对账上游, 失步与锁号先报</text>
+  <text x="506" y="238" class="t">给子 Agent 发限定工作区的令牌</text>
+  <text x="506" y="276" class="cm">循环读 reply / log 只读缓存</text>
+
+  <rect x="940" y="100" width="300" height="200" rx="10" class="box"/>
+  <rect x="940" y="100" width="300" height="34" rx="10" fill="#0f766e"/><rect x="940" y="120" width="300" height="14" fill="#0f766e"/>
+  <text x="956" y="123" fill="#fff" class="tag" style="font-size:14px">子 Agent B · BotArk · 实现</text>
+  <text x="956" y="160" class="t">首条消息带工作区连接说明</text>
+  <text x="956" y="186" class="t">hxoa pull / run / push 干活</text>
+  <text x="956" y="212" class="t">hxoa plan / step 记进度</text>
+  <text x="956" y="238" class="t">可再派 C: 只用自己的工作区</text>
+  <text x="956" y="276" class="cm">最多 3 层, 只看自己派的会话</text>
+
+  <!-- arrows -->
+  <path d="M340 165 H486" class="l" marker-end="url(#a)"/>
+  <text x="352" y="156" class="cm">exec / --bg</text>
+  <path d="M790 165 H936" class="l" marker-end="url(#a)"/>
+  <text x="802" y="156" class="cm">BotArk REST</text>
+  <path d="M936 245 H794" class="n" marker-end="url(#b)"/>
+  <text x="802" y="236" class="cm" style="fill:#2563eb">plan / step / 回复</text>
+  <path d="M486 245 H344" class="n" marker-end="url(#b)"/>
+  <text x="352" y="236" class="cm" style="fill:#2563eb">下一条命令的提示</text>
+
+  <!-- lanes -->
+  <text x="40" y="346" class="h">按复杂度选用法</text>
+
+  <rect x="40" y="362" width="1200" height="150" rx="10" class="box"/>
+  <rect x="40" y="362" width="8" height="150" rx="4" fill="#1e293b"/>
+  <text x="64" y="392" class="h" style="font-size:15px">① 单个子任务, 等它做完 (同 claude -p / codex exec)</text>
+  <rect x="64" y="404" width="700" height="94" rx="6" class="code"/>
+  <text x="80" y="428" class="c">hxoa cloud exec "修登录页邮箱校验, 补测试并跑通"</text>
+  <text x="80" y="452" class="c">hxoa cloud exec -c "再补一个边界用例"</text>
+  <text x="80" y="476" class="c">hxoa cloud exec -r acc1/s1 --output-format json "..."</text>
+  <text x="790" y="428" class="s">阻塞到这一回合结束</text>
+  <text x="790" y="452" class="s">stdout 回复, stderr 进度; 退出码 0 完成</text>
+  <text x="790" y="476" class="s">-c 接最近会话, -r 接指定会话, 5 = 超时</text>
+
+  <rect x="40" y="526" width="1200" height="150" rx="10" class="box"/>
+  <rect x="40" y="526" width="8" height="150" rx="4" fill="#2563eb"/>
+  <text x="64" y="556" class="h" style="font-size:15px">② 多个子任务并行, 主 Agent 继续规划</text>
+  <rect x="64" y="568" width="700" height="94" rx="6" class="code"/>
+  <text x="80" y="592" class="c">hxoa cloud exec --bg -a hark1 "后端: 加 /v1/quota"</text>
+  <text x="80" y="616" class="c">hxoa cloud exec --bg -a grok1 -C web "前端: 额度页"</text>
+  <text x="80" y="640" class="c">hxoa cloud status</text><text x="300" y="640" class="c">hxoa cloud wait</text>
+  <text x="790" y="592" class="s">--bg 立刻返回 message_id</text>
+  <text x="790" y="616" class="s">-C 选工作区, 不写就是自己的</text>
+  <text x="790" y="640" class="s">status 看计划与卡住, wait 等全部回来</text>
+
+  <rect x="40" y="690" width="1200" height="150" rx="10" class="box"/>
+  <rect x="40" y="690" width="8" height="150" rx="4" fill="#0f766e"/>
+  <text x="64" y="720" class="h" style="font-size:15px">③ 程序或远端 AI 对接</text>
+  <rect x="64" y="732" width="700" height="94" rx="6" class="code"/>
+  <text x="80" y="756" class="c">hxoa cloud exec --json "..."         # JSONL 事件流</text>
+  <text x="80" y="780" class="c">GET  /a2a/{网关}/{Agent}/.well-known/agent-card.json</text>
+  <text x="80" y="804" class="c">POST /a2a/{网关}/{Agent}   message/send · message/stream</text>
+  <text x="790" y="756" class="s">事件: init / assistant / tool / progress / result</text>
+  <text x="790" y="780" class="s">A2A 0.3, Bearer 用 hxoa 令牌</text>
+  <text x="790" y="804" class="s">tasks/get · resubscribe · 推送 webhook</text>
+
+  <!-- footer -->
+  <rect x="40" y="856" width="1200" height="92" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="64" y="884" class="h" style="font-size:15px">开始之前</text>
+  <text x="64" y="910" class="t">面板「云 Agent」: 打开插件 → 添加 BotArk 网关 → 勾选可调度的分组 (每个账号显示已用 / 上限)</text>
+  <text x="64" y="934" class="t">hxoa cloud agents 看能派谁 · hxoa cloud workspaces 看能给哪个工作区 · 完整契约见 docs/CLOUD_AGENT.md</text>
+</svg>

@@ -4,6 +4,7 @@ import type { Plugin } from "vite";
 import { activityFixture } from "./activity-fixture";
 import { applyMonitor, monitorRoute } from "./activity-monitor";
 import { observeFixture, observeMonitorRoute } from "./observe-fixture";
+import { cloudWorkspace } from "./cloud-fixture";
 
 const PROBE = 5000;
 
@@ -12,6 +13,20 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
   if (!mode) return null;
   const t0 = Date.now();
   const json = (body: unknown) => JSON.stringify(body);
+  // the cloud-agent plugin's config; writes change it for the rest of the dev session
+  const cloud = {
+    enabled: mode !== "empty",
+    gateways:
+      mode === "empty"
+        ? []
+        : [
+            { id: "g1a2b3", name: "botark", base: "http://127.0.0.1:17170", added_at: 1767000000 },
+            { id: "g4d5e6", name: "botark-lab", base: "https://lab.example.com/botark", added_at: 1767100000 },
+          ],
+  };
+  const cloudHealth = (g: { base: string }) =>
+    g.base.includes("lab.") ? { error: "Get \"https://lab.example.com/botark/api/v1/health\": dial tcp: i/o timeout" } : { health: { ok: true, version: "0.9.3" } };
+  const cloudWs = cloudWorkspace();
   const routes: Record<string, () => unknown> = {
     "/api/auth": () => ({ mode: "none", logged_in: true, user: "dev", username: "dev", has_account: false, seeded: false }),
     "/api/ops": () => ({ ops: [] }),
@@ -103,6 +118,47 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
             const body = raw ? JSON.parse(raw) : {};
             const obs = mon[2] ? observeMonitorRoute(mon[2], body) : mon[1] === "hide" || mon[1] === "restore" ? observeMonitorRoute(mon[1], body) : null;
             res.end(json(obs ?? monitorRoute(mon[1], body, () => applyMonitor(activityFixture(t0, Date.now())))));
+          });
+          return;
+        }
+        const cw = (req.url ?? "").match(/^\/api\/cloud-agent\/gateways\/([^/?]+)\/(workspace|groups)(\?.*)?$/);
+        if (cw) {
+          let raw = "";
+          req.on("data", (c) => (raw += c));
+          req.on("end", () => {
+            res.setHeader("Content-Type", "application/json");
+            const g = cloud.gateways.find((x) => x.id === cw[1]);
+            if (!g || g.base.includes("lab.")) {
+              res.statusCode = g ? 502 : 404;
+              const error = g ? 'Get "https://lab.example.com/botark/api/v1/workspace": dial tcp: i/o timeout' : "没有这条网关";
+              return res.end(json({ ok: false, error, code: g ? "upstream" : "not_found" }));
+            }
+            const out = cloudWs(req.method ?? "GET", cw[2] as "workspace" | "groups", cw[3] ?? "", raw ? JSON.parse(raw) : {});
+            setTimeout(() => res.end(json(out)), cw[3]?.includes("refresh=1") || req.method === "PUT" ? 500 : 150);
+          });
+          return;
+        }
+        const cm = (req.url ?? "").match(/^\/api\/cloud-agent(?:\/gateways(?:\/([^/?]+))?)?(\?health=1)?$/);
+        if (cm) {
+          let raw = "";
+          req.on("data", (c) => (raw += c));
+          req.on("end", () => {
+            res.setHeader("Content-Type", "application/json");
+            const body = raw ? JSON.parse(raw) : {};
+            const m = req.method ?? "GET";
+            if (m === "PUT") cloud.enabled = !!body.enabled;
+            if (m === "POST") {
+              if (!String(body.base).startsWith("http")) {
+                res.statusCode = 400;
+                return res.end(json({ ok: false, error: "base 只收 http / https", code: "bad_request" }));
+              }
+              cloud.gateways.push({ id: "g" + Math.random().toString(36).slice(2, 7), name: body.name, base: body.base, added_at: Math.floor(Date.now() / 1000) });
+            }
+            const g = cloud.gateways.find((x) => x.id === cm[1]);
+            if (m === "PATCH" && g) Object.assign(g, body.name ? { name: body.name } : {}, body.base ? { base: body.base } : {});
+            if (m === "DELETE") cloud.gateways = cloud.gateways.filter((x) => x.id !== cm[1]);
+            const gateways = cm[2] ? cloud.gateways.map((x) => ({ ...x, ...cloudHealth(x) })) : cloud.gateways;
+            setTimeout(() => res.end(json({ ok: true, enabled: cloud.enabled, gateways })), cm[2] ? 400 : 0);
           });
           return;
         }
