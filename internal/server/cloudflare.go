@@ -87,6 +87,9 @@ func (m *TunnelManager) URL() string {
 	return u
 }
 
+// Local is the agent API's own address, the tunnel's target.
+func (m *TunnelManager) Local() string { return m.target }
+
 // via names the path the public URL takes, the key reachability stats are kept under.
 func (m *TunnelManager) via() string {
 	if m.metrics != "" {

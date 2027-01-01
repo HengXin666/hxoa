@@ -346,7 +346,9 @@ func main() {
 	if errors.As(err, &ee) {
 		code = ee.code
 	}
-	fmt.Fprintln(os.Stderr, "hxoa: "+err.Error())
+	if msg := err.Error(); msg != "" { // an empty exitErr has already said it
+		fmt.Fprintln(os.Stderr, "hxoa: "+msg)
+	}
 	os.Exit(code)
 }
 

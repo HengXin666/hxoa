@@ -5,23 +5,56 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-// Service is the plugin: its config and the calls agents make.
+// Service is the plugin: its config, one hub per gateway and the followed items.
 type Service struct {
-	Store *Store
-	HTTP  *http.Client // nil uses http.DefaultClient; each call has its own 20s bound
+	Store  *Store
+	HTTP   *http.Client          // nil uses http.DefaultClient
+	Notify func(tok, msg string) // queues a notice for a sender's next call
+
+	mu       sync.Mutex
+	hubs     map[string]*hub
+	pend     *pendStore
+	watch    []func(gw, key string)
+	loopOnce sync.Once
+	closed   chan struct{}
+	quota    map[string]quotaCache // by gateway id, for the panel
 }
 
-// New opens the config in dataDir.
+// New opens the config and the followed items in dataDir; with items left
+// from before a restart their follow-up starts at once.
 func New(dataDir string) (*Service, error) {
 	st, err := OpenStore(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{Store: st}, nil
+	s := &Service{Store: st, hubs: map[string]*hub{}, pend: openPend(dataDir), closed: make(chan struct{}), quota: map[string]quotaCache{}}
+	if len(s.pend.pendingOn("", "")) > 0 {
+		s.start()
+	}
+	return s, nil
+}
+
+func (s *Service) start() { s.loopOnce.Do(func() { go s.loop() }) }
+
+// Close ends the follow-up and every stream.
+func (s *Service) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.closed:
+		return
+	default:
+	}
+	close(s.closed)
+	for _, h := range s.hubs {
+		h.close()
+	}
 }
 
 // Off is the error every agent route gives while the plugin is off.
@@ -30,6 +63,51 @@ var Off = notFound("云 Agent 插件没开: 到面板「云 Agent」页 打开")
 // Enabled reports the global switch.
 func (s *Service) Enabled() bool { return s.Store.Enabled() }
 
+// hubFor is the gateway's hub; a changed base or token starts a new one.
+func (s *Service) hubFor(g Gateway) *hub {
+	s.start()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hubs[g.ID]
+	if h != nil && (h.g.Base != g.Base || h.g.Token != g.Token) {
+		h.close()
+		h = nil
+	}
+	if h == nil {
+		select {
+		case <-s.closed:
+			h = newHub(s, g)
+			h.state = streamDown // closed: reads go upstream, no stream
+			return h
+		default:
+		}
+		h = newHub(s, g)
+		s.hubs[g.ID] = h
+	}
+	return h
+}
+
+func (s *Service) hubByID(id string) (*hub, error) {
+	g, err := s.Store.Lookup(id)
+	if err != nil {
+		return nil, err
+	}
+	return s.hubFor(g), nil
+}
+
+func (s *Service) watchers() []func(gw, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]func(gw, key string){}, s.watch...)
+}
+
+// onChange calls fn whenever a session's cache changes.
+func (s *Service) onChange(fn func(gw, key string)) {
+	s.mu.Lock()
+	s.watch = append(s.watch, fn)
+	s.mu.Unlock()
+}
+
 // Target is one session on one gateway, resolved once at the boundary.
 type Target struct {
 	Gateway Gateway
@@ -37,17 +115,17 @@ type Target struct {
 	Session string
 }
 
-func (t Target) client(s *Service) *Client { return t.Gateway.client(s.HTTP) }
+func (t Target) key() string { return t.Account + "/" + t.Session }
 
 // Session resolves a gateway key, an account and a session into a Target.
-func (s *Service) Session(gw, account, session string) (Target, error) {
-	g, err := s.Store.Lookup(gw)
-	if err != nil {
-		return Target{}, err
-	}
+func (s *Service) Session(ctx context.Context, gw, account, session string) (Target, error) {
 	account, session = strings.TrimSpace(account), strings.TrimSpace(session)
 	if account == "" || session == "" {
 		return Target{}, badRequest("要给 account 和 session")
+	}
+	g, err := s.gatewayFor(ctx, gw, account)
+	if err != nil {
+		return Target{}, err
 	}
 	return Target{Gateway: g, Account: account, Session: session}, nil
 }
@@ -73,44 +151,68 @@ func agentOf(b obj) proto.CloudAgent {
 	return a
 }
 
+// agents is the bots of a gateway whose group may be dispatched.
 func (s *Service) agents(ctx context.Context, g Gateway) ([]proto.CloudAgent, error) {
-	bots, err := g.client(s.HTTP).Bots(ctx)
+	all, ok, err := s.roster(ctx, g)
 	if err != nil {
 		return nil, err
 	}
 	out := []proto.CloudAgent{}
-	for _, b := range bots {
-		if a := agentOf(b); a.ID != "" {
+	for i, a := range all {
+		if ok[i] {
 			out = append(out, a)
 		}
 	}
 	return out, nil
 }
 
-// Agents lists the bots of a gateway.
+// Agents lists the bots of a gateway; with none named and several, of every
+// gateway, each marked with its own.
 func (s *Service) Agents(ctx context.Context, gw string) ([]proto.CloudAgent, error) {
-	g, err := s.Store.Lookup(gw)
-	if err != nil {
-		return nil, err
+	gs := s.Store.Gateways()
+	if gw != "" || len(gs) <= 1 {
+		g, err := s.Store.Lookup(gw)
+		if err != nil {
+			return nil, err
+		}
+		return s.agents(ctx, g)
 	}
-	return s.agents(ctx, g)
+	out := []proto.CloudAgent{}
+	var firstErr error
+	for _, g := range gs {
+		list, err := s.agents(ctx, g)
+		if err != nil {
+			firstErr = err
+			continue
+		}
+		for _, a := range list {
+			a.Gateway, a.GatewayName = g.ID, g.Name
+			out = append(out, a)
+		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
 }
 
-// agent finds one bot by id, or by name when no id matches.
+// agent finds one bot by id, or by name (any case when only one matches).
 func (s *Service) agent(ctx context.Context, g Gateway, key string) (proto.CloudAgent, error) {
-	list, err := s.agents(ctx, g)
+	all, ok, err := s.roster(ctx, g)
 	if err != nil {
 		return proto.CloudAgent{}, err
 	}
-	for _, a := range list {
-		if a.ID == key {
-			return a, nil
+	var list []proto.CloudAgent
+	for i, a := range all {
+		if ok[i] {
+			list = append(list, a)
 		}
 	}
-	for _, a := range list {
-		if a.Name == key {
-			return a, nil
+	if i := findAgent(all, key); i >= 0 {
+		if !ok[i] {
+			return proto.CloudAgent{}, closedGroup(g, []string{groupLabel(all[i])}, list)
 		}
+		return all[i], nil
 	}
 	var ids []string
 	for _, a := range list {
@@ -119,19 +221,27 @@ func (s *Service) agent(ctx context.Context, g Gateway, key string) (proto.Cloud
 	if len(ids) == 0 {
 		return proto.CloudAgent{}, notFound("网关 " + g.Name + " 上没有云 Agent " + key + ", 这条网关上还没有任何云 Agent: 先在 BotArk 里加一个")
 	}
-	return proto.CloudAgent{}, notFound("网关 " + g.Name + " 上没有云 Agent " + key + ", 可用的: " + strings.Join(ids, ", ") + " (hxoa cloud agents 列出)")
+	return proto.CloudAgent{}, notFound("网关 " + g.Name + " 上没有云 Agent " + key + "; " + TargetHint + "; 可用的: " + strings.Join(ids, ", ") + " (hxoa cloud agents 列出)")
 }
 
-// Sessions lists an account's sessions.
+// Sessions lists an account's sessions; an agent id or name means its account.
 func (s *Service) Sessions(ctx context.Context, gw, account string) ([]proto.CloudSession, error) {
-	g, err := s.Store.Lookup(gw)
+	if account = strings.TrimSpace(account); account == "" {
+		return nil, badRequest("要给 account")
+	}
+	g, err := s.gatewayFor(ctx, gw, account)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(account) == "" {
-		return nil, badRequest("要给 account")
+	if all, _, err := s.roster(ctx, g); err == nil && !hasAccountOf(all, account) {
+		if i := findAgent(all, account); i >= 0 && all[i].Account != "" {
+			account = all[i].Account
+		}
 	}
-	rows, err := g.client(s.HTTP).Projects(ctx, account)
+	if err := s.accountAllowed(ctx, g, account); err != nil {
+		return nil, err
+	}
+	rows, err := s.hubFor(g).projectList(ctx, account)
 	if err != nil {
 		return nil, err
 	}
@@ -144,44 +254,121 @@ func (s *Service) Sessions(ctx context.Context, gw, account string) ([]proto.Clo
 	return out, nil
 }
 
-// Send posts text and, when asked, waits for the reply.
-func (s *Service) Send(ctx context.Context, req proto.CloudSendReq) (proto.CloudSent, error) {
-	g, err := s.Store.Lookup(req.Gateway)
+func hasAccountOf(list []proto.CloudAgent, account string) bool {
+	for _, a := range list {
+		if a.Account == account {
+			return true
+		}
+	}
+	return false
+}
+
+// LockedCode is BotArk's error code for an account locked for local use.
+const LockedCode = "account_locked_local_only"
+
+func lockedErr(account string) *Error {
+	return &Error{Status: 403, Code: proto.CodeCloudAgent, Upstream: LockedCode,
+		Msg: "账号 " + account + " 在 BotArk 上锁定为仅本地使用, 远程发不出去: 到锁定它的那台桌面 BotArk 上用或解除锁定, 或换一个没锁的云 Agent (hxoa cloud status 看各账号)"}
+}
+
+// checkAccount refuses an account the stream reports locked.
+func (h *hub) checkAccount(account string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.locked[account] {
+		return lockedErr(account)
+	}
+	return nil
+}
+
+// upstreamErr turns BotArk's lock refusal into the same clear error.
+func upstreamErr(err error, account string) error {
+	var e *Error
+	if errors.As(err, &e) && e.Upstream == LockedCode {
+		return lockedErr(firstOf(account, "这个"))
+	}
+	return err
+}
+
+// Send posts text and follows the reply for from; it waits only when asked.
+func (s *Service) Send(ctx context.Context, req proto.CloudSendReq, from string) (proto.CloudSent, error) {
+	g, err := s.gatewayFor(ctx, req.Gateway, firstOf(req.Agent, req.Account))
 	if err != nil {
 		return proto.CloudSent{}, err
 	}
 	if strings.TrimSpace(req.Text) == "" {
 		return proto.CloudSent{}, badRequest("text 不能为空")
 	}
-	c := g.client(s.HTTP)
-	var got sent
+	h := s.hubFor(g)
+	c := h.client()
+	account, session, name, bot := strings.TrimSpace(req.Account), strings.TrimSpace(req.Session), "", ""
 	switch {
 	case req.Agent != "":
-		got, err = c.PostBot(ctx, req.Agent, req.Session, req.Text)
-	case req.Account != "" && req.Session != "":
-		got, err = c.PostProject(ctx, req.Account, req.Session, req.Text)
-	default:
-		return proto.CloudSent{}, badRequest("要给 agent, 或 account 加 session")
-	}
-	var e *Error
-	if errors.As(err, &e) && e.Status == 404 && req.Agent != "" {
-		if _, aerr := s.agent(ctx, g, req.Agent); aerr != nil {
-			return proto.CloudSent{}, aerr // names the agents there are
+		a, err := s.agent(ctx, g, req.Agent)
+		if err != nil {
+			return proto.CloudSent{}, err
 		}
+		account, name, bot = a.Account, a.Name, a.ID
+		if session == "" {
+			session = a.Session
+		}
+	case account == "" || session == "":
+		return proto.CloudSent{}, badRequest("要给 agent, 或 account 加 session")
+	default:
+		if err := s.accountAllowed(ctx, g, account); err != nil {
+			return proto.CloudSent{}, err
+		}
+		name = s.nameOf(ctx, g, account)
 	}
-	if err != nil {
+	if err := h.checkAccount(account); err != nil {
 		return proto.CloudSent{}, err
 	}
-	return s.settle(ctx, Target{Gateway: g, Account: got.account, Session: got.session}, got.messageID, req.Wait)
+	if session != "" {
+		h.messages(ctx, account, session) // the stream keeps it current from here
+	}
+	mark, done := h.mark(account + "/" + session)
+	defer done()
+	var got sent
+	if bot != "" {
+		got, err = c.PostBot(ctx, bot, session, req.Text)
+	} else {
+		got, err = c.PostProject(ctx, account, session, req.Text)
+	}
+	if err != nil {
+		return proto.CloudSent{}, upstreamErr(err, account)
+	}
+	if got.session != session {
+		mark = -1
+	}
+	t := Target{Gateway: g, Account: got.account, Session: got.session}
+	h.sent(t.key(), canon(got.messageID), req.Text, mark)
+	done()
+	return s.follow1(ctx, h, t, got.messageID, req.Text, mark, name, "", from, req.Wait)
 }
 
-// settle fills the sent answer and waits when wait > 0.
-func (s *Service) settle(ctx context.Context, t Target, messageID string, wait int) (proto.CloudSent, error) {
-	out := proto.CloudSent{Account: t.Account, Session: t.Session, MessageID: messageID, CloudReply: proto.CloudReply{Pending: true}}
-	if wait <= 0 || messageID == "" || t.Account == "" || t.Session == "" {
+// follow1 records a sent message in the cache, follows its reply and waits when asked.
+func (s *Service) follow1(ctx context.Context, h *hub, t Target, mid, text string, mark int, agent, tokenID, from string, wait int) (proto.CloudSent, error) {
+	mid = canon(mid)
+	out := proto.CloudSent{Account: t.Account, Session: t.Session, MessageID: mid, CloudReply: proto.CloudReply{Pending: true}}
+	if mid == "" || t.Account == "" || t.Session == "" {
 		return out, nil
 	}
-	o, err := s.Wait(ctx, t, messageID, WaitFor(wait), false)
+	h.sent(t.key(), mid, text, mark)
+	s.pend.add(&item{Tok: from, CloudItem: proto.CloudItem{MessageID: mid, Gateway: t.Gateway.ID, Account: t.Account, Session: t.Session,
+		Agent: agent, State: "pending", At: time.Now().UnixMilli(), TokenID: tokenID}, checked: time.Now()})
+	s.settle(h, t.key())
+	if wait <= 0 {
+		return out, nil
+	}
+	s.pend.mu.Lock()
+	s.pend.waiting[from]++
+	s.pend.mu.Unlock()
+	defer func() {
+		s.pend.mu.Lock()
+		s.pend.waiting[from]--
+		s.pend.mu.Unlock()
+	}()
+	o, err := s.Wait(ctx, t, mid, WaitFor(wait), true)
 	if err != nil {
 		return out, err
 	}
@@ -189,49 +376,90 @@ func (s *Service) settle(ctx context.Context, t Target, messageID string, wait i
 	return out, nil
 }
 
-// Reply reads the session once and matches messageID.
+// Reply matches messageID in the session's cache.
 func (s *Service) Reply(ctx context.Context, t Target, messageID string) (Outcome, error) {
 	if strings.TrimSpace(messageID) == "" {
 		return Outcome{}, badRequest("要给 message_id")
 	}
-	rows, err := t.client(s).Messages(ctx, t.Account, t.Session, matchLimit)
+	if err := s.accountAllowed(ctx, t.Gateway, t.Account); err != nil {
+		return Outcome{}, err
+	}
+	list, err := s.hubFor(t.Gateway).messages(ctx, t.Account, t.Session)
 	if err != nil {
 		return Outcome{}, err
 	}
-	list := make([]entry, 0, len(rows))
-	for _, r := range rows {
-		list = append(list, normalize(r))
-	}
-	return outcomeOf(list, messageID), nil
+	return s.outcome(t.Gateway.ID, t.key(), list, messageID), nil
 }
 
-// matchLimit is how many newest messages a reply is looked for in.
-const matchLimit = 50
-
-// Messages reads the newest messages of a session, 50 by default and 200 at most.
+// Messages is the newest messages of a session, 50 by default and 200 at most.
 func (s *Service) Messages(ctx context.Context, t Target, limit int) ([]proto.CloudMessage, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 200 {
-		limit = 200
+	limit = min(limit, CacheDepth)
+	if err := s.accountAllowed(ctx, t.Gateway, t.Account); err != nil {
+		return nil, err
 	}
-	rows, err := t.client(s).Messages(ctx, t.Account, t.Session, limit)
+	list, err := s.hubFor(t.Gateway).messages(ctx, t.Account, t.Session)
 	if err != nil {
 		return nil, err
 	}
+	if len(list) > limit {
+		list = list[len(list)-limit:]
+	}
 	out := []proto.CloudMessage{}
-	for _, r := range rows {
-		out = append(out, normalize(r).msg)
+	for _, e := range list {
+		out = append(out, e.msg)
 	}
 	return out, nil
 }
 
 // Stop forwards a stop; ok false with nil error means BotArk has no stop.
 func (s *Service) Stop(ctx context.Context, t Target) (proto.CloudStopped, error) {
-	ok, err := t.client(s).Stop(ctx, t.Account, t.Session)
+	if err := s.accountAllowed(ctx, t.Gateway, t.Account); err != nil {
+		return proto.CloudStopped{}, err
+	}
+	ok, err := s.hubFor(t.Gateway).client().Stop(ctx, t.Account, t.Session)
 	if err != nil {
 		return proto.CloudStopped{}, err
 	}
 	return proto.CloudStopped{OK: ok, Unsupported: !ok}, nil
+}
+
+// Status is every gateway's health and the sender's followed items;
+// filter, when set, keeps items of that agent, account or account/session.
+func (s *Service) Status(tok, filter string) proto.CloudStatus {
+	out := proto.CloudStatus{Gateways: []proto.CloudHealth{}, Items: []proto.CloudItem{}}
+	for _, g := range s.Store.Gateways() {
+		s.mu.Lock()
+		h := s.hubs[g.ID]
+		s.mu.Unlock()
+		if h == nil {
+			out.Gateways = append(out.Gateways, proto.CloudHealth{ID: g.ID, Name: g.Name, Stream: streamIdle})
+			continue
+		}
+		out.Gateways = append(out.Gateways, h.health())
+	}
+	for _, it := range s.pend.mine(tok) {
+		if filter == "" || filter == it.Agent || filter == it.Account || filter == it.where() || canon(filter) == it.MessageID {
+			if it.State == "pending" {
+				it.Unmatched = s.unmatched(it)
+			}
+			out.Items = append(out.Items, it.CloudItem)
+		}
+	}
+	return out
+}
+
+// unmatched reports a pending item with an assistant message after it that an earlier send claimed.
+func (s *Service) unmatched(it item) bool {
+	s.mu.Lock()
+	h := s.hubs[it.Gateway]
+	s.mu.Unlock()
+	if h == nil {
+		return false
+	}
+	list, _ := h.cached(it.key())
+	o := s.outcome(it.Gateway, it.key(), list, it.MessageID)
+	return o.Reply == nil && o.After
 }

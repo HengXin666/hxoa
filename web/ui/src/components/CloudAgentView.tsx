@@ -2,7 +2,7 @@
 // Turns it on or off, keeps the BotArk gateways with a health check, and links to its init prompt.
 import * as React from "react";
 import { toast } from "sonner";
-import { Bot, Check, Pencil, Plus, RefreshCw, ScrollText, Trash2, X } from "lucide-react";
+import { Bot, Check, ChevronRight, Pencil, Plus, RefreshCw, ScrollText, Trash2, X } from "lucide-react";
 import { Badge } from "@hx/ui/ui/badge";
 import { Button } from "@hx/ui/ui/button";
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@hx/ui/ui/empty";
@@ -11,15 +11,16 @@ import { Input } from "@hx/ui/ui/input";
 import { Skeleton } from "@hx/ui/ui/skeleton";
 import { Switch } from "@hx/ui/ui/switch";
 import { api, type CloudAgent, type CloudGateway } from "@/lib/api";
-import { hrefOf } from "@/lib/routes";
+import { hrefOf, navigate } from "@/lib/routes";
 import { PROMPT_PREVIEWS } from "@/components/prompts/PromptsView";
 import { useConfirm } from "@/components/confirm";
+import CloudGroupsView from "@/components/cloud/CloudGroupsView";
 import { Mono } from "@/components/ui/mono";
 import type { Run } from "@/pages/Dashboard";
 
 type Health = Pick<CloudGateway, "health" | "error">;
 
-export default function CloudAgentView({ run }: { run: Run }) {
+export default function CloudAgentView({ run, gateway }: { run: Run; gateway?: string }) {
   const [v, setV] = React.useState<CloudAgent | null>(null);
   // probe results by gateway id; missing while a probe runs
   const [health, setHealth] = React.useState<Record<string, Health>>({});
@@ -77,9 +78,11 @@ export default function CloudAgentView({ run }: { run: Run }) {
     await run(async () => {
       await api("DELETE", `api/cloud-agent/gateways/${encodeURIComponent(g.id)}`);
       setV((p) => p && { ...p, gateways: p.gateways.filter((x) => x.id !== g.id) });
+      if (g.id === gateway) navigate({ kind: "cloud" });
     }, "已删除");
   }
 
+  const selected = v?.gateways.find((g) => g.id === gateway);
   const promptHref = hrefOf({ kind: "prompts", section: "cloud", preview: PROMPT_PREVIEWS[0] });
 
   return (
@@ -127,12 +130,24 @@ export default function CloudAgentView({ run }: { run: Run }) {
             ) : (
               <ul className="grid divide-y rounded-lg border">
                 {v.gateways.map((g) => (
-                  <GatewayRow key={g.id} g={g} health={health[g.id]} probing={probing} onRename={(n) => rename(g, n)} onRemove={() => remove(g)} />
+                  <GatewayRow key={g.id} g={g} selected={g.id === gateway} health={health[g.id]} probing={probing} onRename={(n) => rename(g, n)} onRemove={() => remove(g)} />
                 ))}
               </ul>
             )}
             {v.gateways.length < 20 && <AddGateway onAdded={load} />}
           </div>
+
+          {gateway &&
+            (selected ? (
+              <CloudGroupsView key={selected.id} gateway={selected} />
+            ) : (
+              <p role="alert" className="text-muted-foreground text-sm">
+                没有 id 为 <Mono>{gateway}</Mono> 的网关, 可能已删除;{" "}
+                <a className="text-primary underline" href={hrefOf({ kind: "cloud" })}>
+                  回到网关列表
+                </a>
+              </p>
+            ))}
 
           <div className="bg-card flex flex-wrap items-center gap-4 rounded-xl border p-5 text-sm">
             <div className="min-w-0 flex-1">
@@ -163,12 +178,14 @@ function HealthBadge({ h, probing }: { h?: Health; probing: boolean }) {
 
 function GatewayRow({
   g,
+  selected,
   health,
   probing,
   onRename,
   onRemove,
 }: {
   g: CloudGateway;
+  selected: boolean;
   health?: Health;
   probing: boolean;
   onRename: (name: string) => Promise<void>;
@@ -183,13 +200,19 @@ function GatewayRow({
   };
   const err = health?.error || (health?.health && !health.health.ok ? "健康检查没通过" : "");
   return (
-    <li className="grid gap-1.5 px-4 py-3">
+    <li className={"grid gap-1.5 px-4 py-3 transition-colors " + (selected ? "bg-accent/50" : "")}>
       <div className="flex items-center gap-2">
         {draft === null ? (
           <>
             <span className="min-w-0 truncate font-medium">{g.name}</span>
             <HealthBadge h={health} probing={probing} />
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              <Button size="sm" variant={selected ? "secondary" : "ghost"} asChild>
+                <a href={hrefOf(selected ? { kind: "cloud" } : { kind: "cloud", gateway: g.id })} aria-current={selected ? "page" : undefined}>
+                  分组与额度
+                  <ChevronRight className={"transition-transform motion-reduce:transition-none " + (selected ? "rotate-90" : "")} />
+                </a>
+              </Button>
               <Button size="icon-sm" variant="ghost" title="改名" aria-label={`给 ${g.name} 改名`} onClick={() => setDraft(g.name)}>
                 <Pencil />
               </Button>

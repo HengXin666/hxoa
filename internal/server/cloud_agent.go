@@ -25,6 +25,7 @@ func (s *Server) cloud() (*cloudagent.Service, *cloudagent.A2A, error) {
 	s.cloudAg.once.Do(func() {
 		s.cloudAg.svc, s.cloudAg.err = cloudagent.New(s.Store.DataDir())
 		if s.cloudAg.err == nil {
+			s.cloudAg.svc.Notify = s.collab.push
 			s.cloudAg.a2a = &cloudagent.A2A{Svc: s.cloudAg.svc}
 		}
 	})
@@ -58,7 +59,7 @@ func (s *Server) cloudAgentAdminRoutes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "enabled": svc.Enabled(), "gateways": svc.Status(r.Context(), r.URL.Query().Get("health") == "1")})
+		writeJSON(w, 200, map[string]any{"ok": true, "enabled": svc.Enabled(), "gateways": svc.PanelStatus(r.Context(), r.URL.Query().Get("health") == "1")})
 	}
 	mux.HandleFunc("GET /api/cloud-agent", state)
 	mux.HandleFunc("PUT /api/cloud-agent", func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +113,41 @@ func (s *Server) cloudAgentAdminRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "gateway": g})
 	})
+	mux.HandleFunc("GET /api/cloud-agent/gateways/{id}/workspace", func(w http.ResponseWriter, r *http.Request) {
+		svc, _, err := s.cloud()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		v, err := svc.PanelWorkspace(r.Context(), r.PathValue("id"), r.URL.Query().Get("refresh") == "1")
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, v)
+	})
+	mux.HandleFunc("PUT /api/cloud-agent/gateways/{id}/groups", func(w http.ResponseWriter, r *http.Request) {
+		svc, _, err := s.cloud()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		var in map[string]json.RawMessage
+		var groups []string
+		json.NewDecoder(r.Body).Decode(&in)
+		raw, ok := in["groups"]
+		if !ok || json.Unmarshal(raw, &groups) != nil {
+			fail(w, errf(proto.CodeBadRequest, "要给 {\"groups\": [分组 id, ...]} 或 {\"groups\": null} (不限分组)"))
+			return
+		}
+		v, err := svc.SetGroups(r.Context(), r.PathValue("id"), groups)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "cloud-agent", Target: "groups " + r.PathValue("id") + " " + string(raw), OK: true})
+		writeJSON(w, 200, v)
+	})
 	mux.HandleFunc("DELETE /api/cloud-agent/gateways/{id}", func(w http.ResponseWriter, r *http.Request) {
 		svc, _, err := s.cloud()
 		if err != nil {
@@ -142,27 +178,93 @@ func cloudLabel(name string) string {
 	return l
 }
 
-// cloudInit renders the cloud section for c's caller; with workspace it mints a
-// token for the caller's own workspace, copying its read only flag and paths.
-func (s *Server) cloudInit(c *reqCtx, workspace bool) cloudagent.InitFunc {
+// cloudWorkspace is the workspace a new session's agent gets a token for:
+// nil for none, the caller's own for ".", else any workspace by name or id,
+// except that a caller held to some paths may only hand out its own.
+func (s *Server) cloudWorkspace(c *reqCtx, sel proto.WorkspaceSel) (*Workspace, error) {
+	key := strings.TrimSpace(string(sel))
+	if key == "" {
+		return nil, nil
+	}
+	if key == "." || key == c.ws.ID || key == c.ws.Name {
+		return c.ws, nil
+	}
+	list, _ := s.Store.Snapshot()
+	for _, byName := range []bool{false, true} {
+		for i := range list {
+			if !byName && list[i].ID == key || byName && list[i].Name == key {
+				if c.limited {
+					return nil, errf(proto.CodeDenied, "你的连接只开放了部分目录, 只能给云 Agent 本工作区的令牌: 用 --workspace .")
+				}
+				return &list[i], nil
+			}
+		}
+	}
+	return nil, errf(proto.CodeNotFound, "没有工作区 "+key+": hxoa cloud workspaces 列出能选的")
+}
+
+// cloudWorkspaces lists what --workspace can name for c's caller.
+func (s *Server) cloudWorkspaces(c *reqCtx) []proto.CloudWorkspace {
+	list, _ := s.Store.Snapshot()
+	names := map[string]string{}
+	for _, w := range list {
+		names[w.ID] = w.Name
+	}
+	out := []proto.CloudWorkspace{}
+	for _, w := range list {
+		own := w.ID == c.ws.ID
+		if c.limited && !own {
+			continue
+		}
+		mode := "rw"
+		if c.ro {
+			mode = "ro"
+		}
+		if w.Exec && !c.ro && !(own && c.limited) {
+			mode += " exec"
+		}
+		if own && c.limited {
+			mode += " paths=" + strings.Join(c.scope, ",")
+		}
+		if w.Strict {
+			mode += " strict"
+		}
+		home := names[w.Home]
+		if w.HomeLib {
+			home = "(home 库)"
+		}
+		out = append(out, proto.CloudWorkspace{ID: w.ID, Name: w.Name, Mode: mode, Home: home, Own: own})
+	}
+	return out
+}
+
+// cloudInit renders the cloud section for c's caller; with a workspace it
+// mints a token there, read only when the caller is, and held to the
+// caller's paths in its own workspace.
+func (s *Server) cloudInit(c *reqCtx, ws *Workspace) cloudagent.InitFunc {
 	return func(agentName, title string) (cloudagent.InitPrompt, error) {
 		var ip cloudagent.InitPrompt
 		connect := ""
-		if workspace {
-			t, err := s.mintCloudToken(c, agentName)
+		if ws != nil {
+			t, err := s.mintCloudToken(c, ws, agentName)
 			if err != nil {
 				return ip, err
 			}
 			ip.TokenID = t.ID
 			ip.Undo = func() { s.Store.DeleteToken(t.ID) }
-			connect = s.Prompt(c.ws, t)
+			base := s.PublicURL()
+			if base == "" && s.Tunnel != nil {
+				base = s.Tunnel.Local()
+				ip.Warn = "隧道还没就绪, 连接提示里用的是本机地址, 只有同机的 Agent 能连"
+			}
+			connect = s.promptAt(ws, t, firstOf(base, "<隧道地址还没就绪>"))
 		}
 		ip.Text = cloudPrompt(s.promptTemplates()["cloud"], map[string]string{"agent_name": agentName, "session_title": firstOf(title, "未命名"), "connect": connect})
 		return ip, nil
 	}
 }
 
-func (s *Server) mintCloudToken(c *reqCtx, agentName string) (*Token, error) {
+func (s *Server) mintCloudToken(c *reqCtx, ws *Workspace, agentName string) (*Token, error) {
 	base := cloudLabel(agentName)
 	var t *Token
 	var err error
@@ -172,21 +274,55 @@ func (s *Server) mintCloudToken(c *reqCtx, agentName string) (*Token, error) {
 			sfx := "-" + strconv.Itoa(i)
 			label = strings.TrimRight(base[:min(len(base), 32-len(sfx))], "-.") + sfx
 		}
-		if t, err = s.Store.AddToken(c.ws.ID, label); err == nil || !strings.Contains(err.Error(), "已经有") {
+		if t, err = s.Store.AddToken(ws.ID, label); err == nil || !strings.Contains(err.Error(), "已经有") {
 			break
 		}
 	}
 	if err != nil {
 		return nil, errf(proto.CodeBadRequest, "给云 Agent 建连接令牌失败: "+err.Error())
 	}
-	if c.tok.RO || len(c.tok.Paths) > 0 {
-		paths, ro := append([]string(nil), c.tok.Paths...), c.tok.RO
+	var paths []string
+	if ws.ID == c.ws.ID {
+		paths = append(paths, c.scope...)
+	}
+	if ro := c.ro; ro || len(paths) > 0 {
 		if err := s.Store.SetTokenScope(t.ID, &paths, &ro); err != nil {
 			s.Store.DeleteToken(t.ID)
 			return nil, errf(proto.CodeBadRequest, "给云 Agent 的令牌设只读与开放目录失败: "+err.Error())
 		}
 		t.Paths, t.RO = paths, ro
 	}
-	s.tokenEvent("created", t, c.ws)
+	s.tokenEvent("created", t, ws)
 	return t, nil
+}
+
+// cloudSaw feeds a dispatched agent's hxoa calls to its dispatcher's view.
+func (s *Server) cloudSaw(tokID, op, target string) {
+	if op == "hello" || op == "cloud-status" {
+		return
+	}
+	if svc, _, err := s.cloud(); err == nil && svc.Linked(tokID) {
+		svc.NoteOp(tokID, op, target)
+	}
+}
+
+// cloudCkpt tells a dispatched agent's dispatcher of its plan and steps.
+func (s *Server) cloudCkpt(c *reqCtx, req *proto.CkptReq) {
+	svc, _, err := s.cloud()
+	if err != nil || !svc.Linked(c.tok.ID) {
+		return
+	}
+	switch strings.TrimSpace(req.Phase) {
+	case "plan":
+		if req.Plan == nil {
+			return
+		}
+		var steps []proto.CloudStep
+		for _, it := range req.Plan.Items {
+			steps = append(steps, proto.CloudStep{ID: it.ID, Title: it.Title})
+		}
+		svc.NotePlan(c.tok.ID, steps)
+	case "step":
+		svc.NoteStep(c.tok.ID, req.Item, req.Status, req.Decision)
+	}
 }

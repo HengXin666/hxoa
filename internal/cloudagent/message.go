@@ -16,13 +16,21 @@ var (
 	runningRe = regexp.MustCompile(`(?i)^(running|pending|active|started|working|queued|waiting_for_input|awaiting_input)$`)
 	doneRe    = regexp.MustCompile(`(?i)^(completed?|done|succeeded|success|finished|ok)$`)
 	errorRe   = regexp.MustCompile(`(?i)^(failed|errored|error)$`)
+	loginRe   = regexp.MustCompile(`(--login[=\s]+)\S+`)
+	secretRe  = regexp.MustCompile(`hx_[0-9A-Fa-f]{8,}`)
 )
+
+// Redact hides hxoa connection secrets: hx_ tokens and the --login argument.
+func Redact(s string) string {
+	return secretRe.ReplaceAllString(loginRe.ReplaceAllString(s, "${1}***"), "hx_***")
+}
 
 // entry is a normalized message plus what matching needs beyond the wire shape.
 type entry struct {
 	msg    proto.CloudMessage
 	busy   bool   // a tool or the job is still running
 	failed string // the error BotArk recorded on it
+	delta  bool   // from a message_delta event
 }
 
 func toolStatus(s string) string {
@@ -66,7 +74,7 @@ func millis(v any) int64 {
 
 // normalize turns one BotArk message (role user or bot / assistant) into an entry.
 func normalize(m obj) entry {
-	e := entry{msg: proto.CloudMessage{ID: str(m["id"]), Role: "assistant", CreatedAt: millis(m["createdAt"])}}
+	e := entry{msg: proto.CloudMessage{ID: canon(str(m["id"])), Role: "assistant", CreatedAt: millis(m["createdAt"])}}
 	if strings.EqualFold(str(m["role"]), "user") {
 		e.msg.Role = "user"
 	}
@@ -76,7 +84,7 @@ func normalize(m obj) entry {
 	}
 	for _, t := range objs(m["toolCalls"]) {
 		tool := proto.CloudTool{Name: firstStr(t, "name", "title"), Status: toolStatus(str(t["status"])),
-			Summary: clip(firstStr(t, "summary", "url", "command", "result"), summaryMax)}
+			Summary: clip(Redact(firstStr(t, "summary", "url", "command", "result")), summaryMax)}
 		if tool.Name == "" {
 			tool.Name = "tool"
 		}
@@ -86,15 +94,23 @@ func normalize(m obj) entry {
 	if js := str(m["jobStatus"]); js != "" && !doneRe.MatchString(js) {
 		e.busy = e.busy || runningRe.MatchString(js)
 	}
-	e.failed = str(m["error"])
+	e.failed = Redact(str(m["error"]))
 	if js := str(m["jobStatus"]); e.failed == "" && errorRe.MatchString(js) {
 		e.failed = "云 Agent 这一回合出错 (" + js + ")"
 	}
 	if text == "" {
 		text = e.failed
 	}
-	e.msg.Text = text
+	e.msg.Text = Redact(text)
 	return e
+}
+
+func normalizeAll(rows []obj) []entry {
+	out := make([]entry, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, normalize(r))
+	}
+	return out
 }
 
 // order keeps BotArk's order unless every message has a time to sort by.
@@ -109,23 +125,40 @@ func order(list []entry) []entry {
 	return out
 }
 
-// match finds the reply to messageID: the id itself when it is a reply, else
-// the assistant message right after it; another user message in between means none yet.
-func match(list []entry, messageID string) (entry, bool) {
-	list = order(list)
-	for i, e := range list {
-		if e.msg.ID != messageID {
+// match finds the reply to messageID in an ordered list: the id itself when it
+// is a reply, else, pairing by order, the first assistant message after it
+// that no earlier tracked send has claimed. after reports an assistant
+// message after it at all, so a refused match can be told from none yet.
+func match(list []entry, messageID string, tracked map[string]bool) (e entry, ok, after bool) {
+	messageID = canon(messageID)
+	claimed := map[int]bool{}
+	for i, x := range list {
+		mine := x.msg.ID == messageID
+		if mine && x.msg.Role == "assistant" {
+			return x, true, true
+		}
+		if x.msg.Role != "user" || !mine && !tracked[x.msg.ID] {
 			continue
 		}
-		if e.msg.Role == "assistant" {
-			return e, true
+		for j := i + 1; j < len(list); j++ {
+			if list[j].msg.Role != "assistant" {
+				continue
+			}
+			after = after || mine
+			if claimed[j] {
+				continue
+			}
+			claimed[j] = true
+			if mine {
+				return list[j], true, true
+			}
+			break
 		}
-		if i+1 < len(list) && list[i+1].msg.Role == "assistant" {
-			return list[i+1], true
+		if mine {
+			return entry{}, false, after
 		}
-		return entry{}, false
 	}
-	return entry{}, false
+	return entry{}, false, false
 }
 
 // Outcome is where the reply to one message stands.
@@ -133,15 +166,16 @@ type Outcome struct {
 	Reply   *proto.CloudMessage
 	Pending bool
 	Failed  string // BotArk's error on a finished reply
+	After   bool   // no reply yet, though an assistant message follows (claimed by an earlier send)
 }
 
 // Wire is the outcome as agents get it.
 func (o Outcome) Wire() proto.CloudReply { return proto.CloudReply{Pending: o.Pending, Reply: o.Reply} }
 
-func outcomeOf(list []entry, messageID string) Outcome {
-	e, ok := match(list, messageID)
+func outcomeOf(list []entry, messageID string, tracked map[string]bool) Outcome {
+	e, ok, after := match(list, messageID, tracked)
 	if !ok {
-		return Outcome{Pending: true}
+		return Outcome{Pending: true, After: after}
 	}
 	m := e.msg
 	o := Outcome{Reply: &m, Pending: e.busy}

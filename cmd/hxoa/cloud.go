@@ -12,29 +12,32 @@ import (
 	"github.com/HengXin666/hxoa/internal/proto"
 )
 
-const cloudUsage = `hxoa cloud gateways
-hxoa cloud agents [-g 网关]
-hxoa cloud sessions <账号>
-hxoa cloud new <Agent|账号> [--title T] [--workspace] [--no-init] [--wait 秒] [消息]
+const cloudUsage = `hxoa cloud agents | workspaces | gateways | sessions <账号|Agent>
+hxoa cloud new <Agent|账号> [--title T] [--workspace <.|工作区>] [--no-init] [--wait 秒] [消息]
 hxoa cloud send <目标> <消息> [--wait 秒]       消息为 - 时读 stdin
-hxoa cloud reply <目标> <message_id> [--wait 秒]
-hxoa cloud log <目标> [-n 条]
-hxoa cloud stop <目标>
-目标是 Agent id (它当前的会话) 或 <账号>/<会话>; 都可加 -g 网关 与 --json`
+hxoa cloud wait [message_id...] [--wait 秒]     等本令牌发出的回复, 默认全部, 300 秒
+hxoa cloud status [目标]                         网关, 账号, 发出的消息与对方进度
+hxoa cloud reply [目标] <message_id> [--wait 秒] 不给目标时按你发出的消息找会话
+hxoa cloud log <目标> [-n 条] [--full] / hxoa cloud stop <目标>
+发送默认不等: 回复到了在你下一条 hxoa 命令的提示里; ` + cloudHint + `; 都可加 -g 网关 与 --json`
 
-// cloudTarget is what a command names: an agent, or an account and a session.
+// cloudHint names the two ways to write a target.
+const cloudHint = "目标写 Agent id/名字 (它当前的会话) 或 <账号>/<会话>"
+
+// cloudTarget is what a command names: an agent, or an account and a
+// session; gw is the gateway it was found on, when known.
 type cloudTarget struct {
-	agent, account, session string
+	agent, account, session, gw string
 }
 
 func parseCloudTarget(s string) (cloudTarget, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return cloudTarget{}, usage("要给目标: Agent id, 或 <账号>/<会话>")
+		return cloudTarget{}, usage("要给目标: " + cloudHint)
 	}
 	if a, sess, ok := strings.Cut(s, "/"); ok {
 		if a == "" || sess == "" || strings.Contains(sess, "/") {
-			return cloudTarget{}, usage("目标 " + s + " 不对: 写成 <账号>/<会话>, 或只写 Agent id")
+			return cloudTarget{}, usage("目标 " + s + " 不对: " + cloudHint)
 		}
 		return cloudTarget{account: a, session: sess}, nil
 	}
@@ -60,7 +63,7 @@ func cmdCloud(c *config, args []string) error {
 		fmt.Println(cloudUsage)
 		return nil
 	}
-	f := parse(args[1:], "g", "gw", "wait", "w", "title", "n")
+	f := parse(args[1:], "g", "gw", "wait", "w", "title", "n", "workspace")
 	cc := &cloudCmd{c: c, f: f, gw: f.str("g", "gw"), json: f.has("json")}
 	switch args[0] {
 	case "gateways":
@@ -79,6 +82,12 @@ func cmdCloud(c *config, args []string) error {
 		return cc.log()
 	case "stop":
 		return cc.stop()
+	case "wait":
+		return cc.wait()
+	case "status":
+		return cc.status()
+	case "workspaces":
+		return cc.workspaces()
 	}
 	return usage("未知子命令 cloud " + args[0] + "\n" + cloudUsage)
 }
@@ -87,6 +96,19 @@ func (cc *cloudCmd) q() url.Values {
 	q := url.Values{}
 	if cc.gw != "" {
 		q.Set("gw", cc.gw)
+	}
+	return q
+}
+
+// at is the query for one session: -g, else the gateway the target was found on.
+func (cc *cloudCmd) at(t cloudTarget) url.Values {
+	q := cc.q()
+	if cc.gw == "" && t.gw != "" {
+		q.Set("gw", t.gw)
+	}
+	if t.account != "" {
+		q.Set("account", t.account)
+		q.Set("session", t.session)
 	}
 	return q
 }
@@ -104,60 +126,8 @@ func (cc *cloudCmd) do(method, path string, q url.Values, body, out any) (bool, 
 	return false, json.Unmarshal(raw, out)
 }
 
-func (cc *cloudCmd) gateways() error {
-	var r struct{ Gateways []proto.CloudGateway }
-	if done, err := cc.do("GET", "/v1/cloud/gateways", nil, nil, &r); done || err != nil {
-		return err
-	}
-	if len(r.Gateways) == 0 {
-		meta("还没有网关: 到面板「云 Agent」页 添加")
-	}
-	for _, g := range r.Gateways {
-		fmt.Printf("%s\t%s\t%s\n", g.ID, g.Name, g.Base)
-	}
-	return nil
-}
-
-func (cc *cloudCmd) agentList() ([]proto.CloudAgent, error) {
-	var r struct{ Agents []proto.CloudAgent }
-	if err := call(cc.c, "GET", "/v1/cloud/agents", cc.q(), nil, &r); err != nil {
-		return nil, err
-	}
-	return r.Agents, nil
-}
-
-func (cc *cloudCmd) agents() error {
-	var r struct{ Agents []proto.CloudAgent }
-	if done, err := cc.do("GET", "/v1/cloud/agents", cc.q(), nil, &r); done || err != nil {
-		return err
-	}
-	for _, a := range r.Agents {
-		at := a.Account
-		if a.Session != "" {
-			at += "/" + a.Session
-		}
-		fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\n", a.ID, a.Name, a.Platform, at, firstNonEmpty(a.Status, "idle"), a.SessionTitle)
-	}
-	return nil
-}
-
-func (cc *cloudCmd) sessions() error {
-	if len(cc.f.pos) < 1 {
-		return usage("cloud sessions <账号>; 账号见 hxoa cloud agents 第四列")
-	}
-	q := cc.q()
-	q.Set("account", cc.f.pos[0])
-	var r struct{ Sessions []proto.CloudSession }
-	if done, err := cc.do("GET", "/v1/cloud/sessions", q, nil, &r); done || err != nil {
-		return err
-	}
-	for _, s := range r.Sessions {
-		fmt.Printf("%s\t%s\t%s\n", s.ID, firstNonEmpty(s.Status, "-"), s.Title)
-	}
-	return nil
-}
-
-// session turns an agent target into its current account and session.
+// session turns an agent target into its current account and session,
+// looking on every gateway unless -g names one.
 func (cc *cloudCmd) session(t cloudTarget) (cloudTarget, error) {
 	if t.agent == "" {
 		return t, nil
@@ -166,17 +136,48 @@ func (cc *cloudCmd) session(t cloudTarget) (cloudTarget, error) {
 	if err != nil {
 		return t, err
 	}
-	var ids []string
-	for _, a := range list {
-		if a.ID == t.agent || a.Name == t.agent {
-			if a.Session == "" {
-				return t, &exitErr{1, "云 Agent " + t.agent + " 现在没有打开的会话: 用 <账号>/<会话> 指定, 会话见 hxoa cloud sessions " + a.Account}
-			}
-			return cloudTarget{account: a.Account, session: a.Session}, nil
+	hits := pickAgent(list, t.agent)
+	if len(hits) == 0 {
+		var ids []string
+		for _, a := range list {
+			ids = append(ids, a.ID+" ("+a.Name+")")
 		}
-		ids = append(ids, a.ID)
+		return t, &exitErr{4, "没有云 Agent " + t.agent + "; " + cloudHint + "; 可用的: " + strings.Join(ids, ", ")}
 	}
-	return t, &exitErr{4, "没有云 Agent " + t.agent + ", 可用的: " + strings.Join(ids, ", ")}
+	if len(hits) > 1 {
+		var gws []string
+		for _, a := range hits {
+			gws = append(gws, a.GatewayName+" ("+a.Gateway+")")
+		}
+		return t, usage("云 Agent " + t.agent + " 在多条网关上: " + strings.Join(gws, ", ") + "; 加 -g 网关")
+	}
+	a := hits[0]
+	if a.Session == "" {
+		return t, &exitErr{1, "云 Agent " + t.agent + " 现在没有打开的会话: 用 <账号>/<会话> 指定, 会话见 hxoa cloud sessions " + a.Account}
+	}
+	return cloudTarget{account: a.Account, session: a.Session, gw: a.Gateway}, nil
+}
+
+// pickAgent is the agents key names on each gateway: id, name, else name in any case.
+func pickAgent(list []proto.CloudAgent, key string) []proto.CloudAgent {
+	var out []proto.CloudAgent
+	for _, match := range []func(a proto.CloudAgent) bool{
+		func(a proto.CloudAgent) bool { return a.ID == key },
+		func(a proto.CloudAgent) bool { return a.Name == key },
+		func(a proto.CloudAgent) bool { return strings.EqualFold(a.Name, key) },
+	} {
+		seen := map[string]bool{}
+		for _, a := range list {
+			if match(a) && !seen[a.Gateway] {
+				seen[a.Gateway] = true
+				out = append(out, a)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }
 
 func (cc *cloudCmd) text(args []string) (string, error) {
@@ -189,14 +190,21 @@ func (cc *cloudCmd) text(args []string) (string, error) {
 
 func (cc *cloudCmd) newSession() error {
 	if len(cc.f.pos) < 1 {
-		return usage("cloud new <Agent|账号> [--title T] [--workspace] [--no-init] [--wait 秒] [消息]")
+		return usage("cloud new <Agent|账号> [--title T] [--workspace <.|工作区>] [--no-init] [--wait 秒] [消息]")
 	}
 	text, err := cc.text(cc.f.pos[1:])
 	if err != nil {
 		return err
 	}
 	wait := cc.f.num(0, "wait", "w")
-	req := proto.CloudNewReq{Gateway: cc.gw, Title: cc.f.str("title"), Workspace: cc.f.has("workspace"), Text: text, Wait: min(wait, proto.CloudWaitMax)}
+	req := proto.CloudNewReq{Gateway: cc.gw, Title: cc.f.str("title"), Text: text, Wait: min(wait, proto.CloudWaitMax)}
+	if cc.f.has("workspace") {
+		ws := strings.TrimSpace(cc.f.str("workspace"))
+		if ws == "" || strings.HasPrefix(ws, "-") {
+			return usage("--workspace 要带值: . 是你自己的工作区, 或工作区名 / id (hxoa cloud workspaces 列出)")
+		}
+		req.Workspace = proto.WorkspaceSel(ws)
+	}
 	if cc.f.has("no-init") {
 		no := false
 		req.Init = &no
@@ -239,6 +247,9 @@ func (cc *cloudCmd) sent(path string, body any, wait int) error {
 	if r.TokenID != "" {
 		meta("给云 Agent 建了连接令牌 %s, 不用时到面板删掉", r.TokenID)
 	}
+	if r.Warning != "" {
+		meta("%s", r.Warning)
+	}
 	target := r.Account + "/" + r.Session
 	if r.MessageID == "" {
 		if cc.json {
@@ -251,7 +262,7 @@ func (cc *cloudCmd) sent(path string, body any, wait int) error {
 	reply := r.CloudReply
 	if wait > 0 && reply.Pending {
 		var err error
-		reply, err = cc.waitReply(cloudTarget{account: r.Account, session: r.Session}, r.MessageID, wait-int(time.Since(start).Seconds()))
+		reply, err = cc.waitReply(cloudTarget{account: r.Account, session: r.Session, gw: cc.gw}, r.MessageID, wait-int(time.Since(start).Seconds()))
 		if err != nil {
 			return err
 		}
@@ -277,9 +288,7 @@ func (cc *cloudCmd) waitReply(t cloudTarget, mid string, left int) (proto.CloudR
 		if sec <= 0 {
 			return r, nil
 		}
-		q := cc.q()
-		q.Set("account", t.account)
-		q.Set("session", t.session)
+		q := cc.at(t)
 		q.Set("message_id", mid)
 		q.Set("wait", strconv.Itoa(min(sec, proto.CloudWaitMax)))
 		if err := call(cc.c, "GET", "/v1/cloud/reply", q, nil, &r); err != nil {
@@ -308,33 +317,40 @@ func (cc *cloudCmd) finish(target, mid string, r proto.CloudReply, waited bool) 
 	if !cc.json {
 		fmt.Println(mid)
 	}
-	next := "hxoa cloud reply " + target + " " + mid + " --wait 120"
 	if waited {
-		return &exitErr{5, "还没等到回复, 用 " + next + " 续等 (目标要是发这条时打印的 <账号>/<会话>)"}
+		return &exitErr{5, "还没等到回复, 用 hxoa cloud wait " + mid + " 续等"}
 	}
-	meta("已发出, 还没回复; 取回复: %s", next)
+	meta("已发出, 不等回复: 回复到了会在你下一条 hxoa 命令的提示里; 要等就 hxoa cloud wait %s", mid)
 	return nil
 }
 
+// reply reads the reply to one message: [目标] <message_id>; without a
+// target the session comes from the caller's own sent messages.
 func (cc *cloudCmd) reply() error {
-	if len(cc.f.pos) < 2 {
-		return usage("cloud reply <目标> <message_id> [--wait 秒]")
-	}
-	t, err := parseCloudTarget(cc.f.pos[0])
-	if err == nil {
-		t, err = cc.session(t)
+	var t cloudTarget
+	var mid string
+	var err error
+	switch len(cc.f.pos) {
+	case 1:
+		mid = cc.f.pos[0]
+		t, err = cc.sentTo(mid)
+	case 2:
+		mid = cc.f.pos[1]
+		if t, err = parseCloudTarget(cc.f.pos[0]); err == nil {
+			t, err = cc.session(t)
+		}
+	default:
+		return usage("cloud reply [目标] <message_id> [--wait 秒]")
 	}
 	if err != nil {
 		return err
 	}
-	mid, wait := cc.f.pos[1], cc.f.num(0, "wait", "w")
+	wait := cc.f.num(0, "wait", "w")
 	var r proto.CloudReply
 	if wait > 0 {
 		r, err = cc.waitReply(t, mid, wait)
 	} else {
-		q := cc.q()
-		q.Set("account", t.account)
-		q.Set("session", t.session)
+		q := cc.at(t)
 		q.Set("message_id", mid)
 		err = call(cc.c, "GET", "/v1/cloud/reply", q, nil, &r)
 	}
@@ -346,43 +362,44 @@ func (cc *cloudCmd) reply() error {
 			return err
 		}
 	}
-	return cc.finish(t.String(), mid, r, wait > 0)
+	if !r.Pending {
+		return cc.finish(t.String(), mid, r, false)
+	}
+	if !cc.json {
+		meta("还没回复%s; hxoa cloud wait %s", running(r.Reply), mid)
+	}
+	return &exitErr{5, ""}
 }
 
-func (cc *cloudCmd) log() error {
-	if len(cc.f.pos) < 1 {
-		return usage("cloud log <目标> [-n 条]")
+// running is " (search 进行中)" for the reply's running tools, "" when none.
+func running(m *proto.CloudMessage) string {
+	if m == nil {
+		return ""
 	}
-	t, err := parseCloudTarget(cc.f.pos[0])
-	if err == nil {
-		t, err = cc.session(t)
-	}
-	if err != nil {
-		return err
-	}
-	q := cc.q()
-	q.Set("account", t.account)
-	q.Set("session", t.session)
-	q.Set("limit", strconv.Itoa(cc.f.num(20, "n")))
-	var r struct{ Messages []proto.CloudMessage }
-	if done, err := cc.do("GET", "/v1/cloud/messages", q, nil, &r); done || err != nil {
-		return err
-	}
-	for _, m := range r.Messages {
-		who := "云端"
-		if m.Role == "user" {
-			who = "我方"
-		}
-		at := ""
-		if m.CreatedAt > 0 {
-			at = " " + time.UnixMilli(m.CreatedAt).Format("01-02 15:04")
-		}
-		fmt.Printf("── %s%s  %s\n%s\n", who, at, m.ID, m.Text)
-		for _, tl := range m.Tools {
-			fmt.Printf("  [工具 %s %s] %s\n", tl.Name, tl.Status, tl.Summary)
+	var names []string
+	for _, t := range m.Tools {
+		if t.Status == "running" {
+			names = append(names, t.Name)
 		}
 	}
-	return nil
+	if len(names) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(names, ", ") + " 进行中)"
+}
+
+// sentTo is the session a message this token sent went to.
+func (cc *cloudCmd) sentTo(mid string) (cloudTarget, error) {
+	var st proto.CloudStatus
+	if err := call(cc.c, "GET", "/v1/cloud/status", url.Values{"target": {mid}}, nil, &st); err != nil {
+		return cloudTarget{}, err
+	}
+	for _, it := range st.Items {
+		if it.MessageID == strings.TrimPrefix(mid, "hark_") {
+			return cloudTarget{account: it.Account, session: it.Session, gw: it.Gateway}, nil
+		}
+	}
+	return cloudTarget{}, &exitErr{4, "没有在跟踪 message_id " + mid + " (只认本令牌发出的): 写 hxoa cloud reply <目标> " + mid + "; " + cloudHint}
 }
 
 func (cc *cloudCmd) stop() error {
@@ -397,7 +414,7 @@ func (cc *cloudCmd) stop() error {
 		return err
 	}
 	var r proto.CloudStopped
-	if done, err := cc.do("POST", "/v1/cloud/stop", nil, proto.CloudStopReq{Gateway: cc.gw, Account: t.account, Session: t.session}, &r); done || err != nil {
+	if done, err := cc.do("POST", "/v1/cloud/stop", nil, proto.CloudStopReq{Gateway: firstNonEmpty(cc.gw, t.gw), Account: t.account, Session: t.session}, &r); done || err != nil {
 		return err
 	}
 	if r.Unsupported {

@@ -258,6 +258,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 			Keep   bool     `json:"keep"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
+		if strings.TrimSpace(in.Label) == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "缺少 label: 连接的身份名, 字母数字 . _ -, 最长 32"})
+			return
+		}
 		lvl, err := parsePstack(in.Pstack)
 		if err != nil {
 			fail(w, err)

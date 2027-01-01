@@ -1,0 +1,299 @@
+package cloudagent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
+)
+
+// PendingFile keeps the sent messages hxoad follows, and their agents' progress.
+const PendingFile = "cloud-pending.json"
+
+// Pending limits; tests shorten the times.
+var (
+	MaxItems    = 200           // per sender
+	ItemMaxAge  = 6 * time.Hour // a reply not in by then is given up on
+	KeepSettled = time.Hour     // a settled item stays listed this long
+)
+
+// item is one followed message; Tok is the sender's hxoa token id.
+type item struct {
+	Tok string `json:"tok"`
+	proto.CloudItem
+	checked time.Time // last reconcile
+	quiet   bool      // had its one check for passing ExpectQuiet
+}
+
+func (it *item) key() string { return it.Account + "/" + it.Session }
+
+// link ties a minted token to who dispatched it and where.
+type link struct {
+	Tok      string              `json:"tok"`
+	Gateway  string              `json:"gw"`
+	Key      string              `json:"key"`
+	Agent    string              `json:"agent"`
+	Progress proto.CloudProgress `json:"progress"`
+}
+
+type pendFile struct {
+	Items []*item          `json:"items"`
+	Links map[string]*link `json:"links"`
+}
+
+// pendStore is the followed items, saved to PendingFile (0600) on change.
+type pendStore struct {
+	path    string
+	mu      sync.Mutex
+	items   []*item
+	links   map[string]*link // by minted token id
+	waiting map[string]int   // sender -> open waits, which take its notices
+	changed chan struct{}
+	dirty   bool
+}
+
+func openPend(dir string) *pendStore {
+	p := &pendStore{path: filepath.Join(dir, PendingFile), links: map[string]*link{}, waiting: map[string]int{}, changed: make(chan struct{})}
+	if dir == "" {
+		p.path = ""
+		return p
+	}
+	if b, err := os.ReadFile(p.path); err == nil {
+		var f pendFile
+		if json.Unmarshal(b, &f) == nil {
+			p.items = f.Items
+			if f.Links != nil {
+				p.links = f.Links
+			}
+		}
+	}
+	return p
+}
+
+// saveLocked writes the file; the caller holds p.mu.
+func (p *pendStore) saveLocked() {
+	p.dirty = false
+	if p.path == "" {
+		return
+	}
+	b, err := json.MarshalIndent(pendFile{Items: p.items, Links: p.links}, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := p.path + ".tmp"
+	if os.WriteFile(tmp, append(b, '\n'), 0o600) == nil {
+		os.Rename(tmp, p.path)
+	}
+}
+
+func (p *pendStore) notifyLocked() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// add follows a sent message for tok, capped at MaxItems per sender.
+func (p *pendStore) add(it *item) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, x := range p.items {
+		if x.Gateway == it.Gateway && x.MessageID == it.MessageID {
+			return
+		}
+	}
+	if it.TokenID == "" {
+		for _, x := range p.items {
+			if x.Gateway == it.Gateway && x.key() == it.key() && x.TokenID != "" {
+				it.TokenID = x.TokenID
+			}
+		}
+	}
+	p.items = append(p.items, it)
+	var mine []*item
+	for _, x := range p.items {
+		if x.Tok == it.Tok {
+			mine = append(mine, x)
+		}
+	}
+	for n := len(mine) - MaxItems; n > 0; n-- {
+		p.dropLocked(oldest(mine))
+		mine = without(mine, oldest(mine))
+	}
+	p.saveLocked()
+	p.notifyLocked()
+}
+
+// oldest prefers a settled item.
+func oldest(list []*item) *item {
+	var o *item
+	for _, x := range list {
+		if o == nil || (x.State != "pending") && o.State == "pending" || (x.State != "pending") == (o.State != "pending") && x.At < o.At {
+			o = x
+		}
+	}
+	return o
+}
+
+func without(list []*item, it *item) []*item {
+	out := list[:0:0]
+	for _, x := range list {
+		if x != it {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func (p *pendStore) dropLocked(it *item) { p.items = without(p.items, it) }
+
+func (p *pendStore) hasGateway(gw string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, x := range p.items {
+		if x.Gateway == gw && x.State == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pendStore) hasSession(gw, key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, x := range p.items {
+		if x.Gateway == gw && x.key() == key && x.State == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingOn is a copy of the pending items of one session, or of every session when key is "".
+func (p *pendStore) pendingOn(gw, key string) []item {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []item
+	for _, x := range p.items {
+		if x.State == "pending" && (gw == "" || x.Gateway == gw) && (key == "" || x.key() == key) {
+			out = append(out, *x)
+		}
+	}
+	return out
+}
+
+// update changes the item of gw and mid in place; it returns the item after
+// the change and whether its sender has a wait open that takes the news.
+func (p *pendStore) update(gw, mid string, fn func(*item) bool) (item, bool, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, x := range p.items {
+		if x.Gateway == gw && x.MessageID == mid {
+			if !fn(x) {
+				return *x, false, false
+			}
+			p.saveLocked()
+			p.notifyLocked()
+			return *x, true, p.waiting[x.Tok] > 0
+		}
+	}
+	return item{}, false, false
+}
+
+// mine is the sender's items, newest first, settled ones kept KeepSettled.
+func (p *pendStore) mine(tok string) []item {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []item
+	for _, x := range p.items {
+		if x.Tok == tok {
+			c := *x
+			if l := p.links[x.TokenID]; l != nil && x.TokenID != "" {
+				pr := l.Progress
+				c.Progress = &pr
+			}
+			out = append(out, c)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At > out[j].At })
+	return out
+}
+
+// prune drops settled items past KeepSettled and links nothing refers to.
+func (p *pendStore) prune(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	keep := p.items[:0:0]
+	used := map[string]bool{}
+	for _, x := range p.items {
+		if x.State != "pending" && now.Sub(time.UnixMilli(x.SettledAt)) > KeepSettled {
+			p.dirty = true
+			continue
+		}
+		keep = append(keep, x)
+		used[x.TokenID] = true
+	}
+	p.items = keep
+	for id := range p.links {
+		if !used[id] {
+			delete(p.links, id)
+			p.dirty = true
+		}
+	}
+	if p.dirty {
+		p.saveLocked()
+	}
+}
+
+// WaitItems blocks until the sender's items named by ids (all of its pending
+// ones when none) settle or d passes; notices they settle with are not queued.
+func (s *Service) WaitItems(ctx context.Context, tok string, ids []string, d time.Duration) (proto.CloudWaited, error) {
+	p := s.pend
+	p.mu.Lock()
+	p.waiting[tok]++
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[canon(id)] = true
+	}
+	if len(ids) == 0 {
+		for _, x := range p.items {
+			if x.Tok == tok && x.State == "pending" {
+				want[x.MessageID] = true
+			}
+		}
+	}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.waiting[tok]--
+		p.mu.Unlock()
+	}()
+	deadline := time.Now().Add(d)
+	for {
+		p.mu.Lock()
+		out := proto.CloudWaited{Items: []proto.CloudItem{}, Done: true}
+		for _, x := range p.items {
+			if x.Tok == tok && want[x.MessageID] {
+				out.Items = append(out.Items, x.CloudItem)
+				out.Done = out.Done && x.State != "pending"
+			}
+		}
+		ch := p.changed
+		p.mu.Unlock()
+		if len(ids) > 0 && len(out.Items) < len(want) {
+			return out, notFound("没有在跟踪这些 message_id 中的一部分: 只有本令牌发出的消息会被跟踪 (hxoa cloud status 列出)")
+		}
+		if out.Done || !time.Now().Before(deadline) {
+			return out, nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-time.After(time.Until(deadline)):
+		}
+	}
+}

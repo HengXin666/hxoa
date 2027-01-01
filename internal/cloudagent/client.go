@@ -118,10 +118,31 @@ func (c *Client) Health(ctx context.Context) (string, error) {
 	return str(out["version"]), nil
 }
 
-// Workspace reads /workspace; it proves the token is valid.
-func (c *Client) Workspace(ctx context.Context) error {
-	_, err := c.do(ctx, "GET", "/workspace", nil)
-	return err
+// Workspace reads /workspace: bots, accounts and groups; it proves the token is valid.
+func (c *Client) Workspace(ctx context.Context) (obj, error) {
+	out, err := c.do(ctx, "GET", "/workspace", nil)
+	if err != nil {
+		return nil, err
+	}
+	return asObj(out["workspace"]), nil
+}
+
+// Groups reads /workspace/groups.
+func (c *Client) Groups(ctx context.Context) ([]obj, error) {
+	out, err := c.do(ctx, "GET", "/workspace/groups", nil)
+	if err != nil {
+		return nil, err
+	}
+	return objs(out["groups"]), nil
+}
+
+// Quota reads /quota: one row per account, {accountId, quota} or {accountId, error}.
+func (c *Client) Quota(ctx context.Context) ([]obj, error) {
+	out, err := c.do(ctx, "GET", "/quota", nil)
+	if err != nil {
+		return nil, err
+	}
+	return objs(out["quotas"]), nil
 }
 
 // Bots lists the raw bots.

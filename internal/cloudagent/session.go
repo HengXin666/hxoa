@@ -13,6 +13,7 @@ import (
 type InitPrompt struct {
 	Text    string
 	TokenID string
+	Warn    string // told to the caller, such as a connect hint that only works locally
 	Undo    func()
 }
 
@@ -23,17 +24,19 @@ type InitFunc func(agentName, title string) (InitPrompt, error)
 const Joiner = "\n\n---\n\n"
 
 // NewSession opens a session on the agent's account, sends the init prompt
-// (joined with text) as one message and, when asked, waits for the reply.
-func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk InitFunc) (proto.CloudSent, error) {
-	g, err := s.Store.Lookup(req.Gateway)
+// (joined with text) as one message and follows its reply for from.
+func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk InitFunc, from string) (proto.CloudSent, error) {
+	g, err := s.gatewayFor(ctx, req.Gateway, firstOf(req.Agent, req.Account))
 	if err != nil {
 		return proto.CloudSent{}, err
 	}
 	withInit := req.Init == nil || *req.Init
-	if req.Workspace && !withInit {
+	if req.Workspace != "" && !withInit {
 		return proto.CloudSent{}, badRequest("workspace 要和初始化提示词一起用, 去掉 init: false")
 	}
+	h := s.hubFor(g)
 	account, name := strings.TrimSpace(req.Account), ""
+	var bot proto.CloudAgent
 	switch {
 	case req.Agent != "":
 		a, err := s.agent(ctx, g, req.Agent)
@@ -48,15 +51,25 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 		if a.Account == "" {
 			return proto.CloudSent{}, badRequest("云 Agent " + a.Name + " 没有在用的账号")
 		}
-		account, name = a.Account, a.Name
+		account, name, bot = a.Account, a.Name, a
 	case account == "":
 		return proto.CloudSent{}, badRequest("要给 agent 或 account")
-	case withInit:
+	default:
+		if err := s.accountAllowed(ctx, g, account); err != nil {
+			return proto.CloudSent{}, err
+		}
 		name = s.nameOf(ctx, g, account)
 	}
-	session, err := g.client(s.HTTP).CreateProject(ctx, account, req.Title)
-	if err != nil {
+	if err := h.checkAccount(account); err != nil {
 		return proto.CloudSent{}, err
+	}
+	session, err := h.client().CreateProject(ctx, account, req.Title)
+	if err != nil {
+		return proto.CloudSent{}, upstreamErr(err, account)
+	}
+	h.created(account, session)
+	if bot.ID != "" {
+		h.noteNew(bot, session, req.Title)
 	}
 	t := Target{Gateway: g, Account: account, Session: session}
 	text := strings.TrimSpace(req.Text)
@@ -77,15 +90,21 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 		}
 		return proto.CloudSent{Account: account, Session: session}, nil
 	}
-	got, err := g.client(s.HTTP).PostProject(ctx, account, session, text)
+	_, done := h.mark(t.key())
+	got, err := h.client().PostProject(ctx, account, session, text)
+	h.sent(t.key(), canon(got.messageID), text, 0)
+	done()
 	if err != nil {
 		if ip.Undo != nil {
 			ip.Undo()
 		}
-		return proto.CloudSent{}, err
+		return proto.CloudSent{}, upstreamErr(err, account)
 	}
-	out, err := s.settle(ctx, t, got.messageID, req.Wait)
-	out.TokenID = ip.TokenID
+	if ip.TokenID != "" {
+		s.Link(ip.TokenID, from, g.ID, t.key(), name)
+	}
+	out, err := s.follow1(ctx, h, t, got.messageID, text, 0, name, ip.TokenID, from, req.Wait)
+	out.TokenID, out.Warning = ip.TokenID, ip.Warn
 	return out, err
 }
 
@@ -108,7 +127,8 @@ func (s *Service) nameOf(ctx context.Context, g Gateway, account string) string 
 	return account
 }
 
-// PollEvery is how often a wait reads the session; tests shorten it.
+// PollEvery bounds how long a wait sleeps between cache reads; a cache
+// change wakes it sooner.
 var PollEvery = 3 * time.Second
 
 // WaitFor turns a wait in seconds into a duration, at most CloudWaitMax.
@@ -122,34 +142,20 @@ func WaitFor(sec int) time.Duration {
 	return time.Duration(sec) * time.Second
 }
 
-// Wait reads the session every PollEvery until the reply is done or d has
-// passed; now reads once at once, else the first read is one interval in.
+// Wait reads the session's cache until the reply is done or d has passed.
 func (s *Service) Wait(ctx context.Context, t Target, messageID string, d time.Duration, now bool) (Outcome, error) {
-	return s.watch(ctx, t, messageID, d, now, nil)
+	return s.watchReply(ctx, t, messageID, d, nil)
 }
 
-// watch is Wait that hands every read to each, saying whether it changed.
-func (s *Service) watch(ctx context.Context, t Target, messageID string, d time.Duration, now bool, each func(o Outcome, changed bool)) (Outcome, error) {
+// watchReply is Wait that hands every read to each, saying whether it changed.
+func (s *Service) watchReply(ctx context.Context, t Target, messageID string, d time.Duration, each func(o Outcome, changed bool)) (Outcome, error) {
+	h := s.hubFor(t.Gateway)
 	deadline := time.Now().Add(d)
 	last := Outcome{Pending: true}
-	first := true
 	for {
-		if !now || !first {
-			left := time.Until(deadline)
-			if left <= 0 {
-				return last, nil
-			}
-			wait := PollEvery
-			if left < wait {
-				wait = left
-			}
-			select {
-			case <-ctx.Done():
-				return last, ctx.Err()
-			case <-time.After(wait):
-			}
-		}
-		first = false
+		h.mu.Lock()
+		ch := h.changed
+		h.mu.Unlock()
 		o, err := s.Reply(ctx, t, messageID)
 		if err != nil {
 			return last, err
@@ -158,11 +164,46 @@ func (s *Service) watch(ctx context.Context, t Target, messageID string, d time.
 			each(o, !same(o, last))
 		}
 		last = o
-		if !o.Pending {
+		left := time.Until(deadline)
+		if !o.Pending || left <= 0 {
 			return o, nil
 		}
-		if !time.Now().Before(deadline) {
-			return o, nil
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-ch:
+		case <-time.After(min(PollEvery, left)):
 		}
 	}
+}
+
+// madeSess is a session hxoad made for a bot, and the bot's active session
+// BotArk reported then; once BotArk reports another, BotArk's view wins.
+type madeSess struct {
+	account, session, title, was string
+}
+
+// noteNew remembers the session just made for bot a.
+func (h *hub) noteNew(a proto.CloudAgent, session, title string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	was := a.Session
+	if m, ok := h.made[a.ID]; ok && a.SessionNew {
+		was = m.was
+	}
+	h.made[a.ID] = madeSess{account: a.Account, session: session, title: title, was: was}
+}
+
+// newerLocked shows the session hxoad made for a as its current one while
+// BotArk still reports the active session it had then; the caller holds h.mu.
+func (h *hub) newerLocked(a *proto.CloudAgent) {
+	m, ok := h.made[a.ID]
+	if !ok {
+		return
+	}
+	if a.Session != m.was || a.Account != m.account || a.Session == m.session {
+		delete(h.made, a.ID)
+		return
+	}
+	a.Session, a.SessionTitle, a.SessionNew = m.session, m.title, true
 }

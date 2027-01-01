@@ -52,3 +52,21 @@ func TestCloudSendWaitTimeoutExit5(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// wait re-asks until the deadline and exits 5 naming what is still pending.
+func TestCloudWaitExit5(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/v1/cloud/wait" || r.URL.Query().Get("ids") != "m1" {
+			t.Error(r.URL)
+		}
+		json.NewEncoder(w).Encode(proto.CloudWaited{Items: []proto.CloudItem{{MessageID: "m1", State: "pending"}}})
+	}))
+	defer srv.Close()
+	err := cmdCloud(&config{Base: srv.URL, Token: "hx_x"}, []string{"wait", "m1", "--wait", "0"})
+	var ee *exitErr
+	if !errors.As(err, &ee) || ee.code != 5 || !strings.Contains(ee.msg, "hxoa cloud wait m1") || calls != 1 {
+		t.Fatal(err, calls)
+	}
+}

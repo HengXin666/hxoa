@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HengXin666/hxoa/internal/proto"
@@ -15,6 +16,7 @@ import (
 type A2A struct {
 	Svc   *Service
 	tasks taskMap
+	once  sync.Once
 }
 
 // StreamMax bounds one message/stream.
@@ -35,9 +37,10 @@ const (
 type Call struct {
 	Gateway string
 	Agent   string
-	URL     string   // the endpoint's public address, for the card
-	Init    InitFunc // the init prompt for a new session
-	Stream  func()   // called before an SSE reply, so the writer passes bytes through
+	Tok     string                               // the caller's hxoa token id; tasks answer only it
+	URL     string                               // the endpoint's public address, for the card
+	Init    func(ws proto.WorkspaceSel) InitFunc // the init prompt for a new session
+	Stream  func()                               // called before an SSE reply, so the writer passes bytes through
 	Out     func([]byte) []byte
 }
 
@@ -65,7 +68,7 @@ func (a *A2A) Card(ctx context.Context, c Call) (any, error) {
 		"version":            "1.0.0",
 		"protocolVersion":    "0.3.0",
 		"preferredTransport": "JSONRPC",
-		"capabilities":       map[string]any{"streaming": true},
+		"capabilities":       map[string]any{"streaming": true, "pushNotifications": true},
 		"defaultInputModes":  []string{"text/plain"},
 		"defaultOutputModes": []string{"text/plain"},
 		"skills":             []map[string]any{{"id": "chat", "name": "对话", "description": "和云 Agent 对话", "tags": []string{"chat"}}},
@@ -132,6 +135,7 @@ func (a *A2A) Serve(w http.ResponseWriter, r *http.Request, c Call) {
 		return
 	}
 	ctx := r.Context()
+	a.once.Do(func() { a.Svc.onChange(a.changed) })
 	switch req.Method {
 	case "message/send":
 		res, e := a.send(ctx, c, req.Params)
@@ -139,11 +143,19 @@ func (a *A2A) Serve(w http.ResponseWriter, r *http.Request, c Call) {
 	case "message/stream":
 		a.stream(w, r, c, req)
 	case "tasks/get":
-		res, e := a.get(ctx, req.Params)
+		res, e := a.get(ctx, c, req.Params)
 		writeRPC(w, req.ID, res, e)
 	case "tasks/cancel":
-		res, e := a.cancel(ctx, req.Params)
+		res, e := a.cancel(ctx, c, req.Params)
 		writeRPC(w, req.ID, res, e)
+	case "tasks/pushNotificationConfig/set":
+		res, e := a.pushSet(ctx, c, req.Params)
+		writeRPC(w, req.ID, res, e)
+	case "tasks/pushNotificationConfig/get":
+		res, e := a.pushGet(ctx, c, req.Params)
+		writeRPC(w, req.ID, res, e)
+	case "tasks/resubscribe":
+		a.resubscribe(w, r, c, req)
 	default:
 		writeRPC(w, req.ID, nil, rpcErr(rpcNoMethod, "不支持的方法 "+req.Method))
 	}
@@ -156,11 +168,19 @@ type sendParams struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"parts"`
-		ContextID string `json:"contextId"`
+		ContextID string  `json:"contextId"`
+		Metadata  a2aMeta `json:"metadata"`
 	} `json:"message"`
 	Configuration struct {
-		Blocking bool `json:"blocking"`
+		Blocking bool        `json:"blocking"`
+		Push     *pushConfig `json:"pushNotificationConfig"`
 	} `json:"configuration"`
+	Metadata a2aMeta `json:"metadata"`
+}
+
+// a2aMeta is the metadata hxoad reads: the workspace a new context's agent gets a token for.
+type a2aMeta struct {
+	Workspace proto.WorkspaceSel `json:"workspace"`
 }
 
 // start sends the message and records its task.
@@ -179,12 +199,23 @@ func (a *A2A) start(ctx context.Context, c Call, raw json.RawMessage) (task, boo
 	if text == "" {
 		return task{}, false, rpcErr(rpcParams, "message.parts 里没有文本")
 	}
+	g, ag, e := a.endpoint(ctx, c)
+	if e != nil {
+		return task{}, false, e
+	}
+	push := p.Configuration.Push
+	if push != nil {
+		if e := push.check(); e != nil {
+			return task{}, false, e
+		}
+	}
 	var sent proto.CloudSent
 	var err error
 	if p.Message.ContextID == "" {
-		sent, err = a.Svc.NewSession(ctx, proto.CloudNewReq{Gateway: c.Gateway, Agent: c.Agent, Text: text}, c.Init)
+		ws := firstOf(string(p.Message.Metadata.Workspace), string(p.Metadata.Workspace))
+		sent, err = a.Svc.NewSession(ctx, proto.CloudNewReq{Gateway: g.ID, Agent: ag.ID, Text: text, Workspace: proto.WorkspaceSel(ws)}, c.Init(proto.WorkspaceSel(ws)), "")
 	} else {
-		sent, err = a.Svc.Send(ctx, proto.CloudSendReq{Gateway: c.Gateway, Agent: c.Agent, Session: p.Message.ContextID, Text: text})
+		sent, err = a.Svc.Send(ctx, proto.CloudSendReq{Gateway: g.ID, Agent: ag.ID, Session: p.Message.ContextID, Text: text}, "")
 	}
 	if err != nil {
 		return task{}, false, fromErr(err)
@@ -192,9 +223,10 @@ func (a *A2A) start(ctx context.Context, c Call, raw json.RawMessage) (task, boo
 	if sent.MessageID == "" {
 		return task{}, false, rpcErr(rpcInternal, "云端没有返回 message_id, 没法跟踪这次回复")
 	}
-	g, _ := a.Svc.Store.Lookup(c.Gateway)
-	t := task{id: sent.MessageID, target: Target{Gateway: g, Account: sent.Account, Session: sent.Session}, state: TaskWorking, at: time.Now()}
+	t := task{id: sent.MessageID, target: Target{Gateway: g, Account: sent.Account, Session: sent.Session}, state: TaskWorking, at: time.Now(), push: push, owner: c.Tok, agent: ag.ID}
 	a.tasks.put(t)
+	a.changed(g.ID, t.target.key())
+	t, _ = a.tasks.get(t.id)
 	return t, p.Configuration.Blocking, nil
 }
 
@@ -218,20 +250,42 @@ type idParams struct {
 	ID string `json:"id"`
 }
 
-func (a *A2A) lookup(raw json.RawMessage) (task, *rpcError) {
+// endpoint resolves the gateway and agent of the path.
+func (a *A2A) endpoint(ctx context.Context, c Call) (Gateway, proto.CloudAgent, *rpcError) {
+	g, err := a.Svc.Store.Lookup(c.Gateway)
+	if err != nil {
+		return Gateway{}, proto.CloudAgent{}, fromErr(err)
+	}
+	ag, err := a.Svc.agent(ctx, g, c.Agent)
+	if err != nil {
+		return Gateway{}, proto.CloudAgent{}, fromErr(err)
+	}
+	return g, ag, nil
+}
+
+func (a *A2A) lookup(ctx context.Context, c Call, raw json.RawMessage) (task, *rpcError) {
 	var p idParams
 	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil || p.ID == "" {
 		return task{}, rpcErr(rpcParams, "params 要有 id")
 	}
-	t, ok := a.tasks.get(p.ID)
-	if !ok {
-		return task{}, rpcErr(rpcTaskNotFound, "Task not found: "+p.ID)
+	return a.mine(ctx, c, p.ID)
+}
+
+// mine is task id when the caller made it at this endpoint; others' are not found.
+func (a *A2A) mine(ctx context.Context, c Call, id string) (task, *rpcError) {
+	t, ok := a.tasks.get(id)
+	if !ok || t.owner != c.Tok {
+		return task{}, rpcErr(rpcTaskNotFound, "Task not found: "+id)
+	}
+	g, ag, e := a.endpoint(ctx, c)
+	if e != nil || g.ID != t.target.Gateway.ID || ag.ID != t.agent {
+		return task{}, rpcErr(rpcTaskNotFound, "Task not found: "+id+" (不是这个端点的任务)")
 	}
 	return t, nil
 }
 
-func (a *A2A) get(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
-	t, e := a.lookup(raw)
+func (a *A2A) get(ctx context.Context, c Call, raw json.RawMessage) (any, *rpcError) {
+	t, e := a.lookup(ctx, c, raw)
 	if e != nil {
 		return nil, e
 	}
@@ -245,8 +299,8 @@ func (a *A2A) get(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
 	return t.wire(), nil
 }
 
-func (a *A2A) cancel(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
-	t, e := a.lookup(raw)
+func (a *A2A) cancel(ctx context.Context, c Call, raw json.RawMessage) (any, *rpcError) {
+	t, e := a.lookup(ctx, c, raw)
 	if e != nil {
 		return nil, e
 	}

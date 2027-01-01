@@ -252,7 +252,7 @@ export default function Dashboard({ auth, onAuthChange }: { auth: AuthInfo; onAu
             {state && current?.kind === "net" && <NetworkView tunnel={state.tunnel} publicUrl={state.public_url} reach={state.reach} run={run} />}
             {state && current?.kind === "remote" && <RemoteAdminView run={run} publicUrl={state.public_url} />}
             {state && current?.kind === "ghapp" && <GhAppView run={run} />}
-            {state && current?.kind === "cloud" && <CloudAgentView run={run} />}
+            {state && current?.kind === "cloud" && <CloudAgentView run={run} gateway={current.gateway} />}
             {state && current?.kind === "mask" && <MaskView run={run} workspaces={workspaces} />}
             {state && current?.kind === "update" && <UpdateView server={state.server} upd={upd} />}
             {current?.kind === "observe" && !current.session && (

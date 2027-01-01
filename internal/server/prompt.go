@@ -114,6 +114,11 @@ func (s *Server) Prompt(ws *Workspace, t *Token) string {
 	if base == "" {
 		base = "<隧道地址还没就绪>"
 	}
+	return s.promptAt(ws, t, base)
+}
+
+// promptAt is Prompt with the address the agent connects to.
+func (s *Server) promptAt(ws *Workspace, t *Token, base string) string {
 	vars := map[string]string{"public_url": base, "secret": t.Secret, "project_name": ws.Name}
 	hw := s.homeWorkspace(ws)
 	if hw != nil {

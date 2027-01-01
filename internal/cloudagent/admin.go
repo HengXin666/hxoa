@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/HengXin666/hxoa/internal/proto"
 )
 
 // HealthTimeout bounds one health probe of the panel's list.
@@ -24,8 +26,8 @@ type GatewayStatus struct {
 	Error  string  `json:"error,omitempty"`
 }
 
-// Status lists the gateways; probe checks each /health in parallel.
-func (s *Service) Status(ctx context.Context, probe bool) []GatewayStatus {
+// PanelStatus lists the gateways; probe checks each /health in parallel.
+func (s *Service) PanelStatus(ctx context.Context, probe bool) []GatewayStatus {
 	gs := s.Store.Gateways()
 	out := make([]GatewayStatus, len(gs))
 	var wg sync.WaitGroup
@@ -57,7 +59,7 @@ func (s *Service) probe(ctx context.Context, base, token string) error {
 	if _, err := c.Health(ctx); err != nil {
 		return &Error{Status: 400, Code: errCode(err), Msg: "探测 " + base + "/api/v1/health 失败, 检查 base 是不是 BotArk 的地址: " + err.Error()}
 	}
-	if err := c.Workspace(ctx); err != nil {
+	if _, err := c.Workspace(ctx); err != nil {
 		return &Error{Status: 400, Code: errCode(err), Msg: "令牌打不开 /api/v1/workspace, 检查 BotArk 设置里的 API 密钥: " + err.Error()}
 	}
 	return nil
@@ -88,6 +90,9 @@ func (s *Service) AddGateway(ctx context.Context, name, base, token string) (Gat
 		return GatewayView{}, badRequest("要给 token: BotArk 设置里建的 API 密钥")
 	}
 	if name, err = NormName(name, hostOf(base)); err != nil {
+		return GatewayView{}, err
+	}
+	if err := s.sameBase(base, ""); err != nil {
 		return GatewayView{}, err
 	}
 	if len(s.Store.Gateways()) >= MaxGateways {
@@ -125,6 +130,9 @@ func (s *Service) PatchGateway(ctx context.Context, id string, p GatewayPatch) (
 		if err != nil {
 			return GatewayView{}, err
 		}
+		if err := s.sameBase(b, id); err != nil {
+			return GatewayView{}, err
+		}
 		probe = probe || b != g.Base
 		g.Base = b
 	}
@@ -145,4 +153,14 @@ func (s *Service) PatchGateway(ctx context.Context, id string, p GatewayPatch) (
 		}
 	}
 	return g.View(), s.Store.Replace(g)
+}
+
+// sameBase refuses a second gateway to one BotArk: its agents and sessions would show twice.
+func (s *Service) sameBase(base, except string) error {
+	for _, g := range s.Store.Gateways() {
+		if g.Base == base && g.ID != except {
+			return &Error{Status: 409, Code: proto.CodeConflict, Msg: "网关 " + g.Name + " (" + g.ID + ") 已经是 " + base + ": 换令牌或改名就改那一条 (PATCH /api/cloud-agent/gateways/" + g.ID + "), 不要再加一条"}
+		}
+	}
+	return nil
 }

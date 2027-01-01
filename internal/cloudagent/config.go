@@ -30,19 +30,36 @@ type Gateway struct {
 	Base    string `json:"base"`
 	Token   string `json:"token"`
 	AddedAt int64  `json:"added_at"`
+	// Groups are the BotArk group ids whose agents may be dispatched; nil
+	// is every group. Agents in no group are always dispatchable.
+	Groups []string `json:"groups"`
 }
 
 // GatewayView is a gateway without its token.
 type GatewayView struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Base    string `json:"base"`
-	AddedAt int64  `json:"added_at"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Base    string   `json:"base"`
+	AddedAt int64    `json:"added_at"`
+	Groups  []string `json:"groups"`
 }
 
 // View drops the token.
 func (g Gateway) View() GatewayView {
-	return GatewayView{ID: g.ID, Name: g.Name, Base: g.Base, AddedAt: g.AddedAt}
+	return GatewayView{ID: g.ID, Name: g.Name, Base: g.Base, AddedAt: g.AddedAt, Groups: g.Groups}
+}
+
+// allows reports whether agents in group may be dispatched.
+func (g Gateway) allows(group string) bool {
+	if g.Groups == nil || group == "" {
+		return true
+	}
+	for _, x := range g.Groups {
+		if x == group {
+			return true
+		}
+	}
+	return false
 }
 
 type config struct {

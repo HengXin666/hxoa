@@ -168,6 +168,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.tasks.store = s.Store
 	s.tasks.mu.Unlock()
 	s.startActivity()
+	go s.cloud() // followed cloud replies resume after a restart
 	s.startPush()
 	s.startWatch()
 	s.startSync()
@@ -182,7 +183,9 @@ func (s *Server) AgentHandler() http.Handler {
 			secret := bearer(r)
 			tok, ws := s.Store.Auth(secret, clientIP(r))
 			if tok == nil {
-				writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
+				if !s.cloudNoAuth(w, r, secret) {
+					writeJSON(w, 401, proto.Error{Error: "令牌无效或已被删除", Code: proto.CodeAuth})
+				}
 				return
 			}
 			if ws.Mirror != nil && ws.Mirror.State != MirrorReady {
@@ -280,6 +283,7 @@ func (s *Server) AgentHandler() http.Handler {
 				s.track(c, op, paths)
 				s.actOp(c, op, target, paths)
 				s.observe(c, op, r, paths)
+				s.cloudSaw(who.ID, op, target)
 			} else {
 				s.conflictEvent(c, op, err, paths)
 			}
@@ -545,6 +549,7 @@ func (s *Server) AgentHandler() http.Handler {
 		if err != nil {
 			return "", err
 		}
+		s.cloudCkpt(c, &req)
 		if strings.TrimSpace(req.Phase) == "plan" && req.Plan != nil && c.ws.Workers {
 			warn = append(warn, onPlanBranch(c.root, workerBranch(c.tok), req.Plan.Issue)...)
 		}

@@ -16,6 +16,9 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 	on := func(fn func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error)) routeFn {
 		return func(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
 			svc, _, err := s.cloudOn()
+			if err == nil {
+				err = cloudBarred(c, svc)
+			}
 			if err != nil {
 				return "", err
 			}
@@ -61,7 +64,7 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		if err := decodeJSON(r, &req); err != nil {
 			return "", err
 		}
-		out, err := svc.Send(r.Context(), req)
+		out, err := svc.Send(r.Context(), req, c.tok.ID)
 		if err != nil {
 			return firstOf(req.Agent, req.Account), err
 		}
@@ -70,17 +73,17 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 	}))
 	h("/v1/cloud/reply", "cloud-reply", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
 		q := r.URL.Query()
-		t, err := svc.Session(q.Get("gw"), q.Get("account"), q.Get("session"))
+		t, err := svc.Session(r.Context(), q.Get("gw"), q.Get("account"), q.Get("session"))
 		if err != nil {
 			return "", err
 		}
 		mid := q.Get("message_id")
+		if err := svc.CheckReply(r.Context(), c.tok.ID, t, mid); err != nil {
+			return mid, err
+		}
 		wait, _ := strconv.Atoi(q.Get("wait"))
 		var o cloudagent.Outcome
 		if wait > 0 {
-			if strings.TrimSpace(mid) == "" {
-				return "", errf(proto.CodeBadRequest, "要给 message_id")
-			}
 			o, err = svc.Wait(r.Context(), t, mid, cloudagent.WaitFor(wait), true)
 		} else {
 			o, err = svc.Reply(r.Context(), t, mid)
@@ -93,7 +96,7 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 	}))
 	h("/v1/cloud/messages", "cloud-messages", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
 		q := r.URL.Query()
-		t, err := svc.Session(q.Get("gw"), q.Get("account"), q.Get("session"))
+		t, err := svc.Session(r.Context(), q.Get("gw"), q.Get("account"), q.Get("session"))
 		if err != nil {
 			return "", err
 		}
@@ -113,7 +116,7 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		if err := decodeJSON(r, &req); err != nil {
 			return "", err
 		}
-		t, err := svc.Session(req.Gateway, req.Account, req.Session)
+		t, err := svc.Session(r.Context(), req.Gateway, req.Account, req.Session)
 		if err != nil {
 			return "", err
 		}
@@ -124,6 +127,31 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, out)
 		return t.Account + "/" + t.Session, nil
 	}))
+	h("/v1/cloud/wait", "cloud-wait", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+		q := r.URL.Query()
+		var ids []string
+		for _, id := range strings.Split(q.Get("ids"), ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		wait, _ := strconv.Atoi(q.Get("wait"))
+		out, err := svc.WaitItems(r.Context(), c.tok.ID, ids, cloudagent.WaitFor(wait))
+		if err != nil {
+			return q.Get("ids"), err
+		}
+		writeJSON(w, 200, out)
+		return q.Get("ids"), nil
+	}))
+	h("/v1/cloud/status", "cloud-status", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+		t := r.URL.Query().Get("target")
+		writeJSON(w, 200, svc.Status(c.tok.ID, t))
+		return t, nil
+	}))
+	h("/v1/cloud/workspaces", "cloud-workspaces", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service) (string, error) {
+		writeJSON(w, 200, map[string]any{"workspaces": s.cloudWorkspaces(c)})
+		return "", nil
+	}))
 	h("/a2a/", "cloud-a2a", s.cloudA2A)
 }
 
@@ -132,7 +160,11 @@ func (s *Server) cloudNew(w http.ResponseWriter, r *http.Request, c *reqCtx, svc
 	if err := decodeJSON(r, &req); err != nil {
 		return "", err
 	}
-	out, err := svc.NewSession(r.Context(), req, s.cloudInit(c, req.Workspace))
+	ws, err := s.cloudWorkspace(c, req.Workspace)
+	if err != nil {
+		return string(req.Workspace), err
+	}
+	out, err := svc.NewSession(r.Context(), req, s.cloudInit(c, ws), c.tok.ID)
 	if err != nil {
 		return firstOf(req.Agent, req.Account), err
 	}
@@ -142,29 +174,27 @@ func (s *Server) cloudNew(w http.ResponseWriter, r *http.Request, c *reqCtx, svc
 
 // cloudA2A serves /a2a/{gw}/{agent} and its agent card.
 func (s *Server) cloudA2A(w http.ResponseWriter, r *http.Request, c *reqCtx) (string, error) {
-	_, a, err := s.cloudOn()
+	svc, a, err := s.cloudOn()
+	if err == nil {
+		err = cloudBarred(c, svc)
+	}
 	if err != nil {
 		return "", err
 	}
-	rest := strings.TrimPrefix(r.URL.Path, "/a2a/")
-	card := strings.HasSuffix(rest, cloudagent.CardPath)
-	rest = strings.TrimSuffix(rest, cloudagent.CardPath)
-	gw, agent, ok := strings.Cut(strings.Trim(rest, "/"), "/")
-	if !ok || gw == "" || agent == "" || strings.Contains(agent, "/") {
-		return rest, errf(proto.CodeNotFound, "A2A 端点是 /a2a/<网关>/<云 Agent>, 网关与云 Agent 用 hxoa cloud gateways / agents 列出")
+	rest, gw, agent, card, err := a2aPath(r)
+	if err != nil {
+		return rest, err
 	}
-	call := cloudagent.Call{Gateway: gw, Agent: agent, URL: s.a2aBase(r) + "/a2a/" + gw + "/" + agent, Init: s.cloudInit(c, false)}
 	if card {
-		if r.Method != http.MethodGet {
-			return rest, errf(proto.CodeBadRequest, "Agent Card 用 GET")
-		}
-		v, err := a.Card(r.Context(), call)
-		if err != nil {
-			return rest, err
-		}
-		writeJSON(w, 200, v)
-		return rest, nil
+		return rest, s.a2aCard(w, r, a, gw, agent)
 	}
+	call := cloudagent.Call{Gateway: gw, Agent: agent, Tok: c.tok.ID, URL: s.a2aBase(r) + "/a2a/" + gw + "/" + agent, Init: func(sel proto.WorkspaceSel) cloudagent.InitFunc {
+		ws, err := s.cloudWorkspace(c, sel)
+		if err != nil {
+			return func(string, string) (cloudagent.InitPrompt, error) { return cloudagent.InitPrompt{}, err }
+		}
+		return s.cloudInit(c, ws)
+	}}
 	if r.Method != http.MethodPost {
 		return rest, errf(proto.CodeBadRequest, "A2A 用 POST JSON-RPC; Agent Card 在 "+call.URL+cloudagent.CardPath)
 	}
@@ -179,6 +209,31 @@ func (s *Server) cloudA2A(w http.ResponseWriter, r *http.Request, c *reqCtx) (st
 	}
 	a.Serve(w, r, call)
 	return rest, nil
+}
+
+// a2aPath splits /a2a/{gw}/{agent}[/.well-known/agent-card.json].
+func a2aPath(r *http.Request) (rest, gw, agent string, card bool, err error) {
+	rest = strings.TrimPrefix(r.URL.Path, "/a2a/")
+	card = strings.HasSuffix(rest, cloudagent.CardPath)
+	rest = strings.TrimSuffix(rest, cloudagent.CardPath)
+	gw, agent, ok := strings.Cut(strings.Trim(rest, "/"), "/")
+	if !ok || gw == "" || agent == "" || strings.Contains(agent, "/") {
+		return rest, "", "", false, errf(proto.CodeNotFound, "A2A 端点是 /a2a/<网关>/<云 Agent>, 网关与云 Agent 用 hxoa cloud gateways / agents 列出")
+	}
+	return rest, gw, agent, card, nil
+}
+
+// a2aCard answers the agent card.
+func (s *Server) a2aCard(w http.ResponseWriter, r *http.Request, a *cloudagent.A2A, gw, agent string) error {
+	if r.Method != http.MethodGet {
+		return errf(proto.CodeBadRequest, "Agent Card 用 GET")
+	}
+	v, err := a.Card(r.Context(), cloudagent.Call{Gateway: gw, Agent: agent, URL: s.a2aBase(r) + "/a2a/" + gw + "/" + agent})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, v)
+	return nil
 }
 
 // a2aBase is the address agents reach hxoad at: the tunnel, else this request's host.

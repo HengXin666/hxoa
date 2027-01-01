@@ -1,5 +1,11 @@
 package proto
 
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
 // The cloud agent endpoints (/v1/cloud/*) drive BotArk's cloud agents through
 // a gateway hxoad keeps; see docs/CLOUD_AGENT.md.
 
@@ -41,6 +47,10 @@ type CloudAgent struct {
 	Session      string `json:"session,omitempty"`
 	SessionTitle string `json:"session_title,omitempty"`
 	Status       string `json:"status,omitempty"`
+	Group        string `json:"group,omitempty"`       // its BotArk group's name
+	SessionNew   bool   `json:"session_new,omitempty"` // Session is one hxoad just made, newer than BotArk's active one
+	Gateway      string `json:"gw,omitempty"`          // set when agents of every gateway are listed
+	GatewayName  string `json:"gw_name,omitempty"`
 }
 
 // CloudSession is one session (BotArk project) of an account.
@@ -52,14 +62,33 @@ type CloudSession struct {
 
 // CloudNewReq opens a session; Init is true when absent.
 type CloudNewReq struct {
-	Gateway   string `json:"gw,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Account   string `json:"account,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Workspace bool   `json:"workspace,omitempty"`
-	Init      *bool  `json:"init,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Wait      int    `json:"wait,omitempty"`
+	Gateway   string       `json:"gw,omitempty"`
+	Agent     string       `json:"agent,omitempty"`
+	Account   string       `json:"account,omitempty"`
+	Title     string       `json:"title,omitempty"`
+	Workspace WorkspaceSel `json:"workspace,omitempty"`
+	Init      *bool        `json:"init,omitempty"`
+	Text      string       `json:"text,omitempty"`
+	Wait      int          `json:"wait,omitempty"`
+}
+
+// WorkspaceSel names the workspace a new session's token is for: "" none,
+// "." the caller's own, else a workspace name or id; JSON true means ".".
+type WorkspaceSel string
+
+func (w *WorkspaceSel) UnmarshalJSON(b []byte) error {
+	var on bool
+	if json.Unmarshal(b, &on) == nil {
+		*w = ""
+		if on {
+			*w = "."
+		}
+		return nil
+	}
+	var s string
+	err := json.Unmarshal(b, &s)
+	*w = WorkspaceSel(s)
+	return err
 }
 
 // CloudSendReq sends one message; without Session it goes to the agent's current one.
@@ -91,6 +120,7 @@ type CloudSent struct {
 	Session   string `json:"session"`
 	MessageID string `json:"message_id"`
 	TokenID   string `json:"token_id,omitempty"`
+	Warning   string `json:"warning,omitempty"`
 	CloudReply
 }
 
@@ -98,4 +128,138 @@ type CloudSent struct {
 type CloudStopped struct {
 	OK          bool `json:"ok"`
 	Unsupported bool `json:"unsupported,omitempty"`
+}
+
+// CloudWaitReq waits for sent messages of the caller to settle; no ids means all of them.
+type CloudWaitReq struct {
+	IDs  []string `json:"ids,omitempty"`
+	Wait int      `json:"wait,omitempty"`
+}
+
+// CloudStep is one item of a cloud agent's hxoa plan.
+type CloudStep struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status,omitempty"` // start, done or blocked
+}
+
+// CloudProgress is what the cloud agent did through hxoa with the token it got.
+type CloudProgress struct {
+	Plan    []CloudStep `json:"plan,omitempty"`
+	Current string      `json:"current,omitempty"` // the started item
+	LastOp  string      `json:"last_op,omitempty"`
+	LastAt  int64       `json:"last_at,omitempty"` // unix ms
+	Stalled bool        `json:"stalled,omitempty"`
+}
+
+// CloudItem is one sent message hxoad follows for its sender.
+type CloudItem struct {
+	MessageID string         `json:"message_id"`
+	Gateway   string         `json:"gw"`
+	Account   string         `json:"account"`
+	Session   string         `json:"session"`
+	Agent     string         `json:"agent,omitempty"`
+	State     string         `json:"state"` // pending, replied, failed or expired
+	At        int64          `json:"at"`    // unix ms
+	SettledAt int64          `json:"settled_at,omitempty"`
+	Reply     string         `json:"reply,omitempty"` // the reply's start
+	Error     string         `json:"error,omitempty"`
+	TokenID   string         `json:"token_id,omitempty"`
+	Progress  *CloudProgress `json:"progress,omitempty"`
+	Unmatched bool           `json:"unmatched,omitempty"` // pending, though an assistant message follows it (claimed by an earlier send)
+}
+
+// CloudWaited answers a wait: the items asked for and whether all settled.
+type CloudWaited struct {
+	Items []CloudItem `json:"items"`
+	Done  bool        `json:"done"`
+}
+
+// CloudAccount is one BotArk account as the event stream reports it.
+type CloudAccount struct {
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Locked   bool   `json:"locked,omitempty"` // locked for local use, remote sends refused
+}
+
+// CloudDesync is the last time the event stream was found to have missed something.
+type CloudDesync struct {
+	At     int64  `json:"at"`
+	Detail string `json:"detail"`
+	Count  int    `json:"count"`
+}
+
+// CloudCache counts how reads were served.
+type CloudCache struct {
+	Hits       int64            `json:"hits"`
+	Misses     int64            `json:"misses"`
+	Shared     int64            `json:"shared"` // waited on another read's upstream call
+	Upstream   map[string]int64 `json:"upstream"`
+	Events     int64            `json:"events"`
+	Reconnects int64            `json:"reconnects"`
+	Sessions   int              `json:"sessions"`
+}
+
+// CloudHealth is a gateway's stream and accounts.
+type CloudHealth struct {
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Stream    string         `json:"stream"` // idle, connecting, up or down
+	Since     int64          `json:"since,omitempty"`
+	LastEvent int64          `json:"last_event,omitempty"`
+	Version   string         `json:"version,omitempty"`
+	Error     string         `json:"error,omitempty"`
+	Silent    bool           `json:"silent,omitempty"` // no event for long while replies are pending
+	Desync    *CloudDesync   `json:"desync,omitempty"`
+	Accounts  []CloudAccount `json:"accounts,omitempty"`
+	Cache     CloudCache     `json:"cache"`
+}
+
+// CloudStatus answers GET /v1/cloud/status.
+type CloudStatus struct {
+	Gateways []CloudHealth `json:"gateways"`
+	Items    []CloudItem   `json:"items"`
+}
+
+// CloudWorkspace is a workspace a cloud agent can be given a token for.
+type CloudWorkspace struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Mode string `json:"mode"` // what the minted token gets: ro or rw, exec, strict
+	Home string `json:"home,omitempty"`
+	Own  bool   `json:"own,omitempty"`
+}
+
+// Line is the plan with ✓ ▶ ✗ marks, then the last hxoa call and how long ago.
+func (p CloudProgress) Line(now time.Time) string {
+	var parts []string
+	for _, st := range p.Plan {
+		mark := "·"
+		switch {
+		case st.Status == "done":
+			mark = "✓"
+		case st.ID == p.Current || st.Status == "start":
+			mark = "▶"
+		case st.Status == "blocked":
+			mark = "✗"
+		}
+		parts = append(parts, mark+st.ID+" "+st.Title)
+	}
+	out := strings.Join(parts, "  ")
+	if p.LastAt > 0 {
+		if out != "" {
+			out += "; "
+		}
+		last := p.LastOp
+		if last == "" {
+			last = "-"
+		}
+		out += "最后 " + last + " (" + now.Sub(time.UnixMilli(p.LastAt)).Round(time.Second).String() + " 前)"
+	}
+	if p.Stalled {
+		out += "; 可能卡住"
+	}
+	return out
 }

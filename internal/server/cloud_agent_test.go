@@ -26,9 +26,23 @@ func cloudSetup(t *testing.T) (*Server, http.Handler, *http.ServeMux, *botarkfak
 		t.Fatal(err)
 	}
 	f := botarkfake.New("bak_good")
+	f.AutoStep = 10 * time.Millisecond
+	t.Cleanup(f.Start())
 	admin := http.NewServeMux()
 	s.cloudAgentAdminRoutes(admin)
 	return s, s.AgentHandler(), admin, f, tok
+}
+
+// cloudBotark serves f and, at the end, closes the plugin's streams before the server.
+func cloudBotark(t *testing.T, s *Server, f *botarkfake.Fake) *httptest.Server {
+	bk := httptest.NewServer(f)
+	t.Cleanup(func() {
+		if svc, _, err := s.cloud(); err == nil {
+			svc.Close()
+		}
+		bk.Close()
+	})
+	return bk
 }
 
 func cloudDo(h http.Handler, secret, method, path, body string) (int, map[string]any) {
@@ -58,8 +72,7 @@ func TestCloudAgentOffIs404(t *testing.T) {
 
 func TestCloudAgentAdminAndNewSessionWithWorkspace(t *testing.T) {
 	s, h, admin, f, tok := cloudSetup(t)
-	bk := httptest.NewServer(f)
-	defer bk.Close()
+	bk := cloudBotark(t, s, f)
 	if code, out := cloudDo(admin, "", "POST", "/api/cloud-agent/gateways", `{"name":"b","base":"`+bk.URL+`","token":"bak_bad"}`); code == 200 {
 		t.Fatal("bad token saved", out)
 	}

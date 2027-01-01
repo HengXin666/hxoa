@@ -1,6 +1,7 @@
 package cloudagent
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -25,12 +26,19 @@ const MaxTasks = 1000
 
 // task maps an A2A task to the message it stands for.
 type task struct {
-	id     string // the sent message's id
-	target Target
-	state  TaskState
-	reply  *proto.CloudMessage
-	failed string
-	at     time.Time
+	id       string // the sent message's id
+	target   Target
+	state    TaskState
+	reply    *proto.CloudMessage
+	failed   string
+	at       time.Time
+	push     *pushConfig
+	note     string // the dispatched agent's progress, shown while working
+	owner    string // the hxoa token id that made it
+	agent    string // the bot id of its endpoint
+	ver      int    // bumps on every change a webhook should hear of
+	sent     int    // the ver last delivered
+	sentOnce bool
 }
 
 // apply moves a working task along with a fresh outcome.
@@ -48,6 +56,19 @@ func (t *task) apply(o Outcome) {
 		t.state = TaskCompleted
 	}
 	t.at = time.Now()
+}
+
+// onSession is a copy of every unfinished task of one session.
+func (m *taskMap) onSession(gw, key string) []task {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []task
+	for _, t := range m.byID {
+		if !t.state.Terminal() && t.target.Gateway.ID == gw && t.target.key() == key {
+			out = append(out, *t)
+		}
+	}
+	return out
 }
 
 // taskMap holds tasks by id, capped at MaxTasks.
@@ -157,8 +178,14 @@ func (t task) status() a2aStatus {
 	if t.state == TaskFailed && text == "" {
 		text = t.failed
 	}
+	if p := t.progress(); p != "" {
+		text = strings.TrimSpace(text + "\n\n" + p)
+	}
 	if text != "" {
 		id := t.id + "-reply"
+		if t.reply == nil {
+			id = t.id + "-progress"
+		}
 		if t.reply != nil && t.reply.ID != "" {
 			id = t.reply.ID
 		}
@@ -166,6 +193,28 @@ func (t task) status() a2aStatus {
 	}
 	return st
 }
+
+// progress is the working task's line: its tools and the dispatched agent's plan.
+func (t task) progress() string {
+	if t.state != TaskWorking {
+		return ""
+	}
+	var parts []string
+	if t.reply != nil {
+		for _, tl := range t.reply.Tools {
+			parts = append(parts, "工具 "+tl.Name+" "+toolWord[tl.Status])
+		}
+	}
+	if t.note != "" {
+		parts = append(parts, t.note)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "进度: " + strings.Join(parts, "; ")
+}
+
+var toolWord = map[string]string{"running": "进行中", "done": "完成", "error": "出错"}
 
 func (t task) artifact() a2aArtifact {
 	text := ""
