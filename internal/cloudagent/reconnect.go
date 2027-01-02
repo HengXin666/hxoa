@@ -147,6 +147,12 @@ func (s *Service) Reconnect(ctx context.Context, t Target, from string, auto boo
 	if s.Reprompt == nil {
 		return out, badRequest("这个 hxoad 不能重接")
 	}
+	h := s.hubFor(t.Gateway)
+	if orig != nil && !auto { // the automatic one rechecked already
+		if ids, err := s.recheck(ctx, h, key); err == nil && len(ids) > 0 {
+			out.Answered, orig = ids, p.newestPending(gw, key)
+		}
+	}
 	ip, err := s.Reprompt(id, sc)
 	if err != nil {
 		return out, err
@@ -158,7 +164,6 @@ func (s *Service) Reconnect(ctx context.Context, t Target, from string, auto boo
 	newID := firstOf(ip.TokenID, id)
 	out.TokenID, out.Reissued = newID, newID != id
 	s.relink(id, newID, auto) // before the post: a connect during it counts
-	h := s.hubFor(t.Gateway)
 	_, done := h.mark(key)
 	got, err := h.client().PostProject(ctx, t.Account, t.Session, text)
 	mid := canon(got.messageID)

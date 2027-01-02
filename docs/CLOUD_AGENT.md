@@ -180,6 +180,8 @@ acc1/s7: 重发了连接提示 m31 (原令牌 cf863419); 令牌连上后接着�
   - `reconnect_after_min` (默认 15 分钟) 里令牌没有任何 hxoa 调用, 没有首次认证, 没有重接, 也没有新发的消息
   - 上游这一回合已结束: BotArk 的 `activity` 没报这个会话在忙, 会话里也没有还在跑工具的消息 (10 分钟没变化的 running 不算, 回收的容器不会把它收尾)
   - 离上次自动重接超过 `reconnect_cooldown_min` (默认 60 分钟)
+  - 从上游重读会话 (不走缓存) 后仍有没回的消息: 上游在那条 (或同一会话之后发的一条) 后面已有完成的 Agent 回复时, 那条记 `replied`, `settled_by: "answered"`, 回复开头取上游的, 不重接; 上游读不出这一轮就跳过
+- 手动重接同样先从上游重读: 没回的都已回复时只重发连接提示, 不发接着做, 回复带 `answered: [message_id...]`, 命令行 `上游显示 m12 已回复, 不接着做, 只重发了连接提示`
 - 两个时间在 `cloud-agent.json` 或面板 `PUT /api/cloud-agent` 里改, 任一个 0 关掉自动重接
 - `hxoa cloud status` 的进度行末尾显示 `; 已自动重接 N 次`; 跟踪项的 `progress.auto_reconnects` 是同一个数
 - 会话的令牌记录在最后一次使用 (建, 认证, 调用, 重接) 后保留 7 天, 期间都能重接
@@ -221,7 +223,8 @@ acc1/s7: 重发了连接提示 m31 (原令牌 cf863419); 令牌连上后接着�
 | `GET /v1/cloud/messages?gw=&account=&session=&limit=` | `{messages: CloudMessage[]}`, 默认 50, 最多 200, 读缓存 |
 | `GET /v1/cloud/wait?ids=m1,m2&wait=` | 等本令牌的跟踪项完成, 不给 ids 是它全部待回复的 → `{items: [跟踪项], done}`; ids 里有不是本令牌发的就 404 |
 | `GET /v1/cloud/status?target=` | `{gateways: [网关状态], items: [本令牌的跟踪项, 新的在前]}`; 派出的云 Agent 又派出的, 在它最新那条跟踪项的 `children: [{agent, session, state, line}]`; `target` 是 Agent 名, 账号, `<账号>/<会话>` 或 message_id; 待回复的项带 `unmatched: true` 表示它之后已有 Agent 消息, 但都配给了更早的发送 |
-| `POST /v1/cloud/reconnect` | `{gw?, agent? \| account?, session?}` 重发连接提示 (见「重接」) → `{account, session, message_id, task_id?, resume_of?, resume_title?, token_id, reissued?, waiting?}`; 只给 agent 时取它账号上 hxoad 颁过令牌的最新会话; 派出的云 Agent 只能重接自己开的会话 |
+| `POST /v1/cloud/reconnect` | `{gw?, agent? \| account?, session?}` 重发连接提示 (见「重接」) → `{account, session, message_id, task_id?, resume_of?, resume_title?, token_id, reissued?, waiting?, answered?}`; 只给 agent 时取它账号上 hxoad 颁过令牌的最新会话; 派出的云 Agent 只能重接自己开的会话 |
+| `POST /v1/cloud/forget` | `{message_id}` 手动结清本令牌的一条跟踪项 (可给 `task-` 替身 id) → 跟踪项, `state: "expired"`, `settled_by: "forgotten"`; 已结清的原样返回; 别的令牌发的 404 |
 | `POST /v1/cloud/stop` | `{gw?, account, session}` 转 BotArk stop; BotArk 没有这个接口时 `{ok: false, unsupported: true}` |
 
 - `agent` 先按 Agent id, 再按名字, 再按不分大小写的名字 (只有一个对上时) 找; `POST /v1/cloud/sessions` 找不到时再当账号; 找不到是 404, 错误里写 `目标写 Agent id/名字 或 <账号>/<会话>` 并列出可用的 Agent, 不会透传 BotArk 的 404
@@ -231,8 +234,9 @@ acc1/s7: 重发了连接提示 m31 (原令牌 cf863419); 令牌连上后接着�
 - 回复正文是这一回合所有非空文字, 空一行拼起来 (Hark 常先发一条短结论, 再发一条长报告), 工具也合在一起, `id` 是最后一条的; 有进行中的工具或还没收尾的流式消息时 `pending: true` 并带目前的 `reply`; 新的 Agent 消息来了, 前面没收尾的流式消息算结束 (BotArk 不总发它的最后一个 delta)
 - 回合什么时候算完: 后面有了用户消息就完; 否则要没有进行中的工具, BotArk 的 `activity` 没报这个会话在忙 (10 分钟没更新的 busy 不算), 且这一回合 10 秒没有变化 (一个字都没有时 2 分钟); 最后一条带 BotArk 错误时马上算完 (`failed`)
 - Hark 的发送在事件流里以回复的 id 回显成一条用户消息; 缓存把它当这次发送的替身, 回复到了放在它后面, `log` 里这条用户消息不带 id; 对账时上游有缓存没有的那条真正的用户消息 (同样文字, 或紧挨着替身 id 的回复) 和空的已完成占位不算失步
+- 跟踪项不是靠事件流看到自己的回复结清时带 `settled_by`: `answered` (重接前上游重读看到了回复), `covered` (同一会话里之后发的一条回复了, 之前没回的都记 `replied`, `covered_by` 是那条的 message_id), `forgotten` (`hxoa cloud forget`); `hxoa cloud status` 在状态后显示 `已结清: 上游已回复` / `已覆盖: 被 <mid> 的回复覆盖` / `手动 forget`
 - `CloudMessage` 是 `{id, role: "user" | "assistant", text, tools?: [{name, status: running|done|error, summary?}], created_at?}`
-- 网关状态是 `{id, name, stream: idle|connecting|up|down, since?, last_event?, version?, error?, silent?, desync?: {at, detail, count}, accounts: [{id, name?, platform?, status?, locked?, quota?: [额度], quota_error?, quotaAt?}], other_accounts?, cache: {hits, misses, shared, upstream: {messages, reconcile, bots, groups, projects}, events, reconnects, sessions}}`; 时间 unix 毫秒
+- 网关状态是 `{id, name, stream: idle|connecting|up|down, since?, last_event?, version?, error?, silent?, desync?: {at, detail, count}, accounts: [{id, name?, platform?, status?, locked?, quota?: [额度], quota_error?, quotaAt?}], other_accounts?, cache: {hits, misses, shared, upstream: {messages, reconcile, recheck, bots, groups, projects}, events, reconnects, sessions}}`; 时间 unix 毫秒
 - BotArk 的 400 / 401 / 403 / 404 / 409 / 429 原样透传, 错误 code 为 `cloud_agent`; 其余 502; 单次出网 20 秒超时
 - BotArk 前面的网关 (Cloudflare) 答 502 / 503 / 504 / 52x (正文不是 BotArk 的 JSON, 如 `error code: 502`) 或根本没应答时: GET 隔 0.5 秒, 1.5 秒再试两次; POST 一律不重发 (第一次可能已经建了会话或发出了消息); 建会话或发消息这一步失败时报 502 `cloud_agent`: `BotArk 给账号 acc9 建会话失败 (HTTP 502), 换个 Agent 或稍后再试` (发消息是 `发消息失败`), 命令行退出码 1
 
@@ -250,6 +254,7 @@ hxoa cloud reply [目标] <message_id> [--wait 秒]
 hxoa cloud log <目标> [-n 条] [--full]
 hxoa cloud sessions <账号|Agent> / hxoa cloud gateways / hxoa cloud stop <目标>
 hxoa cloud reconnect <账号>/<会话>|<Agent> [-g 网关] [--json]   见「重接」
+hxoa cloud forget <message_id> [--json]      不再等本令牌发出的这条回复
 ```
 
 - 目标写 Agent id/名字 (发到它当前会话, 名字不分大小写) 或 `<账号>/<会话>`; 都可加 `-g 网关`, `--json` 打印原始 JSON; 有多条网关而没给 `-g` 时, Agent 只在一条网关上就用那条, `agents` 列出全部网关并多一列网关

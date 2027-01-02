@@ -39,6 +39,7 @@ func New(dataDir string) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{Store: st, hubs: map[string]*hub{}, pend: openPend(dataDir), closed: make(chan struct{}), quota: map[string]*quotaBook{}, dir: dataDir}
+	s.pend.onCovered = s.coveredNotice
 	if len(s.pend.pendingOn("", "")) > 0 {
 		s.start()
 	}

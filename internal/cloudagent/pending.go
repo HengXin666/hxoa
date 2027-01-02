@@ -70,6 +70,8 @@ type pendStore struct {
 	changed chan struct{}
 	dirty   bool
 	recon   sync.Mutex // one reconnect at a time, so two never post twice
+	// onCovered tells the sender of an item another reply covered; called without p.mu
+	onCovered func(item)
 }
 
 func openPend(dir string) *pendStore {
@@ -202,13 +204,26 @@ func (p *pendStore) pendingOn(gw, key string) []item {
 
 // update changes the item of gw and mid in place; it returns the item after
 // the change and whether its sender has a wait open that takes the news.
+// A reply settling an item covers the sender's earlier pending ones in its session.
 func (p *pendStore) update(gw, mid string, fn func(*item) bool) (item, bool, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	var covered []item
+	defer func() {
+		p.mu.Unlock()
+		if p.onCovered != nil {
+			for _, c := range covered {
+				p.onCovered(c)
+			}
+		}
+	}()
 	for _, x := range p.items {
 		if x.Gateway == gw && x.is(mid) {
+			was := x.State
 			if !fn(x) {
 				return *x, false, false
+			}
+			if was == "pending" && x.State == "replied" {
+				covered = p.coverLocked(x)
 			}
 			p.saveLocked()
 			p.notifyLocked()

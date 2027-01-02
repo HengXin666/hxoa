@@ -170,6 +170,21 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, out)
 		return q.Get("ids"), nil
 	}))
+	h("/v1/cloud/forget", "cloud-forget", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
+		if err := method(r, http.MethodPost); err != nil {
+			return "", err
+		}
+		var req proto.CloudForgetReq
+		if err := decodeJSON(r, &req); err != nil {
+			return "", err
+		}
+		it, err := svc.Forget(c.tok.ID, req.MessageID)
+		if err != nil {
+			return req.MessageID, err
+		}
+		writeJSON(w, 200, it)
+		return req.MessageID, nil
+	}))
 	h("/v1/cloud/status", "cloud-status", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		t := r.URL.Query().Get("target")
 		writeJSON(w, 200, svc.Status(r.Context(), c.tok.ID, t))

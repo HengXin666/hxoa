@@ -24,3 +24,20 @@ func (cc *cloudCmd) reconnect() error {
 	fmt.Println(r.Account + "/" + r.Session + ": " + r.Line())
 	return nil
 }
+
+// forget settles one of this token's followed messages by hand.
+func (cc *cloudCmd) forget() error {
+	if len(cc.f.pos) != 1 {
+		return usage("cloud forget <message_id> [--json]")
+	}
+	var it proto.CloudItem
+	if done, err := cc.do("POST", "/v1/cloud/forget", nil, proto.CloudForgetReq{MessageID: cc.f.pos[0]}, &it); done || err != nil {
+		return err
+	}
+	if it.SettledBy != proto.SettledForgotten {
+		fmt.Printf("%s 已经结清 (%s), 没有改\n", it.MessageID, firstNonEmpty(it.SettledLine(), it.State))
+		return nil
+	}
+	fmt.Printf("%s (%s/%s) 不再等回复\n", it.MessageID, it.Account, it.Session)
+	return nil
+}

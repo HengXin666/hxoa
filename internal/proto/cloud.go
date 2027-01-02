@@ -175,6 +175,8 @@ type CloudReconnected struct {
 	TokenID     string `json:"token_id"`
 	Reissued    bool   `json:"reissued,omitempty"` // the old token was gone, TokenID is a new one
 	Waiting     bool   `json:"waiting,omitempty"`  // a reconnect already waited; nothing was posted
+	// Answered is the pending messages an upstream read showed answered; no resume for them
+	Answered []string `json:"answered,omitempty"`
 }
 
 // Line says in one line what the reconnect did.
@@ -191,6 +193,9 @@ func (r CloudReconnected) Line() string {
 		tok = "原令牌已失效, 新颁 " + r.TokenID
 	}
 	out := "重发了连接提示 " + r.MessageID + " (" + tok + ")"
+	if r.TaskID == "" && len(r.Answered) > 0 {
+		return out + "; 上游显示 " + strings.Join(r.Answered, " ") + " 已回复, 不接着做, 只重发了连接提示"
+	}
 	if r.TaskID == "" {
 		return out + "; 没有待回的消息, 只重发了连接提示"
 	}
@@ -248,6 +253,35 @@ type CloudItem struct {
 	// connect with the minted token (since, unix ms); MessageID is then a
 	// stand-in id that keeps working once the task has gone out.
 	Connecting int64 `json:"connecting,omitempty"`
+	// SettledBy says how a settled item settled when it was not its own reply
+	// seen on the stream: answered, covered (by CoveredBy's reply) or forgotten
+	SettledBy string `json:"settled_by,omitempty"`
+	CoveredBy string `json:"covered_by,omitempty"`
+}
+
+// Settle reasons of CloudItem.SettledBy.
+const (
+	SettledAnswered  = "answered"  // an upstream read showed the reply the event stream missed
+	SettledCovered   = "covered"   // a later message of the sender in the session was answered
+	SettledForgotten = "forgotten" // the sender gave up on it with hxoa cloud forget
+)
+
+// SettledLine is the settle reason in words, "" for none.
+func (it CloudItem) SettledLine() string {
+	switch it.SettledBy {
+	case SettledAnswered:
+		return "已结清: 上游已回复"
+	case SettledCovered:
+		return "已覆盖: 被 " + it.CoveredBy + " 的回复覆盖"
+	case SettledForgotten:
+		return "手动 forget"
+	}
+	return ""
+}
+
+// CloudForgetReq settles one of the caller's followed messages by hand.
+type CloudForgetReq struct {
+	MessageID string `json:"message_id"`
 }
 
 // CloudChild is one agent a dispatched agent dispatched, in one line.
