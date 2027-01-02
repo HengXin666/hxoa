@@ -41,6 +41,16 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		time.Sleep(d)
 	}
+	if len(p) == 3 && p[0] == "accounts" && p[2] == "quota" {
+		f.mu.Lock()
+		d := f.QuotaDelay
+		f.mu.Unlock()
+		select {
+		case <-time.After(d):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	var body obj
 	if r.Method == "POST" {
 		json.NewDecoder(r.Body).Decode(&body)

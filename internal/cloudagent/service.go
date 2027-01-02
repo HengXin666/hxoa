@@ -25,6 +25,7 @@ type Service struct {
 	loopOnce sync.Once
 	closed   chan struct{}
 	quota    map[string]*quotaBook // by gateway id
+	dir      string                // data dir; "" keeps no quota readings on disk
 }
 
 // New opens the config and the followed items in dataDir; with items left
@@ -34,7 +35,7 @@ func New(dataDir string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Store: st, hubs: map[string]*hub{}, pend: openPend(dataDir), closed: make(chan struct{}), quota: map[string]*quotaBook{}}
+	s := &Service{Store: st, hubs: map[string]*hub{}, pend: openPend(dataDir), closed: make(chan struct{}), quota: map[string]*quotaBook{}, dir: dataDir}
 	if len(s.pend.pendingOn("", "")) > 0 {
 		s.start()
 	}
@@ -43,18 +44,26 @@ func New(dataDir string) (*Service, error) {
 
 func (s *Service) start() { s.loopOnce.Do(func() { go s.loop() }) }
 
-// Close ends the follow-up and every stream.
+// Close ends the follow-up and every stream, and writes the quota readings.
 func (s *Service) Close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	select {
 	case <-s.closed:
+		s.mu.Unlock()
 		return
 	default:
 	}
 	close(s.closed)
 	for _, h := range s.hubs {
 		h.close()
+	}
+	var books []*quotaBook
+	for _, b := range s.quota {
+		books = append(books, b)
+	}
+	s.mu.Unlock()
+	for _, b := range books {
+		b.close()
 	}
 }
 
@@ -464,8 +473,9 @@ func (s *Service) Stop(ctx context.Context, t Target) (proto.CloudStopped, error
 	return proto.CloudStopped{OK: ok, Unsupported: !ok}, nil
 }
 
-// StatusQuotaBudget bounds the quota reads of one status call; an account
-// whose reading is not back by then shows a timeout instead.
+// StatusQuotaBudget bounds how long one status call waits for the first
+// quota reading of an account never read; it shows QuotaPending instead.
+// An account read before answers at once, however old its reading.
 var StatusQuotaBudget = 1500 * time.Millisecond
 
 // Status is every gateway's health and the sender's followed items;
@@ -534,8 +544,10 @@ func (s *Service) allowedAccounts(ctx context.Context, g Gateway) map[string]boo
 	return out
 }
 
-// withQuota fills each account's quota from the gateway's book, reading
-// only these accounts (never the whole /quota, which asks every account).
+// withQuota fills each account's quota from the gateway's book: the reading
+// it has, of any age, with its time, while stale ones are read again in the
+// background; only these accounts are read (never the whole /quota, which
+// asks every account).
 func (s *Service) withQuota(ctx context.Context, g Gateway, list []proto.CloudAccount) {
 	if len(list) == 0 {
 		return
@@ -548,11 +560,30 @@ func (s *Service) withQuota(ctx context.Context, g Gateway, list []proto.CloudAc
 	for i := range list {
 		if r, ok := v.rows[list[i].ID]; ok {
 			list[i].Quota, list[i].QuotaError = r.meters, r.err
-		} else if ctx.Err() != nil {
-			list[i].QuotaError = "额度读取超时"
-		} else if v.err != "" {
-			list[i].QuotaError = v.err
+			if at := v.ats[list[i].ID]; !at.IsZero() {
+				list[i].QuotaAt = at.Unix()
+			}
+		} else {
+			list[i].QuotaError = QuotaPending
 		}
+	}
+}
+
+// warmQuota reads, in the background, the quota of the accounts the
+// gateway's allowed bots use whose readings are stale; ctx ending stops it.
+func (s *Service) warmQuota(ctx context.Context, g Gateway) {
+	all, ok, err := s.roster(ctx, g)
+	if err != nil {
+		return
+	}
+	var ids []string
+	for i, a := range all {
+		if ok[i] && a.Account != "" {
+			ids = append(ids, a.Account)
+		}
+	}
+	if len(ids) > 0 {
+		s.quotas(g).warm(ctx, g.client(s.HTTP), ids)
 	}
 }
 

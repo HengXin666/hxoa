@@ -2,6 +2,7 @@ package cloudagent
 
 import (
 	"context"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -155,4 +156,162 @@ func TestStatusListsUsedAccountsFast(t *testing.T) {
 		t.Fatalf("another token used none: %+v", st.Gateways[0].Accounts)
 	}
 	t.Logf("status with 759 accounts: %v", took)
+}
+
+// quotaRead is acc as a status read with budget d finds it, and how long that took.
+func quotaRead(t *testing.T, svc *Service, d time.Duration, acc string) (proto.CloudAccount, time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	list := []proto.CloudAccount{{ID: acc}}
+	start := time.Now()
+	svc.withQuota(ctx, svc.Store.Gateways()[0], list)
+	return list[0], time.Since(start)
+}
+
+func used0(a proto.CloudAccount) float64 {
+	if len(a.Quota) == 0 {
+		return -1
+	}
+	return a.Quota[0].Used
+}
+
+// waitFor polls cond for up to 8s (a slow fake read takes 3s).
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatal("timed out waiting for", what)
+}
+
+// A slow BotArk: a stale reading answers at once, the background read
+// brings the new one for the next call.
+func TestQuotaStaleAnswersAtOnce(t *testing.T) {
+	svc, f, _ := setup(t)
+	f.Quota = map[string]any{"acc1": map[string]any{"dailyUsed": 1.0, "dailyLimit": 10.0}}
+	a, _ := quotaRead(t, svc, 2*time.Second, "acc1")
+	if used0(a) != 1 || a.QuotaError != "" || a.QuotaAt == 0 {
+		t.Fatalf("first read %+v", a)
+	}
+	first := a.QuotaAt
+	f.Quota["acc1"] = map[string]any{"dailyUsed": 2.0, "dailyLimit": 10.0}
+	f.QuotaDelay = 3 * time.Second
+	g := svc.Store.Gateways()[0]
+	svc.quotaStale(g.ID, "acc1")
+	a, took := quotaRead(t, svc, StatusQuotaBudget, "acc1")
+	if took > 300*time.Millisecond || used0(a) != 1 || a.QuotaError != "" || a.QuotaAt != first {
+		t.Fatalf("stale read took %v: %+v", took, a)
+	}
+	for i := 0; i < 5; i++ { // repeated reads share the one background read
+		quotaRead(t, svc, StatusQuotaBudget, "acc1")
+	}
+	waitFor(t, "background read", func() bool { return svc.quotas(g).fresh("acc1") })
+	a, took = quotaRead(t, svc, StatusQuotaBudget, "acc1")
+	if took > 300*time.Millisecond || used0(a) != 2 {
+		t.Fatalf("after the background read, %v: %+v", took, a)
+	}
+	if n := f.Calls("GET quota/acc1"); n != 2 {
+		t.Fatal("one background read", n)
+	}
+}
+
+// An account never read waits the budget, then says its reading is on the way.
+func TestQuotaNeverReadPending(t *testing.T) {
+	svc, f, _ := setup(t)
+	f.Quota = map[string]any{"acc1": map[string]any{"dailyUsed": 3.0, "dailyLimit": 10.0}}
+	f.QuotaDelay = 3 * time.Second
+	a, took := quotaRead(t, svc, 300*time.Millisecond, "acc1")
+	if a.QuotaError != QuotaPending || len(a.Quota) != 0 || took > time.Second {
+		t.Fatalf("%v %+v", took, a)
+	}
+	waitFor(t, "first reading", func() bool {
+		a, _ := quotaRead(t, svc, 100*time.Millisecond, "acc1")
+		return used0(a) == 3 && a.QuotaError == ""
+	})
+	if n := f.Calls("GET quota/acc1"); n != 1 {
+		t.Fatal("reads while pending share one", n)
+	}
+}
+
+// A failed read keeps the good reading and its time, and is not retried at once.
+func TestQuotaFailureKeepsGoodReading(t *testing.T) {
+	svc, f, _ := setup(t)
+	f.Quota = map[string]any{"acc1": map[string]any{"dailyUsed": 4.0, "dailyLimit": 10.0}}
+	g := svc.Store.Gateways()[0]
+	a, _ := quotaRead(t, svc, 2*time.Second, "acc1")
+	first := a.QuotaAt
+	f.Quota["acc1"] = "上游挂了"
+	svc.quotaStale(g.ID, "acc1")
+	quotaRead(t, svc, StatusQuotaBudget, "acc1")
+	b := svc.quotas(g)
+	waitFor(t, "failed read", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return !b.rows["acc1"].tried.IsZero()
+	})
+	a, _ = quotaRead(t, svc, StatusQuotaBudget, "acc1")
+	if used0(a) != 4 || a.QuotaError != "" || a.QuotaAt != first {
+		t.Fatalf("failure replaced the reading: %+v", a)
+	}
+	if n := f.Calls("GET quota/acc1"); n != 2 {
+		t.Fatal("retried within QuotaRetry", n)
+	}
+	// With no good reading the error is what there is.
+	f.Quota["acc2"] = "上游挂了"
+	if a, _ := quotaRead(t, svc, 2*time.Second, "acc2"); a.QuotaError == "" || a.QuotaError == QuotaPending {
+		t.Fatalf("acc2 %+v", a)
+	}
+}
+
+// Readings are written to the data dir and a new Service answers from them
+// at once while it reads them again.
+func TestQuotaOnDisk(t *testing.T) {
+	svc, f, dir := setup(t)
+	f.Quota = map[string]any{"acc1": map[string]any{"dailyUsed": 5.0, "dailyLimit": 10.0}}
+	g := svc.Store.Gateways()[0]
+	quotaRead(t, svc, 2*time.Second, "acc1")
+	path := quotaFile(dir, g.ID)
+	waitFor(t, "quota file", func() bool { _, err := os.Stat(path); return err == nil })
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Fatal("mode", st.Mode())
+	}
+	svc.Close()
+	f.Quota["acc1"] = map[string]any{"dailyUsed": 6.0, "dailyLimit": 10.0}
+	f.QuotaDelay = 3 * time.Second
+	svc2, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc2.Close)
+	a, took := quotaRead(t, svc2, StatusQuotaBudget, "acc1")
+	if used0(a) != 5 || a.QuotaAt == 0 || took > 300*time.Millisecond {
+		t.Fatalf("read back %v: %+v", took, a)
+	}
+	waitFor(t, "read again", func() bool { a, _ := quotaRead(t, svc2, 50*time.Millisecond, "acc1"); return used0(a) == 6 })
+	if new(Service).dir != "" || quotaFile("", g.ID) != "" {
+		t.Fatal("no dir, no file")
+	}
+}
+
+// A running hub reads its accounts' quota on its own, and stops when closed.
+func TestQuotaWarm(t *testing.T) {
+	old := QuotaWarmEvery
+	QuotaWarmEvery = 50 * time.Millisecond
+	defer func() { QuotaWarmEvery = old }()
+	svc, f, _ := setup(t)
+	f.Quota = map[string]any{"acc1": map[string]any{"dailyUsed": 7.0, "dailyLimit": 10.0}}
+	g := svc.Store.Gateways()[0]
+	svc.hubFor(g).use(context.Background())
+	waitFor(t, "warm read", func() bool { return svc.quotas(g).fresh("acc1") })
+	svc.Close()
+	time.Sleep(100 * time.Millisecond)
+	n := f.Calls("GET quota/acc1")
+	svc.quotaStale(g.ID, "acc1")
+	time.Sleep(200 * time.Millisecond)
+	if m := f.Calls("GET quota/acc1"); m != n {
+		t.Fatal("warm after close", n, m)
+	}
 }

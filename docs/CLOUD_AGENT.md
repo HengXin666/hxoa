@@ -202,7 +202,7 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 - 回合什么时候算完: 后面有了用户消息就完; 否则要没有进行中的工具, BotArk 的 `activity` 没报这个会话在忙 (10 分钟没更新的 busy 不算), 且这一回合 10 秒没有变化 (一个字都没有时 2 分钟); 最后一条带 BotArk 错误时马上算完 (`failed`)
 - Hark 的发送在事件流里以回复的 id 回显成一条用户消息; 缓存把它当这次发送的替身, 回复到了放在它后面, `log` 里这条用户消息不带 id; 对账时上游有缓存没有的那条真正的用户消息 (同样文字, 或紧挨着替身 id 的回复) 和空的已完成占位不算失步
 - `CloudMessage` 是 `{id, role: "user" | "assistant", text, tools?: [{name, status: running|done|error, summary?}], created_at?}`
-- 网关状态是 `{id, name, stream: idle|connecting|up|down, since?, last_event?, version?, error?, silent?, desync?: {at, detail, count}, accounts: [{id, name?, platform?, status?, locked?, quota?: [额度], quota_error?}], other_accounts?, cache: {hits, misses, shared, upstream: {messages, reconcile, bots, groups, projects}, events, reconnects, sessions}}`; 时间 unix 毫秒
+- 网关状态是 `{id, name, stream: idle|connecting|up|down, since?, last_event?, version?, error?, silent?, desync?: {at, detail, count}, accounts: [{id, name?, platform?, status?, locked?, quota?: [额度], quota_error?, quotaAt?}], other_accounts?, cache: {hits, misses, shared, upstream: {messages, reconcile, bots, groups, projects}, events, reconnects, sessions}}`; 时间 unix 毫秒
 - BotArk 的 400 / 401 / 403 / 404 / 409 / 429 原样透传, 错误 code 为 `cloud_agent`; 其余 502; 单次出网 20 秒超时
 - BotArk 前面的网关 (Cloudflare) 答 502 / 503 / 504 / 52x (正文不是 BotArk 的 JSON, 如 `error code: 502`) 或根本没应答时: GET 隔 0.5 秒, 1.5 秒再试两次; POST 一律不重发 (第一次可能已经建了会话或发出了消息); 建会话或发消息这一步失败时报 502 `cloud_agent`: `BotArk 给账号 acc9 建会话失败 (HTTP 502), 换个 Agent 或稍后再试` (发消息是 `发消息失败`), 命令行退出码 1
 
@@ -225,7 +225,7 @@ hxoa cloud sessions <账号|Agent> / hxoa cloud gateways / hxoa cloud stop <目�
 - 表格 (`agents`, `workspaces`, `sessions`, `gateways`, `status` 的发出消息) 第一行是中文列名, `--json` 没有; 时间按运行 hxoa 那台机器的时区显示
 - `send` / `new` 默认不等: stdout 打印 message_id, stderr 提示 `已发出, 不等回复...`; 回复到了在下一条 hxoa 命令的 stderr 里 (`# 云 Agent Hark 回复了 ...`)
 - 账号一行带额度: `账号 acc1 a@x hark online  今日额度 已用 1.88K / 2K, 剩 120`
-- `status` 只列允许的分组里本令牌发过消息的账号 (在跟踪的项用到的), 其余记在 `other_accounts`, 命令行一行 `另有 N 个账号没列出 ...`; 额度只读列出的账号, 逐个读 `/api/v1/accounts/{id}/quota` (最多 8 个并行), 不读整份 `/api/v1/quota` (BotArk 会逐个问全部账号); 额度最多等 1.5 秒, 没回来的标 `额度读取超时`; 几百个账号时也在 2 秒内返回 (全部账号和额度看面板)
+- `status` 只列允许的分组里本令牌发过消息的账号 (在跟踪的项用到的), 其余记在 `other_accounts`, 命令行一行 `另有 N 个账号没列出 ...`; 额度只读列出的账号, 逐个读 `/api/v1/accounts/{id}/quota` (最多 8 个并行), 不读整份 `/api/v1/quota` (BotArk 会逐个问全部账号); 读过的账号立刻给上次的读数 (不论多旧, `quota_at` 是读数时间, unix 秒), 过期的在后台重读 (最多 8 个并行), 读失败不覆盖好读数; 只有从没读过的账号最多等 1.5 秒, 没回来的标 `额度读取中`; 读数存在数据目录 `cloud-quota-<网关id>.json`, 重启后先用它; 事件流开着时每 5 分钟在后台重读允许的账号; 几百个账号时也在 2 秒内返回 (全部账号和额度看面板)
 - `--workspace` 总要带值: `.` 是自己的工作区, 否则是工作区名或 id (`--workspace wsB "任务"` 与 `--workspace=wsB` 一样); 放在最后不带值是用法错误 (退出码 2)
 - `reply` 只给 message_id 时按本令牌发出的消息找会话; 回复好了 stdout 打印全文; 还没好时 stdout 什么也不打, stderr `# 还没回复 (search 进行中); hxoa cloud wait m8`, 退出码 5
 - `log` 每条只显示前 3 行, 后面是 `… (+N 行, --full 看全文)`; `--full` 全部显示

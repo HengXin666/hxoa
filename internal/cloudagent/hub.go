@@ -120,6 +120,9 @@ func (h *hub) idleLocked() bool {
 // run keeps the stream open: reconnect with backoff and Last-Event-ID; every
 // connect bumps gen, since BotArk replays nothing when the id is gone.
 func (h *hub) run(ctx context.Context) {
+	wctx, stopWarm := context.WithCancel(ctx)
+	defer stopWarm()
+	go h.warmQuota(wctx)
 	backoff := BackoffMin
 	for ctx.Err() == nil {
 		if v, err := h.client().Health(ctx); err == nil {
@@ -178,6 +181,21 @@ func (h *hub) run(ctx context.Context) {
 	h.state = streamIdle
 	h.notifyLocked()
 	h.mu.Unlock()
+}
+
+// warmQuota reads the allowed accounts' quota every QuotaWarmEvery while
+// the hub runs; ctx ends with run, and with it every read still going.
+func (h *hub) warmQuota(ctx context.Context) {
+	t := time.NewTicker(QuotaWarmEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		h.svc.warmQuota(ctx, h.g)
+	}
 }
 
 // watchdog ends a stream that went quiet past StreamDead, or one nobody needs.
