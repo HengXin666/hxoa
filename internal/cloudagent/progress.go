@@ -67,15 +67,23 @@ func (s *Service) progress(tokenID string, fn func(*link)) *link {
 	p.dirty = true
 	c := *l
 	c.Progress.Plan = append([]proto.CloudStep(nil), l.Progress.Plan...)
+	c.Ops = append([]opRec(nil), l.Ops...)
 	return &c
 }
 
-// NoteOp records one hxoa call of a dispatched agent; a stalled one is no longer.
-func (s *Service) NoteOp(tokenID, op, target string) {
+// NoteOp records one hxoa call of a dispatched agent, errText "" when it
+// worked; a stalled one is no longer.
+func (s *Service) NoteOp(tokenID, op, target, errText string) {
 	s.progress(tokenID, func(l *link) {
+		now := Now().UnixMilli()
 		l.Progress.LastOp = clip(oneLine(strings.TrimSpace(op+" "+target)), 80)
-		l.Progress.LastAt = Now().UnixMilli()
+		l.Progress.LastAt = now
 		l.Progress.Stalled = false
+		r := opRec{Op: clip(oneLine(strings.TrimSpace(op+" "+target)), 120), Err: clip(oneLine(Redact(errText)), 300), At: now}
+		l.Ops = append(l.Ops, r)
+		if n := len(l.Ops) - maxOps; n > 0 {
+			l.Ops = append([]opRec(nil), l.Ops[n:]...)
+		}
 	})
 }
 

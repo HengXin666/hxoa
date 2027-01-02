@@ -171,10 +171,10 @@ func TestAutoReconnect(t *testing.T) {
 	defer func() { Now = time.Now }()
 	at := func(d time.Duration) time.Time { Now = func() time.Time { return base.Add(d) }; return Now() }
 
-	svc.NoteOp("tokA", "ls", "src")
+	svc.NoteOp("tokA", "ls", "src", "")
 	svc.autoReconnect(at(ReconnectAfter - time.Minute))
 	at(10 * time.Minute)
-	svc.NoteOp("tokA", "cat", "a.go") // a recent call: the agent is still there
+	svc.NoteOp("tokA", "cat", "a.go", "") // a recent call: the agent is still there
 	svc.autoReconnect(at(ReconnectAfter + time.Minute))
 	if len(f.Sent()) != 2 {
 		t.Fatal("reconnected while the token was in use")

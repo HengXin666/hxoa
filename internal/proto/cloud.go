@@ -231,6 +231,8 @@ type CloudProgress struct {
 	Stalled bool        `json:"stalled,omitempty"`
 	// AutoReconnects counts prompts hxoad re-sent on its own after the agent went quiet
 	AutoReconnects int `json:"auto_reconnects,omitempty"`
+	// Corrections counts poteto-mode corrections hxoad sent after a turn stopped at an error
+	Corrections int `json:"corrections,omitempty"`
 }
 
 // CloudItem is one sent message hxoad follows for its sender.
@@ -257,6 +259,10 @@ type CloudItem struct {
 	// seen on the stream: answered, covered (by CoveredBy's reply) or forgotten
 	SettledBy string `json:"settled_by,omitempty"`
 	CoveredBy string `json:"covered_by,omitempty"`
+	// Corrections counts corrections sent on it; Blocked is set when the
+	// agent still gave up after the last one: a real blocker
+	Corrections int    `json:"corrections,omitempty"`
+	Blocked     string `json:"blocked,omitempty"`
 }
 
 // Settle reasons of CloudItem.SettledBy.
@@ -403,6 +409,9 @@ func (p CloudProgress) Line(now time.Time) string {
 	}
 	if p.AutoReconnects > 0 {
 		out += "; 已自动重接 " + strconv.Itoa(p.AutoReconnects) + " 次"
+	}
+	if p.Corrections > 0 {
+		out += "; 已纠正 " + strconv.Itoa(p.Corrections) + " 次"
 	}
 	return out
 }

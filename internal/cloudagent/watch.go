@@ -45,11 +45,18 @@ func (s *Service) settleItems(h *hub, k string) bool {
 			s.initDone(h, k, list, it)
 			continue
 		}
+		if it.Correcting {
+			continue
+		}
 		o := s.outcome(h.g.ID, k, list, it.MessageID)
 		if o.Pending {
 			if !o.until.IsZero() {
 				h.settleAt(k, o.until)
 			}
+			continue
+		}
+		if o.Failed == "" && o.Reply != nil && s.stuck(h, it, o.Reply.Text) {
+			any = true
 			continue
 		}
 		got, changed, taken := s.pend.update(h.g.ID, it.MessageID, func(x *item) bool {
@@ -107,7 +114,11 @@ func settledNotice(it item) string {
 	if it.State == "failed" {
 		return fmt.Sprintf("云 Agent %s 回复 %s 出错 (%s): %s; hxoa cloud log %s 看上下文", it.who(), it.MessageID, it.where(), clip(oneLine(it.Error), 80), it.where())
 	}
-	return fmt.Sprintf("云 Agent %s 回复了 %s (%s): %s; hxoa cloud reply %s %s 看全文", it.who(), it.MessageID, it.where(), clip(oneLine(it.Reply), 80), it.where(), it.MessageID)
+	msg := fmt.Sprintf("云 Agent %s 回复了 %s (%s): %s; hxoa cloud reply %s %s 看全文", it.who(), it.MessageID, it.where(), clip(oneLine(it.Reply), 80), it.where(), it.MessageID)
+	if it.Corrections > 0 {
+		msg += fmt.Sprintf(" (已纠正 %d 次)", it.Corrections)
+	}
+	return msg
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -128,6 +139,7 @@ func (s *Service) loop() {
 func (s *Service) tick(now time.Time) {
 	s.pend.prune(now)
 	s.handoffs(now)
+	s.corrections()
 	s.expire(now)
 	s.stalls(now)
 	s.autoReconnect(now)

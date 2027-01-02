@@ -44,11 +44,25 @@ type handoff struct {
 	ResumeTitle string `json:"resume_title,omitempty"`
 	// Superseded is a message a reconnect's resume took over; it claims no reply
 	Superseded bool `json:"superseded,omitempty"`
+	// Was is the ids it followed before its corrections (stuck.go); Correcting
+	// is set while Fix goes out
+	Was        []string `json:"was,omitempty"`
+	Correcting bool     `json:"correcting,omitempty"`
+	Fix        *fixing  `json:"fix,omitempty"`
 }
 
-// is reports mid naming the item: its message id or its stand-in.
+// is reports mid naming the item: its message id, its stand-in or a message
+// it followed before a correction.
 func (it *item) is(mid string) bool {
-	return mid != "" && (it.MessageID == mid || it.Alias == mid)
+	if mid == "" {
+		return false
+	}
+	for _, w := range it.Was {
+		if w == mid {
+			return true
+		}
+	}
+	return it.MessageID == mid || it.Alias == mid
 }
 
 // TaskText is the second message for task.

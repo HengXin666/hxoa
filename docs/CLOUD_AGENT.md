@@ -68,7 +68,8 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
     { "id": "g1a2b3", "name": "botark", "base": "http://127.0.0.1:17170", "token": "bak_...", "added_at": 1767000000, "groups": ["grp_1"] }
   ],
   "reconnect_after_min": 15,
-  "reconnect_cooldown_min": 60
+  "reconnect_cooldown_min": 60,
+  "correct": { "max": 2 }
 }
 ```
 
@@ -76,6 +77,7 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 - `token` 是 BotArk 的 API 密钥, 任何接口都不返回它, 日志不打它
 - `groups` 是允许调度的 BotArk 分组 id; `null` (或没有) 是全部分组; 没分组的 Agent 总能调度 (见「分组白名单」)
 - `reconnect_after_min` / `reconnect_cooldown_min` 是自动重接的两个时间 (分钟, 没有就是默认 15 / 60, 任一个 0 关掉自动重接), 见「重接」
+- `correct` 是遇错即停自动纠正的规则 (`max`, `claims`, `giveup`, `errors`), 没有就是默认, 见「遇错即停自动纠正」
 
 ## 面板接口 (只在本机面板)
 
@@ -160,6 +162,53 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 - 它 `hxoa step <id> start|done|blocked` 时收到一行 `▶` / `✓` / `卡住`
 - 它的回复还没到而 10 分钟没有任何 hxoa 调用时, 收到一次「可能卡住」, 有新调用后重新计时
 - `hxoa cloud status` 每条跟踪项下一行进度: `▶p1 读代码  ·p2 改; 最后 exec go test (20s 前)`
+
+## 遇错即停自动纠正
+
+派出的云 Agent 常在第一次报错 (401, denied, 连不上) 就停下, 把「没权限 / 要令牌 / 要人来做」当结论交回; hxoad 在它的回复完成时判一次, 判成遇错即停就在同一会话发一条纠正, 让它接着找路, 不当回复结清
+
+- 判的依据: 这一回合的回复全文, 和这一回合里它的 hxoa 调用; hxoad 给每个派出的令牌记最近 8 次调用 (跟踪文件的 `links.<id>.ops`: `{op, err?, at}`), 失败的带报错: 处理出错, 目录范围与 pstack 拒绝, `exec` 退出码非 0 (`退出码 N: <stderr 最后一行>`); 没有令牌的会话只看回复
+- 三类规则, 都是正则, 不分大小写:
+
+| 类 | 键 | 判法 | 默认 (节选) |
+|---|---|---|---|
+| 声称 | `claims` | 单独命中就算遇错即停 | `没(有)?权限`, `权限不(够\|足)`, `无权`, `需要.{0,10}(令牌\|token\|授权\|权限\|密钥\|凭据\|登录)`, `要一把`, `请.{0,8}(授权\|开通\|给我.{0,6}(令牌\|权限))`, `(只能\|需要\|得\|要)(你\|主人\|人工\|用户\|管理员).{0,8}(来\|操作\|处理\|手动\|清\|点\|执行)`, `permission denied`, `not authorized`, `(need\|require)s? (a \|an \|the )?(token\|permission\|access\|credential)`, `ask (the )?(owner\|admin\|user)` |
+| 放弃 | `giveup` | 命中且有报错证据才算 | `放弃`, `停(下\|在\|了)`, `先不(做\|动)了?`, `无法继续`, `没法继续`, `做不了`, `清不了`, `没动`, `卡(住\|在)`, `交回`, `gave up`, `giving up`, `cannot proceed`, `can't proceed`, `unable to (continue\|proceed)`, `blocked` |
+| 报错 | `errors` | 回复里的报错证据 | `\b(401\|403\|404\|5\d\d)\b`, `denied`, `unauthorized`, `forbidden`, `报错`, `失败`, `错误`, `拒绝`, `无效`, `not found`, `error`, `timeout`, `超时`, `连不上` |
+
+  - 报错证据: 这一回合最后连着几次调用都失败 (失败的尾巴), 或回复命中 `errors`
+  - 正常收尾不算: `PR 已开: ..., 测试全过, 交你审`, `需要你审一下再合`, `之前 401, 改用主人身份后已清完`
+  - 紧跟在否定词 (`不`, `无`, `无需`, `不用`, `不必`, `not`, `no`, `don't`, `doesn't`) 后面的命中不算: `这一步不需要额外权限`, `无需授权`
+- 配置在 `cloud-agent.json` 的 `correct`; 哪个列表不给或给空就用默认, 给了就整个换掉; 写错的正则跳过, 不报错; `max` 是每条派活最多纠正几次, 不给是 2, 0 关掉
+
+```json
+"correct": { "max": 2, "claims": ["没(有)?权限", "要一把"] }
+```
+
+- 流程:
+  1. 回复完成, 不是出错 (`failed`), 也不是被重接接管的那条; 判成遇错即停且纠正次数没到 `max`: 跟踪项仍是 `pending`, 同一会话发一条纠正, 跟踪项换成跟这条纠正 (原 message_id 记进 `was`, `wait` / `reply` / `forget` / `status` 用原 id 照样认), `corrections` 加一
+  2. 它接着做完, 照常结清, 提示末尾加 `(已纠正 N 次)`
+  3. 纠正到 `max` 次后还判成遇错即停: 记 `replied`, `blocked` 写命中的原话和最后报错, 当真阻塞交回
+  4. 纠正发不出去: 记 `replied`, `blocked` 是 `纠正发不出去: <报错>`; 发到一半 hxoad 重启, 下一轮再发一次 (不先查上游, 可能重复一条)
+- 提示 (派它的人下一次 hxoa 调用在 stderr 看到):
+  - `云 Agent Hark (acc1/s1) 遇错即停, 已自动纠正 (第 1/2 次): 说缺权限或要人 「要一把」; 最后报错 exec gh api repos/x/issues: 退出码 1: HTTP 401 Bad credentials; 它接着做, hxoa cloud status acc1/s1 看进度`
+  - `云 Agent Hark 纠正 2 次后仍放弃, 作为真阻塞交回 m8 (acc1/s1): <回复开头 80 字>; 试过: <最多 3 条 调用: 报错>; hxoa cloud reply acc1/s1 m8 看全文`
+- 状态: 跟踪项带 `corrections` 与 `blocked`, 进度带 `progress.corrections`; `hxoa cloud status` 进度行末尾 `; 已纠正 N 次` (没有进度时单独一行 `已纠正 N 次`), 真阻塞多一行 `真阻塞 (纠正 N 次后仍放弃): <blocked>`
+- 纠正消息不提 hxoad, 派活的人或身份, 不改任务:
+
+```
+刚才这一回合停在了报错上。报错不是结论, 先别交回, 按 poteto-mode 接着找路:
+1. 把「没权限 / 要令牌 / 要人来做」当成待验证的前提 (Attack the Premise), 先验证它, 不当结论
+2. 至少换三条路: 读相关文档与 issue, 看前人怎么做成的 (hxoa -H cat AGENTS.md, 仓库 docs, 相关 issue 与 PR); 找已有的合法身份或工具 (hxoa guide, 本工作区连接, gh, 现成 CLI); 换命令或换接口
+3. 三条都不通, 再原样贴每条报错和试过的命令, 说清卡在哪一步
+任务不变, 接着做原来的任务。
+
+你最后的报错:
+- exec gh api repos/x/issues: 退出码 1: HTTP 401 Bad credentials
+你回复里的原话: 「群议题没动: 14 份外接令牌全报 401, 要一把群 100008 的议题令牌才能清」
+```
+
+  没有失败的调用时没有「你最后的报错」一段; 原话取命中处前后最多 120 字
 
 ## 重接
 

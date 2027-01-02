@@ -132,7 +132,7 @@ func (p *pendStore) sentSince(gw, key string, it item) map[string]bool {
 		if x.Gateway != gw || x.key() != key || x.At < it.At {
 			continue
 		}
-		for _, id := range []string{x.MessageID, x.Alias, x.InitID} {
+		for _, id := range append([]string{x.MessageID, x.Alias, x.InitID}, x.Was...) {
 			if id != "" && !strings.HasPrefix(id, "task-") {
 				out[canon(id)] = true
 			}
