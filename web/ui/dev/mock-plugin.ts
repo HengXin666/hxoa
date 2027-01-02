@@ -27,6 +27,16 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
   const cloudHealth = (g: { base: string }) =>
     g.base.includes("lab.") ? { error: "Get \"https://lab.example.com/botark/api/v1/health\": dial tcp: i/o timeout" } : { health: { ok: true, version: "0.9.3" } };
   const cloudWs = cloudWorkspace();
+  // the AIOA sync: on, a few queued while AIOA answers 503
+  const aioa = {
+    enabled: mode !== "empty",
+    target: mode === "empty" ? "" : "https://aioa.woa.qzz.io/api/v1/hxoa/c7f2a9/push",
+    queued: mode === "empty" ? 0 : 3,
+    pushed: mode === "empty" ? 0 : 128,
+    last_ok: mode === "empty" ? undefined : t0 - 4 * 60_000,
+    last_try: mode === "empty" ? undefined : t0 - 20_000,
+    error: mode === "empty" ? undefined : "推送对方返回 503 Service Unavailable",
+  };
   const routes: Record<string, () => unknown> = {
     "/api/auth": () => ({ mode: "none", logged_in: true, user: "dev", username: "dev", has_account: false, seeded: false }),
     "/api/ops": () => ({ ops: [] }),
@@ -146,6 +156,17 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
             }
             const out = cloudWs(req.method ?? "GET", cw[2] as "workspace" | "groups", cw[3] ?? "", raw ? JSON.parse(raw) : {});
             setTimeout(() => res.end(json(out)), cw[3]?.includes("refresh=1") || req.method === "PUT" ? 500 : 150);
+          });
+          return;
+        }
+        if ((req.url ?? "").startsWith("/api/cloud-agent/aioa-sync")) {
+          let raw = "";
+          req.on("data", (c) => (raw += c));
+          req.on("end", () => {
+            res.setHeader("Content-Type", "application/json");
+            const body = raw ? JSON.parse(raw) : {};
+            if (req.method === "PUT") aioa.enabled = !!body.enabled;
+            res.end(json({ ok: true, sync: aioa }));
           });
           return;
         }

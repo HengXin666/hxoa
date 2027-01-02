@@ -28,6 +28,7 @@ type item struct {
 	Tok string `json:"tok"`
 	proto.CloudItem
 	handoff
+	meta              // what the AIOA sync reports beyond the item (aioasync.go)
 	checked time.Time // last reconcile
 	quiet   bool      // had its one check for passing ExpectQuiet
 }
@@ -74,6 +75,7 @@ type pendStore struct {
 	recon   sync.Mutex // one reconnect at a time, so two never post twice
 	// onCovered tells the sender of an item another reply covered; called without p.mu
 	onCovered func(item)
+	kick      func() // set once before use: wakes the AIOA sync on every change
 }
 
 func openPend(dir string) *pendStore {
@@ -97,6 +99,7 @@ func openPend(dir string) *pendStore {
 // saveLocked writes the file; the caller holds p.mu.
 func (p *pendStore) saveLocked() {
 	p.dirty = false
+	p.kickSync()
 	if p.path == "" {
 		return
 	}
@@ -111,6 +114,7 @@ func (p *pendStore) saveLocked() {
 }
 
 func (p *pendStore) notifyLocked() {
+	p.kickSync()
 	close(p.changed)
 	p.changed = make(chan struct{})
 }

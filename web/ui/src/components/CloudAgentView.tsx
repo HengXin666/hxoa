@@ -15,6 +15,7 @@ import { hrefOf, navigate } from "@/lib/routes";
 import { PROMPT_PREVIEWS, PROMPT_SECTIONS } from "@/components/prompts/PromptsView";
 import { useConfirm } from "@/components/confirm";
 import CloudGroupsView from "@/components/cloud/CloudGroupsView";
+import AioaSyncCard from "@/components/cloud/AioaSyncCard";
 import { Mono } from "@/components/ui/mono";
 import type { Run } from "@/pages/Dashboard";
 
@@ -148,6 +149,8 @@ export default function CloudAgentView({ run, gateway }: { run: Run; gateway?: s
                 </a>
               </p>
             ))}
+
+          <AioaSyncCard run={run} />
 
           <div className="bg-card flex flex-wrap items-center gap-4 rounded-xl border p-5 text-sm">
             <div className="min-w-0 flex-1">

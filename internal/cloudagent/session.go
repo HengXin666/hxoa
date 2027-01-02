@@ -107,7 +107,7 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 		return proto.CloudSent{}, upstreamErr(err, account, "发消息")
 	}
 	it := &item{Tok: from, CloudItem: proto.CloudItem{MessageID: canon(got.messageID), Gateway: g.ID, Account: t.Account, Session: t.Session,
-		Agent: name, State: "pending", At: Now().UnixMilli(), TokenID: ip.TokenID}}
+		Agent: name, State: "pending", At: Now().UnixMilli(), TokenID: ip.TokenID}, meta: meta{Title: req.Title, Text: clip(task, proto.AioaTextMax)}}
 	if prompt != "" && task != "" {
 		it.InitID, it.Task = it.MessageID, TaskText(task)
 		it.MessageID, it.Connecting = StandIn(it.InitID), it.At

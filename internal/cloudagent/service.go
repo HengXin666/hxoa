@@ -29,6 +29,7 @@ type Service struct {
 	closed   chan struct{}
 	quota    map[string]*quotaBook // by gateway id
 	dir      string                // data dir; "" keeps no quota readings on disk
+	Aioa     *AioaSync             // reports every followed message to HX-AIOA (aioasync.go)
 }
 
 // New opens the config and the followed items in dataDir; with items left
@@ -40,6 +41,9 @@ func New(dataDir string) (*Service, error) {
 	}
 	s := &Service{Store: st, hubs: map[string]*hub{}, pend: openPend(dataDir), closed: make(chan struct{}), quota: map[string]*quotaBook{}, dir: dataDir}
 	s.pend.onCovered = s.coveredNotice
+	if s.Aioa, err = openAioa(dataDir, s.pend, s.notify); err != nil {
+		return nil, err
+	}
 	if len(s.pend.pendingOn("", "")) > 0 {
 		s.start()
 	}
@@ -58,6 +62,12 @@ func (s *Service) Close() {
 	default:
 	}
 	close(s.closed)
+	s.Aioa.close()
+	s.pend.mu.Lock()
+	if s.pend.dirty { // progress is saved lazily: keep the last of it
+		s.pend.saveLocked()
+	}
+	s.pend.mu.Unlock()
 	for _, h := range s.hubs {
 		h.close()
 	}
@@ -371,7 +381,7 @@ func (s *Service) Send(ctx context.Context, req proto.CloudSendReq, from string)
 	h.sent(t.key(), canon(got.messageID), req.Text, mark)
 	done()
 	it := &item{Tok: from, CloudItem: proto.CloudItem{MessageID: canon(got.messageID), Gateway: g.ID, Account: t.Account, Session: t.Session,
-		Agent: name, State: "pending", At: time.Now().UnixMilli()}}
+		Agent: name, State: "pending", At: time.Now().UnixMilli()}, meta: meta{Text: clip(req.Text, proto.AioaTextMax)}}
 	return s.follow1(ctx, h, t, it, req.Text, mark, from, req.Wait)
 }
 

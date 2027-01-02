@@ -307,6 +307,35 @@ A2A 协议 0.3 的 JSON-RPC 传输, 一个云 Agent 一个端点, 鉴权同 Agen
 - Task 状态: 等回复 `working`, 有回复且不再 pending `completed` (回复放 `artifacts[0].parts` 与 `status.message`), BotArk 报错 `failed`, stop 后 `canceled`
 - 错误码: 参数 `-32602`, 方法不存在 `-32601`, 任务不存在 `-32001`, 不支持取消 `-32002`, 上游错误 `-32603` 并在 `data` 带状态码; 分组没开放与账号锁定也是 `-32603`
 
+## 同步到 HX-AIOA
+
+派出的每条消息 (`send`, `new`, `exec`, A2A) 自动报给 HX-AIOA 的全局盘面 (HX-AIOA#2622, 契约 HX-AIOA `docs/api/ledger-report.md`), 主人在那边看, 验收, 归档。全自动: hxoad 在跟踪项或派出的云 Agent 的进度每变一次时自己推, 派活人和云 Agent 什么都不用做, 提示词里也不提
+
+![同步](aioa-sync.svg)
+
+- 通道: 不另开, 不另配令牌: 走 AIOA 登记的推送 (`PUT /api/push`, 见 push.go) 的同一个地址 (`/api/v1/hxoa/{conn}/push`) 和同一把签名密钥, 头 `X-Hxoa-Signature: sha256=<hex>`; 一条时 `X-Hxoa-Event: dispatch`, 多条时 `batch` (`{type: "batch", at, server, public_url, msgs}`), 对方不收批 (400) 就逐条发
+- AIOA 还没登记推送时照样排队, 登记上 (或换了推送地址) 时把正在跟的每条按现状再报一次
+- 开关: 面板「云 Agent」页「同步到 HX-AIOA」, 默认开; `GET /api/cloud-agent/aioa-sync` → `{ok, sync: {enabled, target, queued, pushed, last_ok?, last_try?, error?}}`, `PUT` 同路径 `{enabled}` (只在本机面板); 存 `aioa-sync.json` (0600); 关着时的变化不记, 再打开时按现状补报
+- 触发: 跟踪项的每次落盘与进度变化 (计划, 步骤, 可能卡住) 唤醒同步; 300 毫秒内的变化一起算; 只有最后操作变了不单独报, 随下一次变化带上。不轮询, 也不读 BotArk
+- 出站队列 `aioa-outbox.json` (0600): 每条消息最多留 20 个状态, 接连同一状态只留最新; 一次最多 50 条; 失败 (没登记, 连不上, 非 2xx) 按 1 秒到 5 分钟指数退避, 有新变化或开关一动立刻再试; hxoad 重启后接着推, 已报过的不重报
+
+每条 (`internal/proto/aioa.go` `AioaDispatch`):
+
+| 字段 | 说明 |
+| --- | --- |
+| `type` | `dispatch` |
+| `at` | 这个状态发生的时刻 (unix 毫秒); 同一次变化的几个状态依次加 1, AIOA 留 `at` 最新的 |
+| `server` | hxoad 版本 (同心跳) |
+| `id` | 幂等键: 派出的任务那条的 message_id, 新会话是占位 `task-<连接提示 id>` (任务发出后不变); 重接后接着做的仍报在原任务的 `id` 下 |
+| `state` | `sent` (发出) `connected` (云 Agent 连上, 任务已发) `progress` (计划项变化, 带 `step`) `pr` (回复里有 PR 链接, 带 `repo` `pr`) `replied` `stalled` (可能卡住, 出错或 6 小时没回复, 带 `note`) `reconnected` (重接后继续, 带 `note`) |
+| `text` `title` | 任务原文 (最多 2000 字), 会话标题 (最多 80 字); 重接的那条带原任务的 |
+| `agent` `session` | Agent 名, `<账号>/<会话>` |
+| `step` | `{done, total, title}`: 计划完成数, 总数, 当前项 |
+| `note` | 最多 200 字 |
+
+- 回应里的 `reviews: [{id, verdict, note, at}]` (主人在盘面通过或打回) 转成提示给派活人和那个云 Agent 的令牌, 下一次 hxoa 调用 stderr 看到: `主人在 HX-AIOA 全局盘面打回了 task-m2 (acc1/s1): 没有截图`
+- 测试里的假 AIOA: `internal/cloudagent/aioasync_test.go` (`fakeAioa`, 按 `at` 取最新), 以及 `internal/server/cloud_aioa_test.go` (验签名与事件头)
+
 ## 用量
 
 - 每条在用的网关一条常驻事件流; 读不出网, 除了每个会话的第一次读, 重连与失步后的重读
