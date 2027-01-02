@@ -145,6 +145,9 @@ func (cc *cloudCmd) status() error {
 		if it.Unmatched {
 			state += "(有未认领的回复)"
 		}
+		if l := it.SettledLine(); l != "" {
+			state += " " + l
+		}
 		rows = append(rows, []string{it.MessageID, state, firstNonEmpty(it.Agent, "-"), it.Account + "/" + it.Session, clock(it.At, "15:04:05") + "(" + ago(it.At) + ")", firstNonEmpty(clipLine(firstNonEmpty(it.Reply, it.Error), 60), "-")})
 		if p := it.Progress; p != nil {
 			rows = append(rows, []string{"", "进度: " + firstNonEmpty(p.Line(time.Now()), "还没有 hxoa 操作")})

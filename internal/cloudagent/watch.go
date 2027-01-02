@@ -17,6 +17,8 @@ var (
 	DesyncGrace    = 5 * time.Second  // a difference must outlast this to count
 	PollDown       = 10 * time.Second // stream down: how often pending sessions are read
 	StallAfter     = 10 * time.Minute // a dispatched agent quiet this long may be stuck
+	CatchupDelay   = time.Second      // lean stream: a session is read this long after a message or turn ends
+	catchTries     = 3                // reads after one end while upstream still shows the turn running
 )
 
 // notify queues msg for a sender's next call.
@@ -198,6 +200,13 @@ func (s *Service) reconcile(ctx context.Context, h *hub, k string) {
 		return
 	}
 	h.mu.Lock()
+	if h.lean && leanGap(d) { // a lean stream never carries this; the read is how it arrives
+		h.stats.Upstream["adopt"]++
+		h.adoptLocked(k, up, false)
+		h.mu.Unlock()
+		s.settle(h, k)
+		return
+	}
 	n := 1
 	if h.desync != nil {
 		n = h.desync.Count + 1
@@ -215,6 +224,95 @@ func (s *Service) reconcile(ctx context.Context, h *hub, k string) {
 		}
 	}
 	s.settle(h, k)
+}
+
+// leanGap is a difference a lean stream leaves by design: a message, an end or
+// a text it does not send.
+func leanGap(d string) bool {
+	return strings.HasPrefix(d, "漏了消息") || strings.HasSuffix(d, "事件流没报") || strings.HasSuffix(d, "的内容不同")
+}
+
+// catchState is one session's pending catch-up read.
+type catchState struct{ reading, again bool }
+
+// catchUp reads session k from upstream after d, as a lean stream's only news
+// of a reply is that a message or turn ended. One read per session at a time;
+// an end during the read asks for another, and a turn upstream still shows
+// running is read again, up to catchTries times.
+func (h *hub) catchUp(k string, d time.Duration, n int) {
+	h.mu.Lock()
+	if h.catching == nil {
+		h.catching = map[string]*catchState{}
+	}
+	if st := h.catching[k]; st != nil {
+		st.again = st.again || st.reading
+		h.mu.Unlock()
+		return
+	}
+	st := &catchState{}
+	h.catching[k] = st
+	h.mu.Unlock()
+	time.AfterFunc(d, func() {
+		h.mu.Lock()
+		st.reading = true
+		h.mu.Unlock()
+		busy := h.catchRead(k)
+		h.mu.Lock()
+		again := st.again
+		delete(h.catching, k)
+		h.mu.Unlock()
+		switch {
+		case again:
+			h.catchUp(k, CatchupDelay, 0)
+		case busy && n+1 < catchTries:
+			h.catchUp(k, d*4, n+1)
+		}
+	})
+}
+
+// catchRead brings session k's cache to upstream; it reports a turn still running.
+func (h *hub) catchRead(k string) bool {
+	h.mu.Lock()
+	e := h.sess[k]
+	if e == nil || e.filling {
+		h.mu.Unlock()
+		return e != nil
+	}
+	h.stats.Upstream["catchup"]++
+	h.mu.Unlock()
+	acc, sess, _ := strings.Cut(k, "/")
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	rows, err := h.client().Messages(ctx, acc, sess, CacheDepth)
+	cancel()
+	if err != nil {
+		return true
+	}
+	up := order(normalizeAll(rows))
+	h.mu.Lock()
+	h.adoptLocked(k, up, true)
+	h.mu.Unlock()
+	h.svc.settle(h, k)
+	for _, u := range up {
+		if u.busy {
+			return true
+		}
+	}
+	return false
+}
+
+// adoptLocked makes upstream's list the cache of k, keeping its freshness;
+// dated marks what changed since as seen now. The caller holds h.mu.
+func (h *hub) adoptLocked(k string, up []entry, dated bool) {
+	e := h.sess[k]
+	if e == nil || e.filling {
+		return
+	}
+	list := clone(up)
+	if dated {
+		stamp(list, e.list, time.Now())
+	}
+	e.list, e.fetched = list, time.Now()
+	h.notifyLocked()
 }
 
 // diff names what upstream has that a fresh cache of k lacks, "" when they agree.

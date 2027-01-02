@@ -37,6 +37,11 @@ type Fake struct {
 	// delta never comes, then a short conclusion, then a long report, each its
 	// own message, with activity events around the turn.
 	Hark bool
+	// Lean makes a Hark turn's events look like BotArk 1.13.35's desktop
+	// stream: each delta is a progress ping (botId, no projectId, empty text,
+	// no done, no full), a message's end is only typing false, and no message
+	// event follows; only reads carry the reply.
+	Lean bool
 	// Fail502, when set, answers POST /accounts/{id}/projects for these
 	// accounts with Cloudflare's plain "error code: 502" and creates nothing.
 	Fail502 map[string]bool
@@ -396,6 +401,12 @@ func (f *Fake) Step() {
 		if p.hark {
 			done = step["_done"] == true
 		}
+		if p.hark && f.Lean {
+			if step["_silent"] != true {
+				f.leanStep(p, id, m, done, last)
+			}
+			continue
+		}
 		if step["_silent"] != true {
 			ev := obj{"type": "message_delta", "accountId": p.account, "projectId": p.session, "messageId": "hark_" + id, "text": m["text"], "full": true, "done": done}
 			if tc, ok := m["toolCalls"]; ok {
@@ -416,6 +427,23 @@ func (f *Fake) Step() {
 		if p.hark && last {
 			f.emit(obj{"type": "activity", "accountId": p.account, "projectId": p.session, "conversationId": p.session, "busy": false})
 		}
+	}
+}
+
+// leanStep emits one Hark step the way BotArk 1.13.35's desktop stream does; the caller holds f.mu.
+func (f *Fake) leanStep(p *pending, id string, m obj, done, last bool) {
+	if !done {
+		ev := obj{"type": "message_delta", "botId": p.session, "accountId": p.account, "messageId": "hark_" + id, "text": ""}
+		if tc, ok := m["toolCalls"]; ok {
+			ev["tools"] = tc
+		}
+		f.emit(ev)
+	} else {
+		f.emit(obj{"type": "typing", "botId": p.session, "isTyping": false})
+	}
+	if last {
+		f.spend(p.account)
+		f.emit(obj{"type": "activity", "accountId": p.account, "projectId": p.session, "conversationId": p.session, "busy": false})
 	}
 }
 

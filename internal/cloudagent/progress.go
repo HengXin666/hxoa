@@ -9,13 +9,14 @@ import (
 )
 
 // Link records that token tokenID was minted for a cloud agent the sender
-// tok dispatched to session key on gateway gw, with scope sc.
+// tok dispatched to session key on gateway gw, with scope sc; such tokens
+// are minted temporary, so the link starts Temped.
 func (s *Service) Link(tokenID, tok, gw, key, agent string, sc LinkScope) {
 	p := s.pend
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.links[tokenID] = &link{Tok: tok, Gateway: gw, Key: key, Agent: agent, Depth: p.depthLocked(tok) + 1,
-		WS: sc.WS, Paths: sc.Paths, RO: sc.RO, At: Now().UnixMilli()}
+		WS: sc.WS, Paths: sc.Paths, RO: sc.RO, At: Now().UnixMilli(), Temped: true}
 	p.saveLocked()
 }
 
@@ -26,6 +27,23 @@ func (s *Service) unlink(tokenID string) {
 	defer p.mu.Unlock()
 	delete(p.links, tokenID)
 	p.saveLocked()
+}
+
+// TempLinks calls fn once for each linked token not yet made temporary,
+// and remembers the ones fn reports done.
+func (s *Service) TempLinks(fn func(tokenID string) bool) {
+	p := s.pend
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, l := range p.links {
+		if !l.Temped && fn(id) {
+			l.Temped = true
+			p.dirty = true
+		}
+	}
+	if p.dirty {
+		p.saveLocked()
+	}
 }
 
 // Linked reports a token minted for a dispatched cloud agent.

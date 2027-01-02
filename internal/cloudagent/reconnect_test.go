@@ -184,7 +184,13 @@ func TestAutoReconnect(t *testing.T) {
 		t.Fatalf("%q", p)
 	}
 	mu.Lock()
-	if len(notes) != 1 || !strings.HasPrefix(notes[0], "A: 云 Agent Hark (") || !strings.Contains(notes[0], "已自动重接") {
+	var recon []string // the background tick may add a stall notice under the moved clock
+	for _, n := range notes {
+		if strings.Contains(n, "已自动重接") {
+			recon = append(recon, n)
+		}
+	}
+	if len(recon) != 1 || !strings.HasPrefix(recon[0], "A: 云 Agent Hark (") {
 		t.Fatalf("%q", notes)
 	}
 	mu.Unlock()

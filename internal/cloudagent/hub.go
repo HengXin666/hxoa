@@ -56,6 +56,8 @@ type hub struct {
 	projects  map[string]projCache
 	sending   map[string][]string // account -> sessions with a send in flight
 	made      map[string]madeSess // bot id -> the newest session hxoad made for it
+	lean      bool                // the stream's deltas carry no project, text or end: reads bring the content
+	catching  map[string]*catchState
 	used      time.Time
 	stats     proto.CloudCache
 	stop      context.CancelFunc
@@ -232,7 +234,7 @@ func (h *hub) onEvent(ev sseEvent) {
 	if t := str(d["type"]); t != "" {
 		typ = t
 	}
-	var dirty, spent []string
+	var dirty, spent, ends []string
 	h.mu.Lock()
 	if ev.id != "" && ev.id != "snapshot" {
 		h.lastID = ev.id
@@ -258,15 +260,31 @@ func (h *hub) onEvent(ev sseEvent) {
 		}
 		if h.sess[k] != nil {
 			dirty = append(dirty, k) // a turn waiting on it may end now
+			if d["busy"] != true && h.lean {
+				ends = append(ends, k)
+			}
 		}
 	case "message_delta":
 		if d["done"] == true {
 			spent = append(spent, str(d["accountId"]))
 		}
-		k := str(d["accountId"]) + "/" + str(d["projectId"])
+		if _, ok := d["done"]; !ok && d["full"] == nil {
+			h.lean = true // BotArk's desktop relay: a progress ping with no content to fold
+			break
+		}
+		k := str(d["accountId"]) + "/" + firstStr(d, "projectId", "botId")
 		if e := h.sess[k]; e != nil {
 			e.put(deltaEntry(d))
 			dirty = append(dirty, k)
+		}
+	case "typing":
+		if d["isTyping"] == false && h.lean {
+			for k := range h.sess {
+				if _, s, _ := strings.Cut(k, "/"); s == str(d["botId"]) {
+					ends = append(ends, k)
+					spent = append(spent, accountOf(k))
+				}
+			}
 		}
 	case "message":
 		m := asObj(d["message"])
@@ -287,6 +305,9 @@ func (h *hub) onEvent(ev sseEvent) {
 	}
 	for _, k := range dirty {
 		h.svc.settle(h, k)
+	}
+	for _, k := range ends {
+		h.catchUp(k, CatchupDelay, 0)
 	}
 }
 

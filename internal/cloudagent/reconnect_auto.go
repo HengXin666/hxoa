@@ -62,8 +62,8 @@ func (s *Store) SetReconnect(c ReconnectConfig) error {
 
 // autoReconnect re-sends the prompt of a linked session whose reply is
 // pending, whose agent made no hxoa call and whose session changed in no
-// way for ReconnectAfter, and whose turn upstream is over; once per
-// ReconnectCooldown per link.
+// way for ReconnectAfter, whose turn upstream is over and whose upstream
+// read shows no reply; once per ReconnectCooldown per link.
 func (s *Service) autoReconnect(now time.Time) {
 	after, cooldown := s.Store.ReconnectTimes()
 	if after <= 0 || cooldown <= 0 || s.Reprompt == nil {
@@ -105,12 +105,18 @@ func (s *Service) autoReconnect(now time.Time) {
 			continue
 		}
 		h := s.hubFor(g)
+		ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+		_, err = s.recheck(ctx, h, c.key)
+		cancel()
+		if err != nil || s.pend.newestPending(c.gw, c.key) == nil {
+			continue // upstream unreadable, or it shows every reply in
+		}
 		if !s.turnOver(h, c.key) {
 			continue
 		}
 		acc, sess, _ := strings.Cut(c.key, "/")
 		t := Target{Gateway: g, Account: acc, Session: sess}
-		ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+		ctx, cancel = context.WithTimeout(context.Background(), Timeout)
 		r, err := s.Reconnect(ctx, t, "", true)
 		cancel()
 		who := fmt.Sprintf("云 Agent %s (%s)", firstOf(c.agent, "云 Agent"), c.key)
