@@ -27,6 +27,7 @@ func (s *Server) cloud() (*cloudagent.Service, *cloudagent.A2A, error) {
 		if s.cloudAg.err == nil {
 			s.cloudAg.svc.Notify = s.collab.push
 			s.cloudAg.svc.Reprompt = s.cloudReprompt
+			s.cloudAg.svc.Aioa.SetTransport(s.aioaTransport())
 			s.cloudAg.a2a = &cloudagent.A2A{Svc: s.cloudAg.svc}
 			s.tempCloudTokens(s.cloudAg.svc)
 		}
@@ -64,6 +65,7 @@ func (s *Server) cloudAgentAdminRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"ok": true, "enabled": svc.Enabled(), "gateways": svc.PanelStatus(r.Context(), r.URL.Query().Get("health") == "1"), "reconnect": reconnectState(svc)})
 	}
 	mux.HandleFunc("GET /api/cloud-agent", state)
+	s.aioaSyncRoutes(mux, fail)
 	mux.HandleFunc("PUT /api/cloud-agent", func(w http.ResponseWriter, r *http.Request) {
 		svc, _, err := s.cloud()
 		if err != nil {
