@@ -189,6 +189,9 @@ func quotaLine(a proto.CloudAccount) string {
 	for _, m := range a.Quota {
 		parts = append(parts, fmt.Sprintf("%s 已用 %s / %s, 剩 %s", m.Label, compact(m.Used), compact(m.Limit), compact(max(0, m.Limit-m.Used))))
 	}
+	if len(parts) == 0 && a.QuotaError == "额度读取中" {
+		return "  额度读取中"
+	}
 	if len(parts) == 0 && a.QuotaError != "" {
 		return "  额度读不出: " + clipLine(a.QuotaError, 60)
 	}

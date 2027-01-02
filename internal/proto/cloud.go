@@ -221,6 +221,7 @@ type CloudAccount struct {
 	Locked     bool         `json:"locked,omitempty"` // locked for local use, remote sends refused
 	Quota      []CloudMeter `json:"quota,omitempty"`
 	QuotaError string       `json:"quota_error,omitempty"`
+	QuotaAt    int64        `json:"quota_at,omitempty"` // unix seconds the quota was read; older than a minute while it is read again
 }
 
 // CloudMeter is one quota reading of an account.

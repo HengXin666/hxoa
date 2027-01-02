@@ -43,6 +43,8 @@ type Fake struct {
 	// QuotaAllDelay makes GET /quota (which BotArk answers by asking every
 	// account upstream) this slow.
 	QuotaAllDelay time.Duration
+	// QuotaDelay makes each GET /accounts/{id}/quota this slow.
+	QuotaDelay time.Duration
 	// AutoStep, when set before Start, steps every reply on a timer.
 	AutoStep time.Duration
 	// PingEvery is the stream's keepalive comment interval.
