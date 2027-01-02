@@ -26,6 +26,7 @@ func (s *Server) cloud() (*cloudagent.Service, *cloudagent.A2A, error) {
 		s.cloudAg.svc, s.cloudAg.err = cloudagent.New(s.Store.DataDir())
 		if s.cloudAg.err == nil {
 			s.cloudAg.svc.Notify = s.collab.push
+			s.cloudAg.svc.Reprompt = s.cloudReprompt
 			s.cloudAg.a2a = &cloudagent.A2A{Svc: s.cloudAg.svc}
 		}
 	})
@@ -59,7 +60,7 @@ func (s *Server) cloudAgentAdminRoutes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "enabled": svc.Enabled(), "gateways": svc.PanelStatus(r.Context(), r.URL.Query().Get("health") == "1")})
+		writeJSON(w, 200, map[string]any{"ok": true, "enabled": svc.Enabled(), "gateways": svc.PanelStatus(r.Context(), r.URL.Query().Get("health") == "1"), "reconnect": reconnectState(svc)})
 	}
 	mux.HandleFunc("GET /api/cloud-agent", state)
 	mux.HandleFunc("PUT /api/cloud-agent", func(w http.ResponseWriter, r *http.Request) {
@@ -70,18 +71,29 @@ func (s *Server) cloudAgentAdminRoutes(mux *http.ServeMux) {
 		}
 		var in struct {
 			Enabled *bool `json:"enabled"`
+			cloudagent.ReconnectConfig
 		}
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Enabled == nil {
-			fail(w, errf(proto.CodeBadRequest, "要给 {\"enabled\": true|false}"))
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Enabled == nil && in.AfterMin == nil && in.CooldownMin == nil {
+			fail(w, errf(proto.CodeBadRequest, "要给 {\"enabled\": true|false}, 或 reconnect_after_min / reconnect_cooldown_min (分钟, 0 关自动重接, -1 回默认)"))
 			return
 		}
-		if err := svc.Store.SetEnabled(*in.Enabled); err != nil {
-			fail(w, err)
-			return
+		if in.AfterMin != nil || in.CooldownMin != nil {
+			if err := svc.Store.SetReconnect(in.ReconnectConfig); err != nil {
+				fail(w, err)
+				return
+			}
+			s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "cloud-agent", Target: "reconnect", OK: true})
 		}
-		s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "cloud-agent", Target: "enabled=" + strconv.FormatBool(*in.Enabled), OK: true})
+		if in.Enabled != nil {
+			if err := svc.Store.SetEnabled(*in.Enabled); err != nil {
+				fail(w, err)
+				return
+			}
+			s.ops.add(opEntry{At: time.Now(), Who: actor(r), Op: "cloud-agent", Target: "enabled=" + strconv.FormatBool(*in.Enabled), OK: true})
+		}
 		state(w, r)
 	})
+	s.cloudReconnectAdmin(mux, fail)
 	mux.HandleFunc("POST /api/cloud-agent/gateways", func(w http.ResponseWriter, r *http.Request) {
 		svc, _, err := s.cloud()
 		if err != nil {
@@ -260,17 +272,32 @@ func (s *Server) cloudInit(c *reqCtx, ws *Workspace) cloudagent.InitFunc {
 		}
 		ip.TokenID = t.ID
 		ip.Undo = func() { s.Store.DeleteToken(t.ID) }
-		base := s.PublicURL()
-		if base == "" && s.Tunnel != nil {
-			base = s.Tunnel.Local()
-			ip.Warn = "隧道还没就绪, 连接提示里用的是本机地址, 只有同机的 Agent 能连"
-		}
-		ip.Text = s.tokenPromptAt(ws, t, firstOf(base, "<隧道地址还没就绪>"))
+		ip.Scope = cloudagent.LinkScope{WS: ws.ID, Paths: t.Paths, RO: t.RO, Agent: agentName}
+		ip.Text, ip.Warn = s.cloudPrompt(ws, t)
 		return ip, nil
 	}
 }
 
+// cloudPrompt is token t's connection prompt, and a warning when it only works locally.
+func (s *Server) cloudPrompt(ws *Workspace, t *Token) (string, string) {
+	base, warn := s.PublicURL(), ""
+	if base == "" && s.Tunnel != nil {
+		base = s.Tunnel.Local()
+		warn = "隧道还没就绪, 连接提示里用的是本机地址, 只有同机的 Agent 能连"
+	}
+	return s.tokenPromptAt(ws, t, firstOf(base, "<隧道地址还没就绪>")), warn
+}
+
 func (s *Server) mintCloudToken(c *reqCtx, ws *Workspace, agentName string) (*Token, error) {
+	var paths []string
+	if ws.ID == c.ws.ID {
+		paths = append(paths, c.scope...)
+	}
+	return s.mintCloudScoped(ws, paths, c.ro, agentName)
+}
+
+// mintCloudScoped mints a cloud-<agent> token on ws held to paths, read only when ro.
+func (s *Server) mintCloudScoped(ws *Workspace, paths []string, ro bool, agentName string) (*Token, error) {
 	base := cloudLabel(agentName)
 	var t *Token
 	var err error
@@ -287,11 +314,7 @@ func (s *Server) mintCloudToken(c *reqCtx, ws *Workspace, agentName string) (*To
 	if err != nil {
 		return nil, errf(proto.CodeBadRequest, "给云 Agent 建连接令牌失败: "+err.Error())
 	}
-	var paths []string
-	if ws.ID == c.ws.ID {
-		paths = append(paths, c.scope...)
-	}
-	if ro := c.ro; ro || len(paths) > 0 {
+	if ro || len(paths) > 0 {
 		if err := s.Store.SetTokenScope(t.ID, &paths, &ro); err != nil {
 			s.Store.DeleteToken(t.ID)
 			return nil, errf(proto.CodeBadRequest, "给云 Agent 的令牌设只读与开放目录失败: "+err.Error())

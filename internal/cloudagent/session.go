@@ -15,6 +15,7 @@ type InitPrompt struct {
 	TokenID string
 	Warn    string // told to the caller, such as a connect hint that only works locally
 	Undo    func()
+	Scope   LinkScope // what the token opens, kept so a reconnect can mint the same
 }
 
 // InitFunc renders the init prompt for a cloud agent and a session title.
@@ -90,7 +91,7 @@ func (s *Service) NewSession(ctx context.Context, req proto.CloudNewReq, mk Init
 		return proto.CloudSent{Account: account, Session: session}, nil
 	}
 	if ip.TokenID != "" {
-		s.Link(ip.TokenID, from, g.ID, t.key(), name) // before the post: a connect during it counts
+		s.Link(ip.TokenID, from, g.ID, t.key(), name, ip.Scope) // before the post: a connect during it counts
 	}
 	_, done := h.mark(t.key())
 	got, err := h.client().PostProject(ctx, account, session, text)

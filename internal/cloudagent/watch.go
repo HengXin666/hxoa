@@ -128,6 +128,7 @@ func (s *Service) tick(now time.Time) {
 	s.handoffs(now)
 	s.expire(now)
 	s.stalls(now)
+	s.autoReconnect(now)
 	seen := map[string]bool{}
 	for _, it := range s.pend.pendingOn("", "") {
 		if seen[it.Gateway+" "+it.key()] {

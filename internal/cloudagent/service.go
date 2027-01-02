@@ -17,6 +17,9 @@ type Service struct {
 	Store  *Store
 	HTTP   *http.Client          // nil uses http.DefaultClient
 	Notify func(tok, msg string) // queues a notice for a sender's next call
+	// Reprompt renders a linked token's connection prompt again, minting a
+	// token with the same scope when it is gone; nil means no reconnect
+	Reprompt func(tokenID string, sc LinkScope) (InitPrompt, error)
 
 	mu       sync.Mutex
 	hubs     map[string]*hub

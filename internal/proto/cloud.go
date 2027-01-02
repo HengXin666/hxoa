@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -154,6 +155,55 @@ type CloudStopped struct {
 	Unsupported bool `json:"unsupported,omitempty"`
 }
 
+// CloudReconnectReq re-sends a session's connection prompt: an agent, or an account and a session.
+type CloudReconnectReq struct {
+	Gateway string `json:"gw,omitempty"`
+	Agent   string `json:"agent,omitempty"`
+	Account string `json:"account,omitempty"`
+	Session string `json:"session,omitempty"`
+}
+
+// CloudReconnected answers a reconnect. TaskID is the stand-in of the
+// resume message that goes out once the token connects, "" with nothing pending.
+type CloudReconnected struct {
+	Account     string `json:"account"`
+	Session     string `json:"session"`
+	MessageID   string `json:"message_id"` // the connection prompt
+	TaskID      string `json:"task_id,omitempty"`
+	ResumeOf    string `json:"resume_of,omitempty"` // the message the resume names
+	ResumeTitle string `json:"resume_title,omitempty"`
+	TokenID     string `json:"token_id"`
+	Reissued    bool   `json:"reissued,omitempty"` // the old token was gone, TokenID is a new one
+	Waiting     bool   `json:"waiting,omitempty"`  // a reconnect already waited; nothing was posted
+}
+
+// Line says in one line what the reconnect did.
+func (r CloudReconnected) Line() string {
+	resume := r.ResumeOf
+	if r.ResumeTitle != "" {
+		resume += " 「" + r.ResumeTitle + "」"
+	}
+	if r.Waiting {
+		return "上一次的连接提示 " + r.MessageID + " 还在等令牌 " + r.TokenID + " 连上, 没有再发; 连上后接着做 " + firstNonEmpty(resume, r.TaskID)
+	}
+	tok := "原令牌 " + r.TokenID
+	if r.Reissued {
+		tok = "原令牌已失效, 新颁 " + r.TokenID
+	}
+	out := "重发了连接提示 " + r.MessageID + " (" + tok + ")"
+	if r.TaskID == "" {
+		return out + "; 没有待回的消息, 只重发了连接提示"
+	}
+	return out + "; 令牌连上后接着做 " + resume + " (跟踪 " + r.TaskID + ")"
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 // CloudWaitReq waits for sent messages of the caller to settle; no ids means all of them.
 type CloudWaitReq struct {
 	IDs  []string `json:"ids,omitempty"`
@@ -174,6 +224,8 @@ type CloudProgress struct {
 	LastOp  string      `json:"last_op,omitempty"`
 	LastAt  int64       `json:"last_at,omitempty"` // unix ms
 	Stalled bool        `json:"stalled,omitempty"`
+	// AutoReconnects counts prompts hxoad re-sent on its own after the agent went quiet
+	AutoReconnects int `json:"auto_reconnects,omitempty"`
 }
 
 // CloudItem is one sent message hxoad follows for its sender.
@@ -314,6 +366,9 @@ func (p CloudProgress) Line(now time.Time) string {
 	}
 	if p.Stalled {
 		out += "; 可能卡住"
+	}
+	if p.AutoReconnects > 0 {
+		out += "; 已自动重接 " + strconv.Itoa(p.AutoReconnects) + " 次"
 	}
 	return out
 }

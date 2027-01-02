@@ -18,7 +18,7 @@ func (p *pendStore) tracked(gw, key string) map[string]bool {
 	defer p.mu.Unlock()
 	out := map[string]bool{}
 	for _, x := range p.items {
-		if x.Gateway == gw && x.key() == key {
+		if x.Gateway == gw && x.key() == key && !x.Superseded {
 			out[x.MessageID] = true
 			if x.InitID != "" {
 				out[x.InitID] = true // the connection prompt claims its own turn

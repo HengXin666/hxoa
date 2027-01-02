@@ -21,7 +21,7 @@ const (
 )
 
 // ClientVersion is a var so release builds set it with -ldflags -X.
-var ClientVersion = "2.40.5"
+var ClientVersion = "2.41.0"
 
 // AtLeast compares dotted versions numerically; "" is older than any.
 func AtLeast(v, min string) bool {

@@ -17,9 +17,10 @@ const PendingFile = "cloud-pending.json"
 
 // Pending limits; tests shorten the times.
 var (
-	MaxItems    = 200           // per sender
-	ItemMaxAge  = 6 * time.Hour // a reply not in by then is given up on
-	KeepSettled = time.Hour     // a settled item stays listed this long
+	MaxItems    = 200                // per sender
+	ItemMaxAge  = 6 * time.Hour      // a reply not in by then is given up on
+	KeepSettled = time.Hour          // a settled item stays listed this long
+	LinkKeep    = 7 * 24 * time.Hour // a link nothing follows stays reconnectable this long after its last use
 )
 
 // item is one followed message; Tok is the sender's hxoa token id.
@@ -42,6 +43,15 @@ type link struct {
 	Depth    int                 `json:"depth,omitempty"` // its dispatcher's depth plus one
 	Seen     int64               `json:"seen,omitempty"`  // when the token first authenticated (unix ms)
 	Progress proto.CloudProgress `json:"progress"`
+	// what a reissued token gets: the same workspace, paths and read only
+	WS    string   `json:"ws,omitempty"`
+	Paths []string `json:"paths,omitempty"`
+	RO    bool     `json:"ro,omitempty"`
+	At    int64    `json:"at,omitempty"` // when the link was made (unix ms)
+	// Reconnects counts re-sent prompts; ReconAt is the last, AutoAt the last automatic one
+	Reconnects int   `json:"reconnects,omitempty"`
+	ReconAt    int64 `json:"recon_at,omitempty"`
+	AutoAt     int64 `json:"auto_at,omitempty"`
 }
 
 type pendFile struct {
@@ -59,6 +69,7 @@ type pendStore struct {
 	posting map[string]bool  // gw+" "+stand-in id -> its task is being posted now
 	changed chan struct{}
 	dirty   bool
+	recon   sync.Mutex // one reconnect at a time, so two never post twice
 }
 
 func openPend(dir string) *pendStore {
@@ -241,6 +252,11 @@ func (p *pendStore) prune(now time.Time) {
 		used[x.TokenID] = true
 	}
 	p.items = keep
+	for id, l := range p.links {
+		if now.Sub(time.UnixMilli(l.touched())) < LinkKeep {
+			used[id] = true // still reconnectable
+		}
+	}
 	for id, l := range p.links {
 		if used[id] {
 			used[l.Tok] = true // a dispatcher's link keeps the depth of what it dispatched

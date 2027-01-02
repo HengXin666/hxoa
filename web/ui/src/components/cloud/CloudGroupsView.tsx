@@ -1,6 +1,6 @@
 // One BotArk gateway's groups: which ones agents may dispatch, their accounts with quota, and the agents on them.
 import * as React from "react";
-import { Bot, Lock, RefreshCw, Users } from "lucide-react";
+import { Lock, RefreshCw, Users } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@hx/ui/ui/alert";
 import { Badge } from "@hx/ui/ui/badge";
 import { Button } from "@hx/ui/ui/button";
@@ -10,6 +10,7 @@ import { Skeleton } from "@hx/ui/ui/skeleton";
 import { api, type CloudAccount, type CloudGateway, type CloudGroup, type CloudWorkspace } from "@/lib/api";
 import { ago, useMinute } from "@/lib/utils";
 import { QuotaMeter } from "./QuotaMeter";
+import { AgentList } from "./AgentList";
 
 const STATUS: Record<string, { label: string; dot: "success" | "warning" | "destructive" | "muted" }> = {
   active: { label: "正常", dot: "success" },
@@ -94,6 +95,12 @@ export default function CloudGroupsView({ gateway }: { gateway: CloudGateway }) 
     }
   }
 
+  // a reconnect may move an agent to a new session; patch just that agent
+  const onSession = React.useCallback((agent: string, session: string) => {
+    const patch = (g: CloudGroup) => ({ ...g, agents: g.agents.map((x) => (x.id === agent ? { ...x, reconnect_session: session } : x)) });
+    setWs((p) => p && { ...p, groups: p.groups.map(patch), ungrouped: patch(p.ungrouped) });
+  }, []);
+
   const groups = ws?.groups ?? [];
   const allowed = groups.filter((g) => g.allowed).length;
   const all = allowed === groups.length;
@@ -169,9 +176,16 @@ export default function CloudGroupsView({ gateway }: { gateway: CloudGateway }) 
           )}
           <ul className="grid gap-4">
             {groups.map((g) => (
-              <GroupBlock key={g.id} g={g} busy={saving !== null} onToggle={(on) => put(nextAllowlist(groups, g.id, on), g.id)} />
+              <GroupBlock
+                key={g.id}
+                g={g}
+                gateway={gateway.id}
+                onSession={onSession}
+                busy={saving !== null}
+                onToggle={(on) => put(nextAllowlist(groups, g.id, on), g.id)}
+              />
             ))}
-            {ungrouped && <GroupBlock g={ungrouped} />}
+            {ungrouped && <GroupBlock g={ungrouped} gateway={gateway.id} onSession={onSession} />}
           </ul>
         </>
       )}
@@ -179,7 +193,21 @@ export default function CloudGroupsView({ gateway }: { gateway: CloudGateway }) 
   );
 }
 
-function GroupBlock({ g, busy, onToggle }: { g: CloudGroup; busy?: boolean; onToggle?: (on: boolean) => void }) {
+type SessionPatch = (agent: string, session: string) => void;
+
+function GroupBlock({
+  g,
+  gateway,
+  onSession,
+  busy,
+  onToggle,
+}: {
+  g: CloudGroup;
+  gateway: string;
+  onSession: SessionPatch;
+  busy?: boolean;
+  onToggle?: (on: boolean) => void;
+}) {
   const boxId = `cloud-group-${g.id}`;
   // agents whose account is not listed in this group still show, under the group
   const known = new Set(g.accounts.map((a) => a.id));
@@ -209,32 +237,16 @@ function GroupBlock({ g, busy, onToggle }: { g: CloudGroup; busy?: boolean; onTo
       </div>
       <div className={"grid gap-3 transition-opacity duration-200 sm:grid-cols-2 xl:grid-cols-3 " + (g.allowed ? "" : "opacity-60")}>
         {g.accounts.map((a) => (
-          <AccountCard key={a.id} a={a} agents={g.agents.filter((x) => x.account === a.id)} />
+          <AccountCard key={a.id} a={a} gateway={gateway} onSession={onSession} agents={g.agents.filter((x) => x.account === a.id)} />
         ))}
       </div>
       {g.accounts.length === 0 && <p className="text-muted-foreground text-xs">这个分组没有账号</p>}
-      {loose.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="text-muted-foreground">其他 Agent</span>
-          {loose.map((x) => (
-            <AgentChip key={x.id} name={x.name} platform={x.platform} />
-          ))}
-        </div>
-      )}
+      {loose.length > 0 && <AgentList gateway={gateway} agents={loose} label="其他 Agent" onSession={onSession} />}
     </li>
   );
 }
 
-function AgentChip({ name, platform }: { name: string; platform: string }) {
-  return (
-    <Badge variant="outline" title={platform ? `${name} · ${platform}` : name}>
-      <Bot />
-      {name}
-    </Badge>
-  );
-}
-
-function AccountCard({ a, agents }: { a: CloudAccount; agents: CloudGroup["agents"] }) {
+function AccountCard({ a, gateway, onSession, agents }: { a: CloudAccount; gateway: string; onSession: SessionPatch; agents: CloudGroup["agents"] }) {
   const st = statusOf(a.status);
   return (
     <div className={"bg-background grid min-w-0 grid-cols-1 content-start gap-3 rounded-lg border p-3 " + (a.locked_remote ? "border-destructive/50" : "")}>
@@ -271,10 +283,8 @@ function AccountCard({ a, agents }: { a: CloudAccount; agents: CloudGroup["agent
         a.quota.length === 0 && <p className="text-muted-foreground text-xs">没有额度信息</p>
       )}
       {agents.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 border-t pt-2 text-xs">
-          {agents.map((x) => (
-            <AgentChip key={x.id} name={x.name} platform={x.platform} />
-          ))}
+        <div className="grid gap-2 border-t pt-2">
+          <AgentList gateway={gateway} agents={agents} onSession={onSession} />
         </div>
       )}
     </div>

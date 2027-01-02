@@ -23,6 +23,7 @@ hxoa cloud wait [message_id...] [--wait 秒]     等本令牌发出的回复, �
 hxoa cloud status [目标]                         网关, 账号, 发出的消息与对方进度
 hxoa cloud reply [目标] <message_id> [--wait 秒] 不给目标时按你发出的消息找会话
 hxoa cloud log <目标> [-n 条] [--full] / hxoa cloud stop <目标>
+hxoa cloud reconnect <目标>                      云 Agent 丢了 hxoa 登录 (容器回收) 时重发连接提示, 连上后接着做没回的消息
 发送默认不等: 回复到了在你下一条 hxoa 命令的提示里; ` + cloudHint + `; 都可加 -g 网关 与 --json`
 
 // cloudHint names the two ways to write a target.
@@ -89,6 +90,8 @@ func cmdCloud(c *config, args []string) error {
 		return cc.log()
 	case "stop":
 		return cc.stop()
+	case "reconnect":
+		return cc.reconnect()
 	case "wait":
 		return cc.wait()
 	case "status":

@@ -39,6 +39,11 @@ type handoff struct {
 	Due     string `json:"due,omitempty"`     // why the task is to go out now: connected, init-done or timeout
 	Sending bool   `json:"sending,omitempty"` // a post was under way; after a restart upstream is checked first
 	Tries   int    `json:"tries,omitempty"`
+	// a reconnect's resume names the message it picks up again
+	ResumeOf    string `json:"resume_of,omitempty"`
+	ResumeTitle string `json:"resume_title,omitempty"`
+	// Superseded is a message a reconnect's resume took over; it claims no reply
+	Superseded bool `json:"superseded,omitempty"`
 }
 
 // is reports mid naming the item: its message id or its stand-in.
