@@ -101,6 +101,11 @@ type PanelAgent struct {
 	Name     string `json:"name"`
 	Platform string `json:"platform"`
 	Account  string `json:"account"`
+	// Reconnectable is a session of its account with a token hxoad minted;
+	// ReconnectSession is the newest such, for POST /api/cloud-agent/reconnect
+	Reconnectable    bool   `json:"reconnectable"`
+	ReconnectSession string `json:"reconnect_session,omitempty"`
+	AutoReconnects   int    `json:"auto_reconnects"`
 }
 
 type PanelAccount struct {
@@ -168,7 +173,12 @@ func (s *Service) PanelWorkspace(ctx context.Context, id string, refresh bool) (
 		if i, ok := idx[str(b["groupId"])]; ok {
 			pg = &out.Groups[i]
 		}
-		pg.Agents = append(pg.Agents, PanelAgent{ID: a.ID, Name: a.Name, Platform: a.Platform, Account: a.Account})
+		ag := PanelAgent{ID: a.ID, Name: a.Name, Platform: a.Platform, Account: a.Account}
+		if sess := s.pend.linkedSession(g.ID, a.Account); a.Account != "" && sess != "" {
+			ag.ReconnectSession = sess
+			ag.Reconnectable, ag.AutoReconnects = s.Reconnectable(g.ID, a.Account+"/"+sess)
+		}
+		pg.Agents = append(pg.Agents, ag)
 		if a.Account == "" || hasAccount(pg.Accounts, a.Account) {
 			continue
 		}

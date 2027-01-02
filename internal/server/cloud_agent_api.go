@@ -80,6 +80,7 @@ func (s *Server) cloudAgentRoutes(h func(path, op string, fn routeFn)) {
 		writeJSON(w, 200, out)
 		return out.Account + "/" + out.Session, nil
 	}))
+	h("/v1/cloud/reconnect", "cloud-reconnect", on(s.cloudReconnect))
 	h("/v1/cloud/reply", "cloud-reply", on(func(w http.ResponseWriter, r *http.Request, c *reqCtx, svc *cloudagent.Service, cc cloudCaller) (string, error) {
 		q := r.URL.Query()
 		t, err := svc.Session(r.Context(), q.Get("gw"), q.Get("account"), q.Get("session"))

@@ -4,7 +4,7 @@ import type { Plugin } from "vite";
 import { activityFixture } from "./activity-fixture";
 import { applyMonitor, monitorRoute } from "./activity-monitor";
 import { observeFixture, observeMonitorRoute } from "./observe-fixture";
-import { cloudWorkspace } from "./cloud-fixture";
+import { cloudReconnect, cloudWorkspace } from "./cloud-fixture";
 
 const PROBE = 5000;
 
@@ -118,6 +118,17 @@ export function panelMock(mode = process.env.HXOA_MOCK): Plugin | null {
             const body = raw ? JSON.parse(raw) : {};
             const obs = mon[2] ? observeMonitorRoute(mon[2], body) : mon[1] === "hide" || mon[1] === "restore" ? observeMonitorRoute(mon[1], body) : null;
             res.end(json(obs ?? monitorRoute(mon[1], body, () => applyMonitor(activityFixture(t0, Date.now())))));
+          });
+          return;
+        }
+        if (req.url === "/api/cloud-agent/reconnect" && req.method === "POST") {
+          let raw = "";
+          req.on("data", (c) => (raw += c));
+          req.on("end", () => {
+            const out = cloudReconnect(raw ? JSON.parse(raw) : {});
+            res.setHeader("Content-Type", "application/json");
+            res.statusCode = out.status;
+            setTimeout(() => res.end(json(out.body)), 900);
           });
           return;
         }

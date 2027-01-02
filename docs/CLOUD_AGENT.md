@@ -66,20 +66,24 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
   "enabled": true,
   "gateways": [
     { "id": "g1a2b3", "name": "botark", "base": "http://127.0.0.1:17170", "token": "bak_...", "added_at": 1767000000, "groups": ["grp_1"] }
-  ]
+  ],
+  "reconnect_after_min": 15,
+  "reconnect_cooldown_min": 60
 }
 ```
 
 - `base` 只收 http / https, 不带账号, 查询串和锚点, 可以带路径前缀; 最多 20 条
 - `token` 是 BotArk 的 API 密钥, 任何接口都不返回它, 日志不打它
 - `groups` 是允许调度的 BotArk 分组 id; `null` (或没有) 是全部分组; 没分组的 Agent 总能调度 (见「分组白名单」)
+- `reconnect_after_min` / `reconnect_cooldown_min` 是自动重接的两个时间 (分钟, 没有就是默认 15 / 60, 任一个 0 关掉自动重接), 见「重接」
 
 ## 面板接口 (只在本机面板)
 
 | 方法 路径 | 说明 |
 | --- | --- |
 | `GET /api/cloud-agent` | `{ok, enabled, gateways: [{id, name, base, added_at, groups}]}`; `?health=1` 时每条并行探一次 `/api/v1/health`, 带 `health: {ok, version?}` 或 `error` |
-| `PUT /api/cloud-agent` | `{enabled}` 开关 |
+| `PUT /api/cloud-agent` | `{enabled?, reconnect_after_min?, reconnect_cooldown_min?}` 开关与自动重接 (0 关, -1 回默认); `GET` 多回 `reconnect: {reconnect_after_min, reconnect_cooldown_min}` (生效的值) |
+| `POST /api/cloud-agent/reconnect` | `{gateway, account, session}` 重接, 回复同 `POST /v1/cloud/reconnect` |
 | `POST /api/cloud-agent/gateways` | `{name, base, token}` 新增; 先探 `/api/v1/health` 与 `/api/v1/workspace` (令牌有效) 才保存; `base` 已是另一条网关的是 409 `conflict` (同一个 BotArk 只加一条, 换令牌改那条) |
 | `PATCH /api/cloud-agent/gateways/{id}` | `{name?, base?, token?}`; 改成别的网关的 `base` 同样 409 |
 | `DELETE /api/cloud-agent/gateways/{id}` | 删除 |
@@ -93,7 +97,7 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
   "ok": true,
   "groups": [{
     "id": "grp_1", "name": "工作", "allowed": true,
-    "agents": [{ "id": "hark1", "name": "Hark", "platform": "hark", "account": "acc1" }],
+    "agents": [{ "id": "hark1", "name": "Hark", "platform": "hark", "account": "acc1", "reconnectable": true, "reconnect_session": "s7", "auto_reconnects": 0 }],
     "accounts": [{
       "id": "acc1", "name": "a@x", "platform": "hark", "status": "online", "locked_remote": false,
       "quota": [{ "id": "daily", "label": "今日额度", "used": 30, "limit": 120, "unit": "token", "percent": 25, "reset_at": 1798848000 }],
@@ -107,6 +111,7 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 ```
 
 - `accounts` 是该组 Agent 正在用的账号 (去重); `locked_remote` 是账号在 BotArk 上锁定为仅本地使用
+- `reconnectable` 是这个 Agent 的账号有 hxoad 颁过令牌的会话, `reconnect_session` 是其中最新的 (重接就发它), `auto_reconnects` 是它自动重接过几次
 - 额度按 HX-AIOA `server/src/cloud-agent/quota.ts` 归一: 字段对 `dailyUsed/dailyLimit` (daily, token), `poolUsed/poolLimit` (pool, token), `usedTokens/limitTokens` (tokens, token), `used/limit` (used, count), `used/total` (total, count), `spent/budget` (budget, count), 以及任意 `*Percent` / `*Ratio` 字段 (unit `percent`, ratio 0 到 1 乘 100); `percent` 0 到 100 取整; `reset_at` 与 `quota_at` 都是 unix 秒
 
 ## 额度的实时性
@@ -155,6 +160,30 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 - 它的回复还没到而 10 分钟没有任何 hxoa 调用时, 收到一次「可能卡住」, 有新调用后重新计时
 - `hxoa cloud status` 每条跟踪项下一行进度: `▶p1 读代码  ·p2 改; 最后 exec go test (20s 前)`
 
+## 重接
+
+云 Agent 的容器被回收后它丢了 hxoa 登录, 回复就一直不来; 这时重发它会话里的连接提示, 等令牌重新连上再接着做
+
+```
+$ hxoa cloud reconnect acc1/s7
+acc1/s7: 重发了连接提示 m31 (原令牌 cf863419); 令牌连上后接着做 m12 「修登录页」 (跟踪 task-m31)
+```
+
+- 目标同 `send`; 只写 Agent 时取它账号上 hxoad 颁过令牌的最新会话; 只有 `hxoa cloud new` / `exec` (带令牌) 开的会话能重接, 别的 404 `这个会话没有 hxoad 颁的连接令牌 ...`
+- 发的还是「新会话的两条消息」那两条, 走同一套交接:
+  1. 连接提示原文, 和新会话第一条一样, 别的什么都不加
+  2. 会话里有没回的消息时, 令牌连上 (或那一回合结束, 或 10 分钟) 后发 `连上我的本地工作区之后再做:`, 空一行, `接着做刚才的任务: message_id <没回的那条> 「<它的第一行>」`; 没有没回的消息就只发第一条
+- 令牌还在 (且没到回收时间) 就用原令牌; 被删了就在同一工作区按同样的开放目录和只读新颁一个, 跟踪从旧令牌挪到新令牌 (`reissued: true`), 旧 id 不再认
+- 接着做的那条成了跟踪项 (占位 id `task-<连接提示 id>`, 同新会话); 原来没回的那条记 `expired`, `error` 写接着做的占位 id; 接着做还在等连接时再重接不会再发, 回同一条 (`waiting: true`)
+- 自动重接: 每个派出的会话在下面全都满足时, hxoad 自己重接一次, 并给派它的人一行提示 `云 Agent Hark (acc1/s7) 已自动重接: ...`
+  - 有没回的消息, 且没有在等连接的交接
+  - `reconnect_after_min` (默认 15 分钟) 里令牌没有任何 hxoa 调用, 没有首次认证, 没有重接, 也没有新发的消息
+  - 上游这一回合已结束: BotArk 的 `activity` 没报这个会话在忙, 会话里也没有还在跑工具的消息 (10 分钟没变化的 running 不算, 回收的容器不会把它收尾)
+  - 离上次自动重接超过 `reconnect_cooldown_min` (默认 60 分钟)
+- 两个时间在 `cloud-agent.json` 或面板 `PUT /api/cloud-agent` 里改, 任一个 0 关掉自动重接
+- `hxoa cloud status` 的进度行末尾显示 `; 已自动重接 N 次`; 跟踪项的 `progress.auto_reconnects` 是同一个数
+- 会话的令牌记录在最后一次使用 (建, 认证, 调用, 重接) 后保留 7 天, 期间都能重接
+
 ## 工作区选择
 
 - `new` (以及 `exec` 与 A2A 新 context) 的 `workspace`: 不给就是调用者自己的工作区 (同 `"."`), 第一条消息是它的连接提示, 任务是第二条; `no_workspace: true` (命令行 `--no-workspace`) 或 `workspace: false` 不发令牌; `init: false` 又没给 `workspace` 时也不发; JSON 里 `true` 当 `"."`; 其余按工作区名或 id 选, 任何工作区都行 (派出去的云 Agent 只能选自己的)
@@ -192,6 +221,7 @@ hxoa cloud exec -r acc1/s1 --output-format json "..."       接着指定会话, 
 | `GET /v1/cloud/messages?gw=&account=&session=&limit=` | `{messages: CloudMessage[]}`, 默认 50, 最多 200, 读缓存 |
 | `GET /v1/cloud/wait?ids=m1,m2&wait=` | 等本令牌的跟踪项完成, 不给 ids 是它全部待回复的 → `{items: [跟踪项], done}`; ids 里有不是本令牌发的就 404 |
 | `GET /v1/cloud/status?target=` | `{gateways: [网关状态], items: [本令牌的跟踪项, 新的在前]}`; 派出的云 Agent 又派出的, 在它最新那条跟踪项的 `children: [{agent, session, state, line}]`; `target` 是 Agent 名, 账号, `<账号>/<会话>` 或 message_id; 待回复的项带 `unmatched: true` 表示它之后已有 Agent 消息, 但都配给了更早的发送 |
+| `POST /v1/cloud/reconnect` | `{gw?, agent? \| account?, session?}` 重发连接提示 (见「重接」) → `{account, session, message_id, task_id?, resume_of?, resume_title?, token_id, reissued?, waiting?}`; 只给 agent 时取它账号上 hxoad 颁过令牌的最新会话; 派出的云 Agent 只能重接自己开的会话 |
 | `POST /v1/cloud/stop` | `{gw?, account, session}` 转 BotArk stop; BotArk 没有这个接口时 `{ok: false, unsupported: true}` |
 
 - `agent` 先按 Agent id, 再按名字, 再按不分大小写的名字 (只有一个对上时) 找; `POST /v1/cloud/sessions` 找不到时再当账号; 找不到是 404, 错误里写 `目标写 Agent id/名字 或 <账号>/<会话>` 并列出可用的 Agent, 不会透传 BotArk 的 404
@@ -219,6 +249,7 @@ hxoa cloud status [目标]                      网关, 账号与额度, 缓存,
 hxoa cloud reply [目标] <message_id> [--wait 秒]
 hxoa cloud log <目标> [-n 条] [--full]
 hxoa cloud sessions <账号|Agent> / hxoa cloud gateways / hxoa cloud stop <目标>
+hxoa cloud reconnect <账号>/<会话>|<Agent> [-g 网关] [--json]   见「重接」
 ```
 
 - 目标写 Agent id/名字 (发到它当前会话, 名字不分大小写) 或 `<账号>/<会话>`; 都可加 `-g 网关`, `--json` 打印原始 JSON; 有多条网关而没给 `-g` 时, Agent 只在一条网关上就用那条, `agents` 列出全部网关并多一列网关

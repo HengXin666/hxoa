@@ -65,6 +65,9 @@ func (g Gateway) allows(group string) bool {
 type config struct {
 	Enabled  bool      `json:"enabled"`
 	Gateways []Gateway `json:"gateways"`
+	// automatic reconnect, in minutes; nil is the default, 0 turns it off
+	ReconnectAfterMin    *int `json:"reconnect_after_min,omitempty"`
+	ReconnectCooldownMin *int `json:"reconnect_cooldown_min,omitempty"`
 }
 
 // Store keeps cloud-agent.json; every change is written at once with 0600.

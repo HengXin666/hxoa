@@ -9,12 +9,13 @@ import (
 )
 
 // Link records that token tokenID was minted for a cloud agent the sender
-// tok dispatched to session key on gateway gw.
-func (s *Service) Link(tokenID, tok, gw, key, agent string) {
+// tok dispatched to session key on gateway gw, with scope sc.
+func (s *Service) Link(tokenID, tok, gw, key, agent string, sc LinkScope) {
 	p := s.pend
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.links[tokenID] = &link{Tok: tok, Gateway: gw, Key: key, Agent: agent, Depth: p.depthLocked(tok) + 1}
+	p.links[tokenID] = &link{Tok: tok, Gateway: gw, Key: key, Agent: agent, Depth: p.depthLocked(tok) + 1,
+		WS: sc.WS, Paths: sc.Paths, RO: sc.RO, At: Now().UnixMilli()}
 	p.saveLocked()
 }
 
@@ -55,7 +56,7 @@ func (s *Service) progress(tokenID string, fn func(*link)) *link {
 func (s *Service) NoteOp(tokenID, op, target string) {
 	s.progress(tokenID, func(l *link) {
 		l.Progress.LastOp = clip(oneLine(strings.TrimSpace(op+" "+target)), 80)
-		l.Progress.LastAt = time.Now().UnixMilli()
+		l.Progress.LastAt = Now().UnixMilli()
 		l.Progress.Stalled = false
 	})
 }

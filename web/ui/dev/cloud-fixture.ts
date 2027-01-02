@@ -32,9 +32,12 @@ function groups() {
           name: "Hark",
           platform: "hark",
           account: "acc-hark-1",
+          reconnect_session: "proj-7f3a",
+          reconnectable: true,
+          auto_reconnects: 2,
         },
         { id: "ag-grok", name: "Grok", platform: "grok", account: "acc-grok" },
-        { id: "ag-dot", name: "Dot", platform: "dot", account: "acc-hark-2" },
+        { id: "ag-dot", name: "Dot", platform: "dot", account: "acc-hark-2", reconnect_session: "proj-91c0", reconnectable: true },
       ],
       accounts: [
         {
@@ -67,7 +70,7 @@ function groups() {
       id: "grp-lab",
       name: "实验",
       agents: [
-        { id: "ag-mmai", name: "Mmai", platform: "mmai", account: "acc-mmai" },
+        { id: "ag-mmai", name: "Mmai", platform: "mmai", account: "acc-mmai", reconnect_session: "proj-2b44", auto_reconnects: 1 },
         {
           id: "ag-hermes",
           name: "Hermes",
@@ -132,4 +135,12 @@ export function cloudWorkspace() {
     if (query.includes("refresh=1")) at = Math.floor(Date.now() / 1000);
     return body();
   };
+}
+
+/** POST /api/cloud-agent/reconnect: Hark resends with its old token, Dot gets a new one, anything else fails */
+export function cloudReconnect(body: { gateway?: string; account?: string; session?: string }) {
+  const base = { ok: true, account: body.account, session: body.session, message_id: "msg-5521", task_id: "task-0c81" };
+  if (body.account === "acc-hark-1") return { status: 200, body: { ...base, resume_of: "task-0b17", token_id: "tok-a1", reissued: false } };
+  if (body.account === "acc-hark-2") return { status: 200, body: { ...base, token_id: "tok-b9", reissued: true } };
+  return { status: 409, body: { ok: false, error: `会话 ${body.session ?? ""} 不是 hxoad 颁的令牌, 不能重接`, code: "not_reconnectable" } };
 }

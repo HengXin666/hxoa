@@ -146,6 +146,8 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
   hxoa cloud agents / workspaces / status [目标]   能调度的 Agent; -C 能选的工作区; 网关, 账号额度, 你发出的消息与对方进度
   hxoa cloud send <目标> "消息" / new <Agent> "消息"   只发不等, 回复到了在你下一条 hxoa 命令的 stderr; 目标写 Agent 或 <账号>/<会话>
   hxoa cloud wait [message_id...] / reply [目标] <message_id> / log <目标> [--full] / stop <目标> / sessions / gateways
+  hxoa cloud reconnect <目标>   对方容器被回收, 丢了 hxoa 登录时用: 原样重发连接提示 (令牌没了就按原范围新颁), 连上后接着做没回的消息;
+      有消息没回, 对方 15 分钟没 hxoa 操作且回合已结束时 hxoad 自己重接, 每小时最多一次, status 里显示 "已自动重接 N 次"
   都可加 -g 网关, --json; 分组没开放 (403 denied) 要机主在面板勾选; 远端 AI 走 A2A: /a2a/<网关>/<Agent>
 
 规则
