@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,10 +24,17 @@ import (
 
 // hxoad upgrade [vX.Y.Z]: download a release, check it against the
 // release's SHA256SUMS, then a detached copy of this command swaps the
-// installed binary, restarts hxoad (through HX-webx when it owns the
-// service, which keeps its launch wrapper; by stopping it and letting
-// systemd start the new binary when a system unit that restarts it runs
-// it) and rolls back when the agent or panel port does not come up.
+// installed binary, restarts hxoad and rolls back when the agent or panel
+// port does not come up. The restart keeps the ports open where it can:
+//   - an hxoad that answers hotSignal execs into the new binary in place
+//     (same PID under any supervisor, sockets handed over: no gap at all);
+//   - else through HX-webx when it owns the service, which keeps its launch
+//     wrapper, or by stopping it and letting systemd start the new binary
+//     when a system unit that restarts it runs it (both: a short gap);
+//   - else the new hxoad starts first next to the old one (SO_REUSEPORT),
+//     and the old one gets SIGTERM, finishing its requests, only once the
+//     new one listens. An old hxoad without SO_REUSEPORT keeps the ports
+//     until it exits; the new one retries the bind meanwhile (listenReuse).
 
 const upgradeLog = "/tmp/hxoad-upgrade.log"
 
@@ -453,6 +461,7 @@ func installBin(dst, src string) error {
 
 // restarter stops and starts the running hxoad around a binary install.
 type restarter struct {
+	hot         bool // try hotSignal first; newRestarter sets it, tests opt in
 	webx, token string
 	unit        string   // systemd system unit that runs hxoad and restarts it
 	args, env   []string // the running hxoad's command line and environment, for a direct start
@@ -462,7 +471,7 @@ type restarter struct {
 // HXOA_WEBX_SERVICE override the address and service), else restarts the
 // running hxoad directly with its own command line.
 func newRestarter() *restarter {
-	r := &restarter{}
+	r := &restarter{hot: true}
 	home, _ := os.UserHomeDir()
 	if tok, err := os.ReadFile(filepath.Join(home, ".hxwebx", "agent-token")); err == nil {
 		r.webx = envOr("HXOA_WEBX_API", "http://127.0.0.1:36000") + "/api/services/" + envOr("HXOA_WEBX_SERVICE", "hxoa")
@@ -502,6 +511,11 @@ func (r *restarter) name() string {
 }
 
 func (r *restarter) swap(src, bin string) error {
+	if r.hot {
+		if done, err := hotSwap(src, bin); done {
+			return err
+		}
+	}
 	if r.unit != "" {
 		// The unit starts hxoad again by itself. Starting one here as
 		// well would hold the ports outside the unit, and the unit would
@@ -526,24 +540,183 @@ func (r *restarter) swap(src, bin string) error {
 	if r.webx != "" {
 		r.api("stop")
 		time.Sleep(2 * time.Second)
-	}
-	killHxoad()
-	if err := installBin(bin, src); err != nil {
-		return err
-	}
-	if r.webx != "" {
+		killHxoad()
+		if err := installBin(bin, src); err != nil {
+			return err
+		}
 		return r.api("start")
 	}
 	if len(r.args) == 0 {
+		if err := installBin(bin, src); err != nil {
+			return err
+		}
 		return errors.New("找不到在跑的 hxoad 的命令行, 只换了文件, 请自己重启")
 	}
-	cmd := exec.Command(bin, r.args[1:]...)
-	cmd.Env, cmd.Dir = r.env, "/"
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	// New first, old after: the new hxoad binds next to the old one
+	// (SO_REUSEPORT), and the old one stops only once the new one listens,
+	// so the ports never close.
+	old := listHxoad()
+	if err := installBin(bin, src); err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	pid, exited, err := startHxoad(bin, r.args[1:], r.env)
+	if err != nil {
+		return err
+	}
+	addrs := []string{envIn(r.env, "HXOA_AGENT_ADDR", "127.0.0.1:7070"), envIn(r.env, "HXOA_ADMIN_ADDR", "127.0.0.1:7071")}
+	for end := time.Now().Add(newListenWait); time.Now().Before(end) && !listensOn(pid, addrs); time.Sleep(100 * time.Millisecond) {
+		select {
+		case <-exited:
+			return fmt.Errorf("新的 hxoad (pid %d) 没监听就退出了, 旧的还在跑", pid)
+		default:
+		}
+	}
+	// Not listening yet: an old hxoad without SO_REUSEPORT holds the
+	// ports, and the new one binds as soon as it exits (one short gap).
+	stopPids(old)
+	select {
+	case <-exited:
+		return fmt.Errorf("新的 hxoad (pid %d) 起来后退出了", pid)
+	default:
+	}
+	return nil
+}
+
+// The direct swap's process hooks; tests replace them.
+var (
+	startHxoad    = startDetached
+	listensOn     = pidListens
+	stopPids      = termPids
+	newListenWait = 5 * time.Second
+)
+
+// startDetached starts bin in its own session; exited closes when it ends.
+func startDetached(bin string, args, env []string) (int, <-chan struct{}, error) {
+	cmd := exec.Command(bin, args...)
+	cmd.Env, cmd.Dir = env, "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return 0, nil, err
+	}
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	return cmd.Process.Pid, exited, nil
+}
+
+// envIn is k from an environment list, else def.
+func envIn(env []string, k, def string) string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, k+"="); ok && v != "" {
+			return v
+		}
+	}
+	return envOr(k, def)
+}
+
+// The hot swap's hooks and waits; tests replace them.
+var (
+	signalPid  = func(pid int) error { return syscall.Kill(pid, hotSignal) }
+	exeInode   = pidExeInode
+	hotAckWait = 3 * time.Second
+	hotWait    = 60 * time.Second // its requests drain first (agent Grace 20s)
+)
+
+// hotSwap installs src as bin and asks the one running hxoad to exec into
+// it in place (hotSignal). done is false when it did not acknowledge (an
+// hxoad from before hot signals, or cold upgrades): the caller restarts it
+// instead, over the binary already installed.
+func hotSwap(src, bin string) (done bool, err error) {
+	pids := listHxoad()
+	if len(pids) != 1 {
+		return false, nil
+	}
+	pid := pids[0]
+	if err := installBin(bin, src); err != nil {
+		return true, err
+	}
+	st, err := os.Stat(bin)
+	if err != nil {
+		return true, err
+	}
+	want := st.Sys().(*syscall.Stat_t).Ino
+	// Its /tmp through /proc/<pid>/root, in case a unit gives it PrivateTmp.
+	acks := []string{filepath.Join(fmt.Sprintf("/proc/%d/root", pid), hotAckPath(pid)), hotAckPath(pid)}
+	for _, a := range acks {
+		os.Remove(a)
+	}
+	if err := signalPid(pid); err != nil {
+		return false, nil
+	}
+	acked := false
+	for end := time.Now().Add(hotAckWait); !acked && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		for _, a := range acks {
+			if _, err := os.Stat(a); err == nil {
+				acked = true
+				defer os.Remove(a)
+				break
+			}
+		}
+	}
+	if !acked {
+		return false, nil
+	}
+	for end := time.Now().Add(hotWait); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		ino, alive := exeInode(pid)
+		if !alive {
+			return true, fmt.Errorf("hxoad (pid %d) 热切换时退出了", pid)
+		}
+		if ino == want {
+			return true, nil
+		}
+	}
+	return true, fmt.Errorf("hxoad (pid %d) %v 内没有热切换到 %s", pid, hotWait, bin)
+}
+
+// pidExeInode is the inode of the file pid runs; alive is false once it is gone.
+func pidExeInode(pid int) (ino uint64, alive bool) {
+	st, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		_, gone := os.Stat(fmt.Sprintf("/proc/%d", pid))
+		return 0, gone == nil
+	}
+	return st.Sys().(*syscall.Stat_t).Ino, true
+}
+
+// pidListens reports whether pid holds a listening TCP socket on the port
+// of every addr, from its socket fds and /proc/net/tcp{,6}.
+func pidListens(pid int, addrs []string) bool {
+	mine := map[string]bool{}
+	ents, _ := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	for _, e := range ents {
+		l, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, e.Name()))
+		if ino, ok := strings.CutPrefix(l, "socket:["); err == nil && ok {
+			mine[strings.TrimSuffix(ino, "]")] = true
+		}
+	}
+	ports := map[uint64]bool{}
+	for _, t := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		raw, _ := os.ReadFile(t)
+		for _, line := range strings.Split(string(raw), "\n") {
+			f := strings.Fields(line)
+			// sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout inode
+			if len(f) < 10 || f[3] != "0A" || !mine[f[9]] {
+				continue
+			}
+			if i := strings.LastIndexByte(f[1], ':'); i >= 0 {
+				if p, err := strconv.ParseUint(f[1][i+1:], 16, 16); err == nil {
+					ports[p] = true
+				}
+			}
+		}
+	}
+	for _, a := range addrs {
+		_, ps, err := net.SplitHostPort(a)
+		p, err2 := strconv.ParseUint(ps, 10, 16)
+		if err != nil || err2 != nil || !ports[p] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *restarter) api(action string) error {
@@ -621,16 +794,43 @@ func hxoadPids() []int {
 	return out
 }
 
-func killHxoad() {
-	for _, pid := range hxoadPids() {
+func killHxoad() { termPids(hxoadPids()) }
+
+// termPids sends pids SIGTERM, then SIGKILL to those still running after
+// termWait; SIGTERM first lets hxoad finish requests in flight (stopGrace).
+func termPids(pids []int) {
+	for _, pid := range pids {
 		syscall.Kill(pid, syscall.SIGTERM)
 	}
-	for i := 0; i < 20 && len(hxoadPids()) > 0; i++ {
+	alive := func() (out []int) {
+		for _, pid := range pids {
+			if syscall.Kill(pid, 0) == nil && !zombie(pid) {
+				out = append(out, pid)
+			}
+		}
+		return out
+	}
+	for end := time.Now().Add(termWait); time.Now().Before(end) && len(alive()) > 0; {
 		time.Sleep(250 * time.Millisecond)
 	}
-	for _, pid := range hxoadPids() {
+	for _, pid := range alive() {
 		syscall.Kill(pid, syscall.SIGKILL)
 	}
+}
+
+// termWait is how long termPids waits after SIGTERM, above hxoad's stopGrace.
+var termWait = 12 * time.Second
+
+func zombie(pid int) bool {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return true
+	}
+	s := string(raw)
+	if i := strings.LastIndexByte(s, ')'); i >= 0 && i+2 < len(s) {
+		return s[i+2] == 'Z'
+	}
+	return false
 }
 
 // portsUp waits up to 30 seconds for the agent and panel ports.

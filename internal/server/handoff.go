@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
 	"syscall"
@@ -90,7 +92,34 @@ func Listen(name, addr string) (net.Listener, error) {
 		}
 		log.Printf("接手 %s 监听失败, 重新监听: %v", name, err)
 	}
-	return net.Listen("tcp", addr)
+	return listenReuse(addr)
+}
+
+// How long listenReuse keeps trying a port another process still holds.
+var (
+	bindRetry = 100 * time.Millisecond
+	bindWait  = 10 * time.Second
+)
+
+// listenReuse listens with SO_REUSEPORT (reuseControl), so it succeeds next
+// to an old hxoad that set it too. An old hxoad without it (from before this
+// was added) keeps the port until it exits: EADDRINUSE is then retried every
+// bindRetry for up to bindWait instead of failing the start.
+func listenReuse(addr string) (net.Listener, error) {
+	lc := net.ListenConfig{Control: reuseControl}
+	end := time.Now().Add(bindWait)
+	said := false
+	for {
+		l, err := lc.Listen(context.Background(), "tcp", addr)
+		if err == nil || !errors.Is(err, syscall.EADDRINUSE) || time.Now().After(end) {
+			return l, err
+		}
+		if !said {
+			said = true
+			log.Printf("%s 还被占着 (旧的 hxoad 还没退出?), 每 %v 重试, 最多 %v", addr, bindRetry, bindWait)
+		}
+		time.Sleep(bindRetry)
+	}
 }
 
 // Served is one HTTP server hxoad runs, with what a handoff needs to drain it.
@@ -140,20 +169,7 @@ func (h *Handoff) Exec(path string) error {
 		fds = append(fds, fd)
 	}
 	startDrain()
-	var wg sync.WaitGroup
-	for _, s := range h.Servers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), s.Grace)
-			defer cancel()
-			if err := s.Srv.Shutdown(ctx); err != nil {
-				log.Printf("%s 还有请求没结束, 强制关闭: %v", s.Name, err)
-				s.Srv.Close()
-			}
-		}()
-	}
-	wg.Wait()
+	ShutdownAll(h.Servers, 0)
 	st.Jobs, fds = appendJobs(st.Jobs, fds)
 	if h.Tunnel != nil {
 		if t := h.Tunnel.snapshot(); t != nil {
@@ -180,6 +196,63 @@ func (h *Handoff) Exec(path string) error {
 		err = syscall.Exec(self, append([]string{self}, os.Args[1:]...), env)
 	}
 	return h.fail(err)
+}
+
+// ShutdownAll stops the servers the graceful way: listeners close at once,
+// requests in flight get up to each server's Grace (capped at max when max
+// is above 0) to finish, then the rest are cut.
+func ShutdownAll(servers []*Served, max time.Duration) {
+	var wg sync.WaitGroup
+	for _, s := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			g := s.Grace
+			if max > 0 && (g <= 0 || g > max) {
+				g = max
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), g)
+			defer cancel()
+			if err := s.Srv.Shutdown(ctx); err != nil {
+				log.Printf("%s 还有请求没结束, 强制关闭: %v", s.Name, err)
+				s.Srv.Close()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// Hot upgrade on request from outside: "hxoad upgrade --swap" installs the
+// new binary over the one this process runs from and sends hotSignal. The
+// process acknowledges in hotAckPath, then hands over in place (Exec), so
+// the listening sockets never close. An hxoad from before this ignores the
+// signal (Go drops an unhandled SIGUSR2) and writes no ack; the swap then
+// falls back to restarting it.
+const hotSignal = syscall.SIGUSR2
+
+func hotAckPath(pid int) string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("hxoad-hot-%d.ack", pid))
+}
+
+// HotOnSignal serves hotSignal until the process ends. Only a hot handoff
+// is acknowledged: with HXOA_COLD_UPGRADE=1 the swap restarts hxoad itself.
+func (u *Updater) HotOnSignal() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, hotSignal)
+	for range ch {
+		if u.Hot == nil {
+			log.Printf("收到热升级信号, 但热升级已关闭 (HXOA_COLD_UPGRADE=1), 不处理")
+			continue
+		}
+		if err := os.WriteFile(hotAckPath(os.Getpid()), []byte(startExe), 0o600); err != nil {
+			log.Printf("收到热升级信号, 写确认失败, 不处理: %v", err)
+			continue
+		}
+		log.Printf("收到热升级信号, 原地切换到 %s", startExe)
+		if err := u.RestartSelf(); err != nil {
+			log.Printf("热升级没开始: %v", err)
+		}
+	}
 }
 
 func appendJobs(js []jobSnap, fds []int) ([]jobSnap, []int) {

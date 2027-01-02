@@ -89,11 +89,22 @@ func main() {
 			srv.FlushPstore()
 		}
 	}
+	var served []*server.Served // set once listening; read by the signal goroutine after sig
+	servedReady := make(chan struct{})
 	go func() {
 		// the tunnel runs in its own process group, so stop it before exiting
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
+		select {
+		case <-servedReady:
+			// An upgrade may have a new hxoad listening on the same ports
+			// already (SO_REUSEPORT): stop accepting and let requests in
+			// flight finish instead of cutting them.
+			log.Printf("收到退出信号, 停止接受新连接, 等在途请求做完 (最多 %v)", stopGrace)
+			server.ShutdownAll(served, stopGrace)
+		default:
+		}
 		tun.Halt()
 		flush()
 		time.Sleep(500 * time.Millisecond)
@@ -119,11 +130,18 @@ func main() {
 	if os.Getenv("HXOA_COLD_UPGRADE") != "1" {
 		upd.Hot = &server.Handoff{DataDir: *data, Servers: []*server.Served{agent, admin}, Tunnel: tun, Flush: flush}
 	}
+	served = []*server.Served{agent, admin}
+	close(servedReady)
+	go upd.HotOnSignal()
 	log.Printf("agent API on %s", *agentAddr)
 	go agent.Serve()
 	log.Printf("panel on http://%s", *adminAddr)
 	admin.Serve()
 }
+
+// stopGrace caps how long SIGTERM waits for requests in flight, below the
+// time "hxoad upgrade" and systemd wait before SIGKILL.
+const stopGrace = 8 * time.Second
 
 func isLoopback(host string) bool {
 	if host == "localhost" {
