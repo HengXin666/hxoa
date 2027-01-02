@@ -58,6 +58,7 @@ func (s *Service) settleItems(h *hub, k string) bool {
 			}
 			x.SettledAt = time.Now().UnixMilli()
 			x.State, x.Reply = "replied", clip(o.Reply.Text, 200)
+			x.PRs = prLinks(o.Reply.Text)
 			if o.Failed != "" {
 				x.State, x.Error = "failed", o.Failed
 			}
