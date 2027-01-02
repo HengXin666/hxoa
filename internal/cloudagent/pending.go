@@ -52,6 +52,8 @@ type link struct {
 	Reconnects int   `json:"reconnects,omitempty"`
 	ReconAt    int64 `json:"recon_at,omitempty"`
 	AutoAt     int64 `json:"auto_at,omitempty"`
+	// Temped is set once its token was made a temporary connection
+	Temped bool `json:"temped,omitempty"`
 }
 
 type pendFile struct {

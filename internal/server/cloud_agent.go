@@ -28,6 +28,7 @@ func (s *Server) cloud() (*cloudagent.Service, *cloudagent.A2A, error) {
 			s.cloudAg.svc.Notify = s.collab.push
 			s.cloudAg.svc.Reprompt = s.cloudReprompt
 			s.cloudAg.a2a = &cloudagent.A2A{Svc: s.cloudAg.svc}
+			s.tempCloudTokens(s.cloudAg.svc)
 		}
 	})
 	return s.cloudAg.svc, s.cloudAg.a2a, s.cloudAg.err
@@ -296,7 +297,8 @@ func (s *Server) mintCloudToken(c *reqCtx, ws *Workspace, agentName string) (*To
 	return s.mintCloudScoped(ws, paths, c.ro, agentName)
 }
 
-// mintCloudScoped mints a cloud-<agent> token on ws held to paths, read only when ro.
+// mintCloudScoped mints a cloud-<agent> temporary connection on ws held to
+// paths, read only when ro.
 func (s *Server) mintCloudScoped(ws *Workspace, paths []string, ro bool, agentName string) (*Token, error) {
 	base := cloudLabel(agentName)
 	var t *Token
@@ -314,6 +316,12 @@ func (s *Server) mintCloudScoped(ws *Workspace, paths []string, ro bool, agentNa
 	if err != nil {
 		return nil, errf(proto.CodeBadRequest, "给云 Agent 建连接令牌失败: "+err.Error())
 	}
+	temp := true
+	if err := s.Store.SetTokenKind(t.ID, &temp, nil); err != nil {
+		s.Store.DeleteToken(t.ID)
+		return nil, errf(proto.CodeBadRequest, "给云 Agent 的令牌标临时连接失败: "+err.Error())
+	}
+	t.Temp = true
 	if ro || len(paths) > 0 {
 		if err := s.Store.SetTokenScope(t.ID, &paths, &ro); err != nil {
 			s.Store.DeleteToken(t.ID)
