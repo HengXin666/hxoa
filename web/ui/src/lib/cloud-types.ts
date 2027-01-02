@@ -76,3 +76,20 @@ export interface CloudAgent {
   enabled: boolean;
   gateways: CloudGateway[];
 }
+
+/** GET / PUT /api/cloud-agent/aioa-sync: hxoad reports every cloud-agent dispatch to HX-AIOA's global ledger on the push AIOA registered. */
+export interface AioaSync {
+  enabled: boolean;
+  /** the registered push address the reports ride on; "" before AIOA registered */
+  target: string;
+  /** reports waiting to go out */
+  queued: number;
+  /** reports AIOA took since hxoad started */
+  pushed: number;
+  /** unix ms of the last push that went through */
+  last_ok?: number;
+  /** unix ms of the last attempt */
+  last_try?: number;
+  /** why the last attempt failed */
+  error?: string;
+}
