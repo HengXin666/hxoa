@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" font-family="'Noto Sans CJK SC','Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2563eb"/></marker>
+    <style>
+      .t{fill:#0f172a;font-size:16px;font-weight:600}
+      .s{fill:#475569;font-size:13px}
+      .box{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.5}
+      .hx{fill:#eff6ff;stroke:#93c5fd;stroke-width:1.5}
+      .ai{fill:#f0fdf4;stroke:#86efac;stroke-width:1.5}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+      .p{stroke:#2563eb;stroke-width:2;fill:none}
+    </style>
+  </defs>
+  <rect width="1200" height="560" fill="#f8fafc"/>
+  <text x="40" y="44" class="t" style="font-size:20px">云 Agent 派活自动同步到 HX-AIOA 全局盘面</text>
+  <text x="40" y="68" class="s">派活人和云 Agent 什么都不做: hxoad 在每条消息状态一变时自己推</text>
+
+  <rect x="30" y="96" width="800" height="430" rx="14" class="hx"/>
+  <text x="50" y="124" class="t">hxoad</text>
+
+  <rect x="50" y="144" width="220" height="92" rx="10" class="box"/>
+  <text x="66" y="172" class="t">派活人 (hxoa 令牌)</text>
+  <text x="66" y="196" class="s">hxoa cloud exec / new / send</text>
+  <text x="66" y="218" class="s">A2A message/send</text>
+
+  <rect x="50" y="268" width="220" height="112" rx="10" class="box"/>
+  <text x="66" y="296" class="t">派出的云 Agent</text>
+  <text x="66" y="320" class="s">用令牌连上 (connected)</text>
+  <text x="66" y="342" class="s">hxoa plan / step (进度)</text>
+  <text x="66" y="364" class="s">回复到, 可能卡住, 重接</text>
+
+  <rect x="320" y="144" width="200" height="236" rx="10" class="box"/>
+  <text x="336" y="172" class="t">跟踪项 pendStore</text>
+  <text x="336" y="196" class="s">cloud-pending.json</text>
+  <text x="336" y="222" class="s">每次落盘 / 进度变化</text>
+  <text x="336" y="244" class="s">→ kick 唤醒同步</text>
+  <text x="336" y="280" class="s">状态 connecting →</text>
+  <text x="336" y="302" class="s">working → replied /</text>
+  <text x="336" y="324" class="s">failed / expired</text>
+
+  <rect x="560" y="144" width="250" height="236" rx="10" class="box"/>
+  <text x="576" y="172" class="t">AioaSync</text>
+  <text x="576" y="196" class="s">300ms 合并 → 快照比对</text>
+  <text x="576" y="218" class="s">变了: 转成 dispatch 状态</text>
+  <text x="576" y="244" class="s">出站队列 aioa-outbox.json</text>
+  <text x="576" y="266" class="s">同一状态只留最新</text>
+  <text x="576" y="292" class="s">50 条一批, 失败退避</text>
+  <text x="576" y="314" class="s">1s → 5min, 重启接着推</text>
+  <text x="576" y="340" class="s">打开开关: 回填 backfill</text>
+
+  <rect x="320" y="410" width="490" height="96" rx="10" class="box"/>
+  <text x="336" y="438" class="t">面板「云 Agent」→ 同步到 HX-AIOA</text>
+  <text x="336" y="462" class="s">开关 (默认开), 走的推送地址</text>
+  <text x="336" y="484" class="s">排队数, 已推, 上次成功, 错误</text>
+
+  <rect x="870" y="144" width="300" height="236" rx="14" class="ai"/>
+  <text x="890" y="172" class="t">HX-AIOA</text>
+  <text x="890" y="198" class="s">POST /api/v1/hxoa/{conn}/push</text>
+  <text x="890" y="220" class="s">同一把签名密钥 (HMAC)</text>
+  <text x="890" y="246" class="s">按 (接入, id) 幂等, 留最新 at</text>
+  <text x="890" y="280" class="t">全局盘面 (落实总账)</text>
+  <text x="890" y="304" class="s">主人看, 验收, 打回, 归档</text>
+  <text x="890" y="326" class="s">打回随回应 reviews[] 回来</text>
+
+  <path d="M270 190 L318 190" class="l" marker-end="url(#a)"/>
+  <path d="M270 324 L318 324" class="l" marker-end="url(#a)"/>
+  <path d="M520 262 L558 262" class="l" marker-end="url(#a)"/>
+  <path d="M810 262 L868 262" class="p" marker-end="url(#b)"/>
+  <text x="822" y="252" class="s" style="fill:#2563eb">批量</text>
+  <path d="M545 410 L545 384 L660 384" class="l" marker-end="url(#a)"/>
+</svg>
