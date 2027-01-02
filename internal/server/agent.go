@@ -108,6 +108,7 @@ type reqCtx struct {
 	mw       *maskWriter // set with mask: the reply on its way out
 	op       string      // the endpoint, as the op log names it
 	strict   bool        // strict mode of the login workspace (strict.go)
+	opErr    string      // a call that answered but failed (exec's nonzero exit), for cloudSaw
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -257,12 +258,14 @@ func (s *Server) AgentHandler() http.Handler {
 			paths := peekPaths(r)
 			if err := s.scopeGate(c, who, op, paths); err != nil {
 				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: strings.Join(paths, " "), Note: err.Error()})
+				s.cloudSaw(who.ID, op, strings.Join(paths, " "), err.Error())
 				writeErr(out, err)
 				return
 			}
 			gx := newGateCtx(c, peekGate(r, op), time.Now())
 			if err := s.pstackGate(c, owner, lvl, gx); err != nil {
 				s.ops.add(opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: gx.req.path + gx.req.cmd, Note: err.Error()})
+				s.cloudSaw(who.ID, op, gx.req.path+gx.req.cmd, err.Error())
 				writeErr(out, err)
 				return
 			}
@@ -284,9 +287,10 @@ func (s *Server) AgentHandler() http.Handler {
 				s.track(c, op, paths)
 				s.actOp(c, op, target, paths)
 				s.observe(c, op, r, paths)
-				s.cloudSaw(who.ID, op, target)
+				s.cloudSaw(who.ID, op, target, c.opErr)
 			} else {
 				s.conflictEvent(c, op, err, paths)
+				s.cloudSaw(who.ID, op, target, err.Error())
 			}
 			e := opEntry{At: time.Now(), Who: tok.Label, WS: ws.Name, Op: op, Target: target, OK: err == nil}
 			if err != nil {
@@ -525,6 +529,12 @@ func (s *Server) AgentHandler() http.Handler {
 		rememberJobDisguise(out.Job, sw)
 		sw.set().mapReply(&out.Stdout, &out.Stderr)
 		c.mask.maskRunEnd(out)
+		if !out.Running && (out.Code != 0 || out.TimedOut) {
+			c.opErr = fmt.Sprintf("退出码 %d: %s", out.Code, clip(lastLine(out.Stderr), 160))
+			if out.TimedOut {
+				c.opErr = "超时, " + c.opErr
+			}
+		}
 		writeJSON(w, 200, out)
 		return req.Cmd, nil
 	})

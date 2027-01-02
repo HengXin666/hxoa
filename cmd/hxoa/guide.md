@@ -143,6 +143,9 @@ hxoa: 连接用户本机工作区的客户端. 路径都相对于工作区根目
       它连上 (或那一回合结束, 或 10 分钟) 后才发任务 ("连上我的本地工作区之后再做:" 加任务); exec 等的, message_id 和回复都是任务那条;
       它能读写, 跑命令, 也能再派云 Agent (最多 3 层); 一回合有几条回复时全部拼起来 (空行隔开) 才算回复;
       它的计划与步骤报给你, 它派出去的各一行出现在 hxoa cloud status
+      被派出去的云 Agent: 报错不是结论, 第一次报错 (401, denied, 连不上) 只是线索; 至少换三条路 (读文档与 issue, 找已有合法身份或工具, 换命令),
+      都不通再原样贴每条报错与命令交回; 回合停在报错上又说要权限/要令牌/要人时, 会收到一条纠正 (每条派活最多 2 次),
+      纠正用完仍放弃的作为真阻塞交回, status 显示「真阻塞」
   hxoa cloud agents / workspaces / status [目标]   能调度的 Agent; -C 能选的工作区; 网关, 账号额度, 你发出的消息与对方进度
   hxoa cloud send <目标> "消息" / new <Agent> "消息"   只发不等, 回复到了在你下一条 hxoa 命令的 stderr; 目标写 Agent 或 <账号>/<会话>
   hxoa cloud wait [message_id...] / reply [目标] <message_id> / log <目标> [--full] / stop <目标> / sessions / gateways

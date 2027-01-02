@@ -68,6 +68,8 @@ type config struct {
 	// automatic reconnect, in minutes; nil is the default, 0 turns it off
 	ReconnectAfterMin    *int `json:"reconnect_after_min,omitempty"`
 	ReconnectCooldownMin *int `json:"reconnect_cooldown_min,omitempty"`
+	// corrections of agents that stop at an error (stuck.go); nil is the default
+	Correct *CorrectRules `json:"correct,omitempty"`
 }
 
 // Store keeps cloud-agent.json; every change is written at once with 0600.
@@ -75,6 +77,9 @@ type Store struct {
 	path string
 	mu   sync.Mutex
 	cfg  config
+	// correctC is cfg.Correct compiled, correctOf the value it was compiled from
+	correctC  *compiledRules
+	correctOf *CorrectRules
 }
 
 // OpenStore reads dir/cloud-agent.json; a missing file is an empty, disabled config.

@@ -23,6 +23,9 @@ func (p *pendStore) tracked(gw, key string) map[string]bool {
 			if x.InitID != "" {
 				out[x.InitID] = true // the connection prompt claims its own turn
 			}
+			for _, w := range x.Was {
+				out[w] = true // a turn a correction followed up
+			}
 		}
 	}
 	return out

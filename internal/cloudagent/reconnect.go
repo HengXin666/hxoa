@@ -261,7 +261,7 @@ func (s *Service) titleOf(h *hub, it item) string {
 	if text == "" {
 		list, _ := h.cached(it.key())
 		for _, e := range list {
-			if e.msg.Role == "user" && (e.msg.ID == it.MessageID || e.msg.ID == it.Alias) {
+			if e.msg.Role == "user" && (e.msg.ID == firstOf(firstWas(it.Was), it.MessageID) || e.msg.ID == it.Alias) {
 				text = e.msg.Text
 			}
 		}

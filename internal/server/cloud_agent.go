@@ -341,13 +341,14 @@ func (s *Server) cloudConnected(tokID string) {
 	}
 }
 
-// cloudSaw feeds a dispatched agent's hxoa calls to its dispatcher's view.
-func (s *Server) cloudSaw(tokID, op, target string) {
+// cloudSaw feeds a dispatched agent's hxoa calls, failed ones with errText,
+// to its dispatcher's view.
+func (s *Server) cloudSaw(tokID, op, target, errText string) {
 	if op == "hello" || op == "cloud-status" {
 		return
 	}
 	if svc, _, err := s.cloud(); err == nil && svc.Linked(tokID) {
-		svc.NoteOp(tokID, op, target)
+		svc.NoteOp(tokID, op, target, errText)
 	}
 }
 

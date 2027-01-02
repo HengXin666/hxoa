@@ -122,7 +122,7 @@ func TestProgressNotices(t *testing.T) {
 		t.Fatal(n.list)
 	}
 	svc.NoteStep("tokB", "p1", "start", "start")
-	svc.NoteOp("tokB", "exec", "go test ./...")
+	svc.NoteOp("tokB", "exec", "go test ./...", "")
 	if !n.has("▶ p1 读代码") {
 		t.Fatal(n.list)
 	}
@@ -138,7 +138,7 @@ func TestProgressNotices(t *testing.T) {
 	if l := st.Items[0].Progress.Line(time.Now()); !strings.HasPrefix(l, "▶p1 读代码  ·p2 改; 最后 exec go test ./...") {
 		t.Fatal(l)
 	}
-	svc.NoteOp("tokB", "read", "a.go")
+	svc.NoteOp("tokB", "read", "a.go", "")
 	if svc.Status(context.Background(), "A", k).Items[0].Progress.Stalled {
 		t.Fatal("an op must clear the stall")
 	}

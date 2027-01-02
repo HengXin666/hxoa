@@ -151,6 +151,14 @@ func (cc *cloudCmd) status() error {
 		rows = append(rows, []string{it.MessageID, state, firstNonEmpty(it.Agent, "-"), it.Account + "/" + it.Session, clock(it.At, "15:04:05") + "(" + ago(it.At) + ")", firstNonEmpty(clipLine(firstNonEmpty(it.Reply, it.Error), 60), "-")})
 		if p := it.Progress; p != nil {
 			rows = append(rows, []string{"", "进度: " + firstNonEmpty(p.Line(time.Now()), "还没有 hxoa 操作")})
+		} else if it.Corrections > 0 {
+			rows = append(rows, []string{"", fmt.Sprintf("已纠正 %d 次", it.Corrections)})
+		}
+		switch {
+		case strings.HasPrefix(it.Blocked, "纠正发不出去"):
+			rows = append(rows, []string{"", it.Blocked})
+		case it.Blocked != "":
+			rows = append(rows, []string{"", fmt.Sprintf("真阻塞 (纠正 %d 次后仍放弃): %s", it.Corrections, it.Blocked)})
 		}
 		for _, k := range it.Children {
 			rows = append(rows, []string{"", "↳ " + clipLine(strings.TrimSpace(firstNonEmpty(k.Agent, "云 Agent")+" "+k.Session+" "+k.State+": "+firstNonEmpty(k.Line, "还没有 hxoa 操作")), 100)})

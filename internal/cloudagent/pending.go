@@ -54,6 +54,18 @@ type link struct {
 	AutoAt     int64 `json:"auto_at,omitempty"`
 	// Temped is set once its token was made a temporary connection
 	Temped bool `json:"temped,omitempty"`
+	// Ops is its last maxOps hxoa calls, failed ones with their error
+	Ops []opRec `json:"ops,omitempty"`
+}
+
+// maxOps is how many calls a link keeps.
+const maxOps = 8
+
+// opRec is one hxoa call of a dispatched agent; Err is "" when it worked.
+type opRec struct {
+	Op  string `json:"op"`
+	Err string `json:"err,omitempty"`
+	At  int64  `json:"at"` // unix ms
 }
 
 type pendFile struct {
@@ -290,6 +302,15 @@ func (p *pendStore) prune(now time.Time) {
 	}
 }
 
+func wantsWas(want map[string]bool, was []string) bool {
+	for _, w := range was {
+		if want[w] {
+			return true
+		}
+	}
+	return false
+}
+
 // WaitItems blocks until the sender's items named by ids (all of its pending
 // ones when none) settle or d passes; notices they settle with are not queued.
 func (s *Service) WaitItems(ctx context.Context, tok string, ids []string, d time.Duration) (proto.CloudWaited, error) {
@@ -318,7 +339,7 @@ func (s *Service) WaitItems(ctx context.Context, tok string, ids []string, d tim
 		p.mu.Lock()
 		out := proto.CloudWaited{Items: []proto.CloudItem{}, Done: true}
 		for _, x := range p.items {
-			if x.Tok == tok && (want[x.MessageID] || x.Alias != "" && want[x.Alias]) {
+			if x.Tok == tok && (want[x.MessageID] || x.Alias != "" && want[x.Alias] || wantsWas(want, x.Was)) {
 				out.Items = append(out.Items, x.CloudItem)
 				out.Done = out.Done && x.State != "pending"
 			}
